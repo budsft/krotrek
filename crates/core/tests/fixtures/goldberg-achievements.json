@@ -1,0 +1,17 @@
+{
+  "achievements": {
+    "ACH_FIRST": {
+      "earned": 1,
+      "earned_time": 1700000000,
+      "progress": 100,
+      "max_progress": 100
+    },
+    "ACH_LOCKED": {
+      "earned": 0,
+      "earned_time": 0
+    },
+    "ACH_BOOL": {
+      "earned": false
+    }
+  }
+}

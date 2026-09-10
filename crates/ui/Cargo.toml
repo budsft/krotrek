@@ -1,0 +1,29 @@
+[package]
+name = "krotrek-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "On-demand KDE settings client for the Krotrek tracker"
+build = "build.rs"
+
+[[bin]]
+name = "krotrek"
+path = "src/main.rs"
+
+[dependencies]
+cxx = "=1.0.176"
+cxx-qt = "0.9"
+cxx-qt-lib = { version = "0.9", features = ["qt_full"] }
+keyring = { version = "3", features = ["crypto-rust", "sync-secret-service", "vendored"] }
+krotrek-core = { path = "../core" }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+zbus = { version = "5", features = ["blocking-api"] }
+
+[build-dependencies]
+cxx-build = "=1.0.176"
+cxx-gen = "=0.7.176"
+cxx-qt-build = "0.9"

@@ -1,0 +1,1334 @@
+use crate::models::{
+    AchievementObservation, AchievementParserKind, AchievementUnlock, ActiveSession,
+    CompletedSession, GameProfile, GameProgressSync, SteamAppId, SyncAchievement, SyncSession,
+    SyncState, SyncStatus,
+};
+use chrono::{DateTime, Utc};
+use rusqlite::{params, Connection, OptionalExtension};
+use std::convert::TryFrom;
+use std::fs;
+use std::path::{Path, PathBuf};
+use thiserror::Error;
+use uuid::Uuid;
+
+const SCHEMA_VERSION: i32 = 1;
+
+#[derive(Debug, Error)]
+pub enum DatabaseError {
+    #[error("database operation failed: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("database directory could not be created: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("stored timestamp is invalid: {0}")]
+    Timestamp(String),
+    #[error("stored UUID is invalid: {0}")]
+    Uuid(String),
+    #[error("stored profile is invalid: {0}")]
+    Profile(String),
+    #[error("value is outside SQLite's integer range")]
+    IntegerRange,
+}
+
+#[derive(Debug, Clone)]
+pub struct StoredProfile {
+    pub profile: GameProfile,
+    pub initial_scan_done: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingBatch {
+    pub payload: GameProgressSync,
+    pub session_ids: Vec<Uuid>,
+    pub achievement_keys: Vec<String>,
+}
+
+#[derive(Debug)]
+pub struct Database {
+    conn: Connection,
+}
+
+impl Database {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, DatabaseError> {
+        if let Some(parent) = path.as_ref().parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let conn = Connection::open(path)?;
+        let mut database = Self { conn };
+        database.configure()?;
+        database.migrate()?;
+        Ok(database)
+    }
+
+    pub fn open_in_memory() -> Result<Self, DatabaseError> {
+        let conn = Connection::open_in_memory()?;
+        let mut database = Self { conn };
+        database.configure()?;
+        database.migrate()?;
+        Ok(database)
+    }
+
+    fn configure(&self) -> Result<(), DatabaseError> {
+        self.conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA busy_timeout = 5000;",
+        )?;
+        Ok(())
+    }
+
+    fn migrate(&mut self) -> Result<(), DatabaseError> {
+        let version: i32 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version > SCHEMA_VERSION {
+            return Err(DatabaseError::Profile(format!(
+                "database schema {version} is newer than this client supports"
+            )));
+        }
+        if version == 0 {
+            self.conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS profiles (
+                   id TEXT PRIMARY KEY NOT NULL,
+                   app_id TEXT NOT NULL UNIQUE,
+                   display_name TEXT NOT NULL,
+                   enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+                   notifications_enabled INTEGER NOT NULL DEFAULT 1 CHECK (notifications_enabled IN (0, 1)),
+                   parser TEXT NOT NULL,
+                   definition_path TEXT,
+                   runtime_state_path TEXT NOT NULL,
+                   initial_scan_done INTEGER NOT NULL DEFAULT 0 CHECK (initial_scan_done IN (0, 1)),
+                   created_at TEXT NOT NULL,
+                   updated_at TEXT NOT NULL
+                 );
+
+                 CREATE TABLE IF NOT EXISTS process_matchers (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+                   executable TEXT NOT NULL,
+                   path_prefix TEXT,
+                   wine_prefix TEXT,
+                   command_line_suffix TEXT
+                 );
+                 CREATE INDEX IF NOT EXISTS process_matchers_profile_idx
+                   ON process_matchers(profile_id);
+
+                 CREATE TABLE IF NOT EXISTS achievement_sources (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+                   kind TEXT NOT NULL,
+                   state_path TEXT NOT NULL,
+                   definition_path TEXT
+                 );
+                 CREATE INDEX IF NOT EXISTS achievement_sources_profile_idx
+                   ON achievement_sources(profile_id);
+
+                 CREATE TABLE IF NOT EXISTS discovery_roots (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+                   path TEXT NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS discovery_roots_profile_idx
+                   ON discovery_roots(profile_id);
+
+                 CREATE TABLE IF NOT EXISTS active_sessions (
+                   session_id TEXT PRIMARY KEY NOT NULL,
+                   profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+                   app_id TEXT NOT NULL,
+                   started_at TEXT NOT NULL,
+                   last_checkpoint_at TEXT NOT NULL,
+                   duration_seconds INTEGER NOT NULL CHECK (duration_seconds >= 0)
+                 );
+                 CREATE INDEX IF NOT EXISTS active_sessions_profile_idx
+                   ON active_sessions(profile_id);
+
+                 CREATE TABLE IF NOT EXISTS completed_sessions (
+                   session_id TEXT PRIMARY KEY NOT NULL,
+                   profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+                   app_id TEXT NOT NULL,
+                   duration_seconds INTEGER NOT NULL CHECK (duration_seconds >= 0),
+                   ended_at TEXT NOT NULL,
+                   synced INTEGER NOT NULL DEFAULT 0 CHECK (synced IN (0, 1)),
+                   created_at TEXT NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS completed_sessions_pending_idx
+                   ON completed_sessions(app_id, synced, ended_at);
+
+                 CREATE TABLE IF NOT EXISTS achievement_observations (
+                   profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+                   app_id TEXT NOT NULL,
+                   achievement_key TEXT NOT NULL,
+                   unlocked INTEGER NOT NULL DEFAULT 0 CHECK (unlocked IN (0, 1)),
+                   unlocked_at TEXT,
+                   first_seen_at TEXT NOT NULL,
+                   notified INTEGER NOT NULL DEFAULT 0 CHECK (notified IN (0, 1)),
+                   synced INTEGER NOT NULL DEFAULT 0 CHECK (synced IN (0, 1)),
+                   PRIMARY KEY(profile_id, achievement_key)
+                 );
+                 CREATE INDEX IF NOT EXISTS achievement_observations_pending_idx
+                   ON achievement_observations(app_id, unlocked, synced, achievement_key);
+
+                 CREATE TABLE IF NOT EXISTS source_fingerprints (
+                   profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+                   source_path TEXT NOT NULL,
+                   fingerprint TEXT NOT NULL,
+                   last_read_at TEXT NOT NULL,
+                   last_error TEXT,
+                   PRIMARY KEY(profile_id, source_path)
+                 );
+
+                 CREATE TABLE IF NOT EXISTS sync_state (
+                   source_game_id TEXT PRIMARY KEY NOT NULL,
+                   state TEXT NOT NULL DEFAULT 'idle',
+                   attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+                   next_attempt_at TEXT,
+                   last_error TEXT
+                 );
+
+                 PRAGMA user_version = 1;",
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn schema_version(&self) -> Result<i32, DatabaseError> {
+        Ok(self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))?)
+    }
+
+    pub fn list_profiles(&self) -> Result<Vec<StoredProfile>, DatabaseError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, app_id, display_name, enabled, notifications_enabled, parser,
+                    definition_path, runtime_state_path, initial_scan_done
+               FROM profiles ORDER BY display_name COLLATE NOCASE, app_id",
+        )?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(ProfileRow {
+                    id: row.get(0)?,
+                    app_id: row.get(1)?,
+                    display_name: row.get(2)?,
+                    enabled: row.get::<_, i64>(3)? != 0,
+                    notifications_enabled: row.get::<_, i64>(4)? != 0,
+                    parser: row.get(5)?,
+                    definition_path: row.get(6)?,
+                    runtime_state_path: row.get(7)?,
+                    initial_scan_done: row.get::<_, i64>(8)? != 0,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter()
+            .map(|row| self.materialize_profile(row))
+            .collect()
+    }
+
+    pub fn profile(&self, profile_id: Uuid) -> Result<Option<StoredProfile>, DatabaseError> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT id, app_id, display_name, enabled, notifications_enabled, parser,
+                        definition_path, runtime_state_path, initial_scan_done
+                   FROM profiles WHERE id = ?1",
+                [profile_id.to_string()],
+                |row| {
+                    Ok(ProfileRow {
+                        id: row.get(0)?,
+                        app_id: row.get(1)?,
+                        display_name: row.get(2)?,
+                        enabled: row.get::<_, i64>(3)? != 0,
+                        notifications_enabled: row.get::<_, i64>(4)? != 0,
+                        parser: row.get(5)?,
+                        definition_path: row.get(6)?,
+                        runtime_state_path: row.get(7)?,
+                        initial_scan_done: row.get::<_, i64>(8)? != 0,
+                    })
+                },
+            )
+            .optional()?;
+        row.map(|row| self.materialize_profile(row)).transpose()
+    }
+
+    fn materialize_profile(&self, row: ProfileRow) -> Result<StoredProfile, DatabaseError> {
+        let id = parse_uuid(&row.id)?;
+        let app_id = crate::models::canonical_steam_app_id(&row.app_id)
+            .map_err(|error| DatabaseError::Profile(error.to_string()))?;
+        let parser = row
+            .parser
+            .parse::<AchievementParserKind>()
+            .map_err(DatabaseError::Profile)?;
+        let mut matchers_statement = self.conn.prepare(
+            "SELECT executable, path_prefix, wine_prefix, command_line_suffix
+               FROM process_matchers WHERE profile_id = ?1 ORDER BY id",
+        )?;
+        let matchers = matchers_statement
+            .query_map([&row.id], |row| {
+                Ok(crate::models::ProcessMatcher {
+                    executable: row.get(0)?,
+                    path_prefix: row.get::<_, Option<String>>(1)?.map(PathBuf::from),
+                    wine_prefix: row.get::<_, Option<String>>(2)?.map(PathBuf::from),
+                    command_line_suffix: row.get(3)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut sources_statement = self.conn.prepare(
+            "SELECT kind, state_path, definition_path
+               FROM achievement_sources WHERE profile_id = ?1 ORDER BY id",
+        )?;
+        let sources = sources_statement
+            .query_map([&row.id], |row| {
+                let kind: String = row.get(0)?;
+                Ok((
+                    kind,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .map(|(kind, state_path, definition_path)| {
+                let kind = kind.parse().map_err(DatabaseError::Profile)?;
+                Ok(crate::models::AchievementSource {
+                    kind,
+                    state_path: PathBuf::from(state_path),
+                    definition_path: definition_path.map(PathBuf::from),
+                })
+            })
+            .collect::<Result<Vec<_>, DatabaseError>>()?;
+
+        let mut roots_statement = self
+            .conn
+            .prepare("SELECT path FROM discovery_roots WHERE profile_id = ?1 ORDER BY id")?;
+        let discovery_roots = roots_statement
+            .query_map([&row.id], |row| Ok(PathBuf::from(row.get::<_, String>(0)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let profile = GameProfile {
+            id,
+            app_id,
+            display_name: row.display_name,
+            enabled: row.enabled,
+            notifications_enabled: row.notifications_enabled,
+            parser,
+            definition_path: row.definition_path.map(PathBuf::from),
+            runtime_state_path: PathBuf::from(row.runtime_state_path),
+            matchers,
+            sources,
+            discovery_roots,
+        };
+        Ok(StoredProfile {
+            profile,
+            initial_scan_done: row.initial_scan_done,
+        })
+    }
+
+    pub fn upsert_profile(&mut self, profile: &GameProfile) -> Result<(), DatabaseError> {
+        crate::models::canonical_steam_app_id(&profile.app_id)
+            .map_err(|error| DatabaseError::Profile(error.to_string()))?;
+        if profile.display_name.trim().is_empty() {
+            return Err(DatabaseError::Profile(
+                "display name cannot be empty".to_owned(),
+            ));
+        }
+        if profile.runtime_state_path.as_os_str().is_empty() {
+            return Err(DatabaseError::Profile(
+                "runtime state path cannot be empty".to_owned(),
+            ));
+        }
+        let id = profile.id.to_string();
+        let now = Utc::now().to_rfc3339();
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO profiles (
+                id, app_id, display_name, enabled, notifications_enabled, parser,
+                definition_path, runtime_state_path, initial_scan_done, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?9)
+             ON CONFLICT(id) DO UPDATE SET
+                app_id = excluded.app_id,
+                display_name = excluded.display_name,
+                enabled = excluded.enabled,
+                notifications_enabled = excluded.notifications_enabled,
+                parser = excluded.parser,
+                definition_path = excluded.definition_path,
+                runtime_state_path = excluded.runtime_state_path,
+                updated_at = excluded.updated_at",
+            params![
+                id,
+                profile.app_id,
+                profile.display_name,
+                bool_int(profile.enabled),
+                bool_int(profile.notifications_enabled),
+                profile.parser.as_str(),
+                profile
+                    .definition_path
+                    .as_ref()
+                    .map(|path| path_string(path)),
+                path_string(&profile.runtime_state_path),
+                now,
+            ],
+        )?;
+        tx.execute("DELETE FROM process_matchers WHERE profile_id = ?1", [&id])?;
+        for matcher in &profile.matchers {
+            if matcher.executable.trim().is_empty() {
+                return Err(DatabaseError::Profile(
+                    "process executable cannot be empty".to_owned(),
+                ));
+            }
+            tx.execute(
+                "INSERT INTO process_matchers
+                   (profile_id, executable, path_prefix, wine_prefix, command_line_suffix)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    id,
+                    matcher.executable,
+                    matcher.path_prefix.as_ref().map(|path| path_string(path)),
+                    matcher.wine_prefix.as_ref().map(|path| path_string(path)),
+                    matcher.command_line_suffix,
+                ],
+            )?;
+        }
+        tx.execute(
+            "DELETE FROM achievement_sources WHERE profile_id = ?1",
+            [&id],
+        )?;
+        for source in profile.effective_sources() {
+            tx.execute(
+                "INSERT INTO achievement_sources (profile_id, kind, state_path, definition_path)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    id,
+                    source.kind.as_str(),
+                    path_string(&source.state_path),
+                    source
+                        .definition_path
+                        .as_ref()
+                        .map(|path| path_string(path)),
+                ],
+            )?;
+        }
+        tx.execute("DELETE FROM discovery_roots WHERE profile_id = ?1", [&id])?;
+        for root in &profile.discovery_roots {
+            tx.execute(
+                "INSERT INTO discovery_roots (profile_id, path) VALUES (?1, ?2)",
+                params![id, path_string(root)],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn remove_profile(&mut self, profile_id: Uuid) -> Result<bool, DatabaseError> {
+        Ok(self.conn.execute(
+            "DELETE FROM profiles WHERE id = ?1",
+            [profile_id.to_string()],
+        )? > 0)
+    }
+
+    pub fn mark_initial_scan_done(&mut self, profile_id: Uuid) -> Result<(), DatabaseError> {
+        self.conn.execute(
+            "UPDATE profiles SET initial_scan_done = 1, updated_at = ?2 WHERE id = ?1",
+            params![profile_id.to_string(), Utc::now().to_rfc3339()],
+        )?;
+        Ok(())
+    }
+
+    pub fn begin_session(
+        &mut self,
+        profile_id: Uuid,
+        app_id: &str,
+        started_at: DateTime<Utc>,
+    ) -> Result<ActiveSession, DatabaseError> {
+        self.begin_session_with_id(Uuid::new_v4(), profile_id, app_id, started_at)
+    }
+
+    pub fn begin_session_with_id(
+        &mut self,
+        session_id: Uuid,
+        profile_id: Uuid,
+        app_id: &str,
+        started_at: DateTime<Utc>,
+    ) -> Result<ActiveSession, DatabaseError> {
+        crate::models::canonical_steam_app_id(app_id)
+            .map_err(|error| DatabaseError::Profile(error.to_string()))?;
+        let session = ActiveSession {
+            session_id,
+            profile_id,
+            app_id: app_id.to_owned(),
+            started_at,
+            last_checkpoint_at: started_at,
+            duration_seconds: 0,
+        };
+        self.conn.execute(
+            "INSERT INTO active_sessions
+               (session_id, profile_id, app_id, started_at, last_checkpoint_at, duration_seconds)
+             VALUES (?1, ?2, ?3, ?4, ?4, 0)",
+            params![
+                session.session_id.to_string(),
+                profile_id.to_string(),
+                app_id,
+                started_at.to_rfc3339(),
+            ],
+        )?;
+        Ok(session)
+    }
+
+    pub fn active_sessions(&self) -> Result<Vec<ActiveSession>, DatabaseError> {
+        let mut statement = self.conn.prepare(
+            "SELECT session_id, profile_id, app_id, started_at, last_checkpoint_at,
+                    duration_seconds
+               FROM active_sessions ORDER BY started_at",
+        )?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(ActiveRow {
+                    session_id: row.get(0)?,
+                    profile_id: row.get(1)?,
+                    app_id: row.get(2)?,
+                    started_at: row.get(3)?,
+                    last_checkpoint_at: row.get(4)?,
+                    duration_seconds: row.get(5)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter().map(active_from_row).collect()
+    }
+
+    pub fn checkpoint_session(
+        &mut self,
+        session_id: Uuid,
+        duration_seconds: u64,
+        checkpoint_at: DateTime<Utc>,
+    ) -> Result<Option<ActiveSession>, DatabaseError> {
+        let duration_seconds = sqlite_i64(duration_seconds)?;
+        self.conn.execute(
+            "UPDATE active_sessions
+                SET duration_seconds = MAX(duration_seconds, ?2), last_checkpoint_at = ?3
+              WHERE session_id = ?1",
+            params![
+                session_id.to_string(),
+                duration_seconds,
+                checkpoint_at.to_rfc3339()
+            ],
+        )?;
+        self.conn
+            .query_row(
+                "SELECT session_id, profile_id, app_id, started_at, last_checkpoint_at,
+                        duration_seconds
+                   FROM active_sessions WHERE session_id = ?1",
+                [session_id.to_string()],
+                |row| {
+                    Ok(ActiveRow {
+                        session_id: row.get(0)?,
+                        profile_id: row.get(1)?,
+                        app_id: row.get(2)?,
+                        started_at: row.get(3)?,
+                        last_checkpoint_at: row.get(4)?,
+                        duration_seconds: row.get(5)?,
+                    })
+                },
+            )
+            .optional()?
+            .map(active_from_row)
+            .transpose()
+    }
+
+    pub fn close_session(
+        &mut self,
+        session_id: Uuid,
+        duration_seconds: u64,
+        ended_at: DateTime<Utc>,
+    ) -> Result<Option<CompletedSession>, DatabaseError> {
+        let duration_seconds = sqlite_i64(duration_seconds)?;
+        let tx = self.conn.transaction()?;
+        let active: Option<ActiveRow> = tx
+            .query_row(
+                "SELECT session_id, profile_id, app_id, started_at, last_checkpoint_at,
+                        duration_seconds
+                   FROM active_sessions WHERE session_id = ?1",
+                [session_id.to_string()],
+                |row| {
+                    Ok(ActiveRow {
+                        session_id: row.get(0)?,
+                        profile_id: row.get(1)?,
+                        app_id: row.get(2)?,
+                        started_at: row.get(3)?,
+                        last_checkpoint_at: row.get(4)?,
+                        duration_seconds: row.get(5)?,
+                    })
+                },
+            )
+            .optional()?;
+        let Some(active) = active else {
+            tx.commit()?;
+            return Ok(None);
+        };
+        let total = duration_seconds.max(active.duration_seconds);
+        tx.execute(
+            "DELETE FROM active_sessions WHERE session_id = ?1",
+            [session_id.to_string()],
+        )?;
+        if total == 0 {
+            tx.commit()?;
+            return Ok(None);
+        }
+        let ended_at = ended_at.to_rfc3339();
+        tx.execute(
+            "INSERT INTO completed_sessions
+               (session_id, profile_id, app_id, duration_seconds, ended_at, synced, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?5)
+             ON CONFLICT(session_id) DO NOTHING",
+            params![
+                session_id.to_string(),
+                active.profile_id,
+                active.app_id,
+                total,
+                ended_at,
+            ],
+        )?;
+        tx.commit()?;
+        Ok(Some(CompletedSession {
+            session_id,
+            profile_id: parse_uuid(&active.profile_id)?,
+            app_id: active.app_id,
+            duration_seconds: u64::try_from(total).map_err(|_| DatabaseError::IntegerRange)?,
+            ended_at: parse_timestamp(&ended_at)?,
+            synced: false,
+        }))
+    }
+
+    /// Recover sessions left active by a daemon crash or reboot.  Only the
+    /// last durable checkpoint is retained; wall-clock time is never used to
+    /// invent playtime after a restart.
+    pub fn recover_active_sessions(
+        &mut self,
+        _ended_at: DateTime<Utc>,
+    ) -> Result<Vec<CompletedSession>, DatabaseError> {
+        let active = self.active_sessions()?;
+        let mut recovered = Vec::new();
+        for session in active {
+            if let Some(done) = self.close_session(
+                session.session_id,
+                session.duration_seconds,
+                session.last_checkpoint_at,
+            )? {
+                recovered.push(done);
+            }
+        }
+        Ok(recovered)
+    }
+
+    /// Merge a parser snapshot transactionally.  Locked observations never
+    /// relock an already unlocked achievement, and a first successful scan is
+    /// silent by design.
+    pub fn record_achievement_snapshot(
+        &mut self,
+        profile_id: Uuid,
+        observations: &[AchievementObservation],
+    ) -> Result<Vec<AchievementUnlock>, DatabaseError> {
+        let profile: Option<(String, bool, bool)> = self
+            .conn
+            .query_row(
+                "SELECT app_id, initial_scan_done, notifications_enabled
+                   FROM profiles WHERE id = ?1",
+                [profile_id.to_string()],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get::<_, i64>(1)? != 0,
+                        row.get::<_, i64>(2)? != 0,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((app_id, initial_scan_done, notifications_enabled)) = profile else {
+            return Err(DatabaseError::Profile(format!(
+                "profile {profile_id} does not exist"
+            )));
+        };
+
+        // Multiple source files can contain the same key.  Merge in memory
+        // before the transaction so a contradictory snapshot is deterministic.
+        let mut merged = std::collections::BTreeMap::<String, AchievementObservation>::new();
+        for observation in observations {
+            if observation.achievement_key.is_empty()
+                || observation.achievement_key.len() > 256
+                || observation.achievement_key.trim() != observation.achievement_key
+            {
+                return Err(DatabaseError::Profile(
+                    "achievement key must be nonempty, trimmed, and at most 256 characters"
+                        .to_owned(),
+                ));
+            }
+            merged
+                .entry(observation.achievement_key.clone())
+                .and_modify(|current| {
+                    current.unlocked |= observation.unlocked;
+                    if current.unlocked_at.is_none()
+                        || observation
+                            .unlocked_at
+                            .zip(current.unlocked_at)
+                            .is_some_and(|(new, old)| new < old)
+                    {
+                        current.unlocked_at = observation.unlocked_at;
+                    }
+                })
+                .or_insert_with(|| observation.clone());
+        }
+
+        let now = Utc::now();
+        let tx = self.conn.transaction()?;
+        let mut unlocks = Vec::new();
+        for observation in merged.values() {
+            let existing: Option<(bool, Option<String>, bool)> = tx
+                .query_row(
+                    "SELECT unlocked, unlocked_at, notified
+                       FROM achievement_observations
+                      WHERE profile_id = ?1 AND achievement_key = ?2",
+                    params![profile_id.to_string(), observation.achievement_key],
+                    |row| {
+                        Ok((
+                            row.get::<_, i64>(0)? != 0,
+                            row.get(1)?,
+                            row.get::<_, i64>(2)? != 0,
+                        ))
+                    },
+                )
+                .optional()?;
+            match existing {
+                None => {
+                    // The first complete source snapshot establishes the
+                    // baseline silently.  Later transitions are user-facing.
+                    let notify = observation.unlocked && initial_scan_done && notifications_enabled;
+                    tx.execute(
+                        "INSERT INTO achievement_observations
+                           (profile_id, app_id, achievement_key, unlocked, unlocked_at,
+                            first_seen_at, notified, synced)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0)",
+                        params![
+                            profile_id.to_string(),
+                            app_id,
+                            observation.achievement_key,
+                            bool_int(observation.unlocked),
+                            observation.unlocked_at.map(|value| value.to_rfc3339()),
+                            now.to_rfc3339(),
+                            bool_int(notify),
+                        ],
+                    )?;
+                    if notify {
+                        unlocks.push(AchievementUnlock {
+                            profile_id,
+                            app_id: app_id.clone(),
+                            achievement_key: observation.achievement_key.clone(),
+                            unlocked_at: observation.unlocked_at,
+                        });
+                    }
+                }
+                Some((was_unlocked, old_time, was_notified)) => {
+                    let old_time = old_time.map(|value| parse_timestamp(&value)).transpose()?;
+                    let merged_time = earliest_time(old_time, observation.unlocked_at);
+                    let became_unlocked = !was_unlocked && observation.unlocked;
+                    let should_notify = became_unlocked
+                        && initial_scan_done
+                        && notifications_enabled
+                        && !was_notified;
+                    if became_unlocked || merged_time != old_time || should_notify {
+                        tx.execute(
+                            "UPDATE achievement_observations
+                                SET unlocked = CASE WHEN ?3 = 1 THEN 1 ELSE unlocked END,
+                                    unlocked_at = ?4,
+                                    notified = CASE WHEN ?5 = 1 THEN 1 ELSE notified END,
+                                    synced = CASE WHEN ?3 = 1 THEN 0 ELSE synced END
+                              WHERE profile_id = ?1 AND achievement_key = ?2",
+                            params![
+                                profile_id.to_string(),
+                                observation.achievement_key,
+                                bool_int(observation.unlocked),
+                                merged_time.map(|value| value.to_rfc3339()),
+                                bool_int(should_notify),
+                            ],
+                        )?;
+                    }
+                    if should_notify {
+                        unlocks.push(AchievementUnlock {
+                            profile_id,
+                            app_id: app_id.clone(),
+                            achievement_key: observation.achievement_key.clone(),
+                            unlocked_at: merged_time,
+                        });
+                    }
+                }
+            }
+        }
+        tx.execute(
+            "UPDATE profiles SET initial_scan_done = 1, updated_at = ?2 WHERE id = ?1",
+            params![profile_id.to_string(), now.to_rfc3339()],
+        )?;
+        tx.commit()?;
+        Ok(unlocks)
+    }
+
+    pub fn record_source_fingerprint(
+        &mut self,
+        profile_id: Uuid,
+        source_path: &Path,
+        fingerprint: &str,
+        last_error: Option<&str>,
+    ) -> Result<(), DatabaseError> {
+        self.conn.execute(
+            "INSERT INTO source_fingerprints
+               (profile_id, source_path, fingerprint, last_read_at, last_error)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(profile_id, source_path) DO UPDATE SET
+               fingerprint = excluded.fingerprint,
+               last_read_at = excluded.last_read_at,
+               last_error = excluded.last_error",
+            params![
+                profile_id.to_string(),
+                path_string(source_path),
+                fingerprint,
+                Utc::now().to_rfc3339(),
+                last_error,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn pending_game_ids(&self, now: DateTime<Utc>) -> Result<Vec<SteamAppId>, DatabaseError> {
+        let mut statement = self.conn.prepare(
+            "SELECT app_id FROM completed_sessions WHERE synced = 0
+             UNION
+             SELECT app_id FROM achievement_observations WHERE unlocked = 1 AND synced = 0
+             ORDER BY app_id",
+        )?;
+        let candidates = statement
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut ready = Vec::new();
+        for app_id in candidates {
+            let state: Option<(String, Option<String>)> = self
+                .conn
+                .query_row(
+                    "SELECT state, next_attempt_at FROM sync_state WHERE source_game_id = ?1",
+                    [&app_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let eligible = match state {
+                Some((state, _next)) if state == "blocked" => false,
+                Some((_, Some(next))) => parse_timestamp(&next)? <= now,
+                _ => true,
+            };
+            if eligible {
+                ready.push(app_id);
+            }
+        }
+        Ok(ready)
+    }
+
+    pub fn pending_batch(
+        &self,
+        app_id: &str,
+        max_sessions: usize,
+        max_achievements: usize,
+    ) -> Result<Option<PendingBatch>, DatabaseError> {
+        let mut payload = GameProgressSync::new(app_id.to_owned());
+        let mut session_ids = Vec::new();
+        let max_sessions = max_sessions.min(100);
+        let max_achievements = max_achievements.min(100);
+        let mut sessions_statement = self.conn.prepare(
+            "SELECT session_id, duration_seconds, ended_at
+               FROM completed_sessions
+              WHERE app_id = ?1 AND synced = 0
+              ORDER BY ended_at, session_id LIMIT ?2",
+        )?;
+        let sessions = sessions_statement
+            .query_map(params![app_id, max_sessions as i64], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        for (session_id, duration, ended_at) in sessions {
+            let session_id = parse_uuid(&session_id)?;
+            let duration_seconds =
+                u64::try_from(duration).map_err(|_| DatabaseError::IntegerRange)?;
+            payload.sessions.push(SyncSession {
+                session_id,
+                duration_seconds,
+                ended_at: parse_timestamp(&ended_at)?,
+            });
+            session_ids.push(session_id);
+        }
+
+        let mut achievements_statement = self.conn.prepare(
+            "SELECT achievement_key, unlocked_at
+               FROM achievement_observations
+              WHERE app_id = ?1 AND unlocked = 1 AND synced = 0
+              ORDER BY achievement_key LIMIT ?2",
+        )?;
+        let achievements = achievements_statement
+            .query_map(params![app_id, max_achievements as i64], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        for (achievement_key, unlocked_at) in achievements {
+            payload.achievements.push(SyncAchievement {
+                achievement_key: achievement_key.clone(),
+                unlocked_at: unlocked_at
+                    .map(|value| parse_timestamp(&value))
+                    .transpose()?,
+            });
+        }
+        let achievement_keys = payload
+            .achievements
+            .iter()
+            .map(|achievement| achievement.achievement_key.clone())
+            .collect::<Vec<_>>();
+        if payload.sessions.is_empty() && payload.achievements.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(PendingBatch {
+            payload,
+            session_ids,
+            achievement_keys,
+        }))
+    }
+
+    pub fn mark_sync_succeeded(
+        &mut self,
+        app_id: &str,
+        session_ids: &[Uuid],
+        achievement_keys: &[String],
+    ) -> Result<(), DatabaseError> {
+        let tx = self.conn.transaction()?;
+        for session_id in session_ids {
+            tx.execute(
+                "UPDATE completed_sessions SET synced = 1
+                  WHERE app_id = ?1 AND session_id = ?2",
+                params![app_id, session_id.to_string()],
+            )?;
+        }
+        for key in achievement_keys {
+            tx.execute(
+                "UPDATE achievement_observations SET synced = 1
+                  WHERE app_id = ?1 AND achievement_key = ?2",
+                params![app_id, key],
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO sync_state (source_game_id, state, attempts, next_attempt_at, last_error)
+             VALUES (?1, 'idle', 0, NULL, NULL)
+             ON CONFLICT(source_game_id) DO UPDATE SET
+               state = 'idle', attempts = 0, next_attempt_at = NULL, last_error = NULL",
+            [app_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn mark_sync_retry(
+        &mut self,
+        app_id: &str,
+        next_attempt_at: DateTime<Utc>,
+        error: &str,
+    ) -> Result<(), DatabaseError> {
+        self.conn.execute(
+            "INSERT INTO sync_state
+               (source_game_id, state, attempts, next_attempt_at, last_error)
+             VALUES (?1, 'retrying', 1, ?2, ?3)
+             ON CONFLICT(source_game_id) DO UPDATE SET
+               state = 'retrying', attempts = attempts + 1,
+               next_attempt_at = excluded.next_attempt_at, last_error = excluded.last_error",
+            params![app_id, next_attempt_at.to_rfc3339(), truncate_error(error)],
+        )?;
+        Ok(())
+    }
+
+    pub fn sync_attempts(&self, app_id: &str) -> Result<u32, DatabaseError> {
+        let attempts: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT attempts FROM sync_state WHERE source_game_id = ?1",
+                [app_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        attempts
+            .unwrap_or(0)
+            .try_into()
+            .map_err(|_| DatabaseError::IntegerRange)
+    }
+
+    pub fn block_sync(&mut self, app_id: &str, error: &str) -> Result<(), DatabaseError> {
+        self.conn.execute(
+            "INSERT INTO sync_state
+               (source_game_id, state, attempts, next_attempt_at, last_error)
+             VALUES (?1, 'blocked', 0, NULL, ?2)
+             ON CONFLICT(source_game_id) DO UPDATE SET
+               state = 'blocked', next_attempt_at = NULL, last_error = excluded.last_error",
+            params![app_id, truncate_error(error)],
+        )?;
+        Ok(())
+    }
+
+    pub fn resume_sync(&mut self, app_id: Option<&str>) -> Result<(), DatabaseError> {
+        match app_id {
+            Some(app_id) => {
+                self.conn.execute(
+                    "INSERT INTO sync_state
+                       (source_game_id, state, attempts, next_attempt_at, last_error)
+                     VALUES (?1, 'idle', 0, NULL, NULL)
+                     ON CONFLICT(source_game_id) DO UPDATE SET
+                       state = 'idle', attempts = 0, next_attempt_at = NULL, last_error = NULL",
+                    [app_id],
+                )?;
+            }
+            None => {
+                self.conn.execute(
+                    "UPDATE sync_state SET state = 'idle', attempts = 0,
+                            next_attempt_at = NULL, last_error = NULL WHERE state = 'blocked'",
+                    [],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn sync_status(&self, now: DateTime<Utc>) -> Result<SyncStatus, DatabaseError> {
+        let pending_sessions: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM completed_sessions WHERE synced = 0",
+            [],
+            |row| row.get(0),
+        )?;
+        let pending_achievements: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM achievement_observations WHERE unlocked = 1 AND synced = 0",
+            [],
+            |row| row.get(0),
+        )?;
+        let blocked: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sync_state WHERE state = 'blocked')",
+            [],
+            |row| row.get(0),
+        )?;
+        let retrying: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sync_state WHERE state = 'retrying')",
+            [],
+            |row| row.get(0),
+        )?;
+        let next_attempt_at: Option<String> = self.conn.query_row(
+            "SELECT MIN(next_attempt_at) FROM sync_state
+              WHERE state = 'retrying' AND next_attempt_at IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )?;
+        let last_error: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT last_error FROM sync_state WHERE last_error IS NOT NULL
+              ORDER BY CASE state WHEN 'blocked' THEN 0 ELSE 1 END, next_attempt_at DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let next_attempt_at = next_attempt_at
+            .map(|value| parse_timestamp(&value))
+            .transpose()?;
+        let state = if blocked {
+            SyncState::Blocked
+        } else if (retrying && next_attempt_at.is_some_and(|value| value > now))
+            || pending_sessions > 0
+            || pending_achievements > 0
+        {
+            SyncState::Retrying
+        } else {
+            SyncState::Idle
+        };
+        Ok(SyncStatus {
+            state,
+            pending_sessions: u64::try_from(pending_sessions)
+                .map_err(|_| DatabaseError::IntegerRange)?,
+            pending_achievements: u64::try_from(pending_achievements)
+                .map_err(|_| DatabaseError::IntegerRange)?,
+            next_attempt_at,
+            last_error,
+        })
+    }
+
+    #[cfg(test)]
+    pub fn raw_connection(&self) -> &Connection {
+        &self.conn
+    }
+}
+
+#[derive(Debug)]
+struct ProfileRow {
+    id: String,
+    app_id: String,
+    display_name: String,
+    enabled: bool,
+    notifications_enabled: bool,
+    parser: String,
+    definition_path: Option<String>,
+    runtime_state_path: String,
+    initial_scan_done: bool,
+}
+
+#[derive(Debug)]
+struct ActiveRow {
+    session_id: String,
+    profile_id: String,
+    app_id: String,
+    started_at: String,
+    last_checkpoint_at: String,
+    duration_seconds: i64,
+}
+
+fn active_from_row(row: ActiveRow) -> Result<ActiveSession, DatabaseError> {
+    Ok(ActiveSession {
+        session_id: parse_uuid(&row.session_id)?,
+        profile_id: parse_uuid(&row.profile_id)?,
+        app_id: row.app_id,
+        started_at: parse_timestamp(&row.started_at)?,
+        last_checkpoint_at: parse_timestamp(&row.last_checkpoint_at)?,
+        duration_seconds: u64::try_from(row.duration_seconds)
+            .map_err(|_| DatabaseError::IntegerRange)?,
+    })
+}
+
+fn parse_uuid(value: &str) -> Result<Uuid, DatabaseError> {
+    Uuid::parse_str(value).map_err(|error| DatabaseError::Uuid(error.to_string()))
+}
+
+fn parse_timestamp(value: &str) -> Result<DateTime<Utc>, DatabaseError> {
+    DateTime::parse_from_rfc3339(value)
+        .map(|value| value.with_timezone(&Utc))
+        .map_err(|error| DatabaseError::Timestamp(error.to_string()))
+}
+
+fn earliest_time(
+    first: Option<DateTime<Utc>>,
+    second: Option<DateTime<Utc>>,
+) -> Option<DateTime<Utc>> {
+    match (first, second) {
+        (None, value) | (value, None) => value,
+        (Some(first), Some(second)) => Some(first.min(second)),
+    }
+}
+
+fn bool_int(value: bool) -> i64 {
+    i64::from(value)
+}
+
+fn sqlite_i64(value: u64) -> Result<i64, DatabaseError> {
+    i64::try_from(value).map_err(|_| DatabaseError::IntegerRange)
+}
+
+fn path_string(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+fn truncate_error(value: &str) -> String {
+    value.chars().take(512).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{AchievementParserKind, ProcessMatcher};
+
+    fn profile() -> GameProfile {
+        let mut profile = GameProfile::new(
+            "480",
+            "Spacewar",
+            AchievementParserKind::GoldbergJson,
+            "/games/spacewar/achievements.json",
+        )
+        .unwrap();
+        profile.matchers.push(ProcessMatcher::new("spacewar.exe"));
+        profile
+    }
+
+    #[test]
+    fn migrations_create_schema_and_round_trip_profiles() {
+        let mut db = Database::open_in_memory().unwrap();
+        assert_eq!(db.schema_version().unwrap(), 1);
+        let profile = profile();
+        db.upsert_profile(&profile).unwrap();
+        let stored = db.list_profiles().unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].profile.id, profile.id);
+        assert_eq!(stored[0].profile.app_id, profile.app_id);
+        assert_eq!(stored[0].profile.matchers, profile.matchers);
+        assert_eq!(
+            stored[0].profile.effective_sources(),
+            profile.effective_sources()
+        );
+        assert!(!stored[0].initial_scan_done);
+    }
+
+    #[test]
+    fn sessions_checkpoint_and_recover_at_last_durable_duration() {
+        let mut db = Database::open_in_memory().unwrap();
+        let profile = profile();
+        db.upsert_profile(&profile).unwrap();
+        let start = DateTime::parse_from_rfc3339("2026-09-09T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let active = db.begin_session(profile.id, "480", start).unwrap();
+        let checkpoint = start + chrono::Duration::seconds(20);
+        db.checkpoint_session(active.session_id, 20, checkpoint)
+            .unwrap();
+        let recovered = db
+            .recover_active_sessions(start + chrono::Duration::hours(2))
+            .unwrap();
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].duration_seconds, 20);
+        assert_eq!(recovered[0].ended_at, checkpoint);
+        assert_eq!(db.active_sessions().unwrap().len(), 0);
+        let batch = db.pending_batch("480", 100, 100).unwrap().unwrap();
+        assert_eq!(batch.payload.sessions[0].duration_seconds, 20);
+    }
+
+    #[test]
+    fn later_locked_to_unlocked_transition_notifies_and_zero_sessions_are_discarded() {
+        let mut db = Database::open_in_memory().unwrap();
+        let profile = profile();
+        db.upsert_profile(&profile).unwrap();
+        let now = Utc::now();
+        assert!(db
+            .record_achievement_snapshot(
+                profile.id,
+                &[AchievementObservation {
+                    achievement_key: "LATER".into(),
+                    unlocked: false,
+                    unlocked_at: None,
+                }],
+            )
+            .unwrap()
+            .is_empty());
+        let unlocks = db
+            .record_achievement_snapshot(
+                profile.id,
+                &[AchievementObservation::unlocked("LATER", Some(now))],
+            )
+            .unwrap();
+        assert_eq!(unlocks.len(), 1);
+
+        let active = db.begin_session(profile.id, "480", now).unwrap();
+        assert!(db
+            .close_session(active.session_id, 0, now)
+            .unwrap()
+            .is_none());
+        assert!(db.active_sessions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn achievement_snapshots_are_additive_and_first_scan_is_silent() {
+        let mut db = Database::open_in_memory().unwrap();
+        let profile = profile();
+        db.upsert_profile(&profile).unwrap();
+        let unlock_time = DateTime::parse_from_rfc3339("2026-09-09T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        assert!(db
+            .record_achievement_snapshot(
+                profile.id,
+                &[AchievementObservation::unlocked("FIRST", Some(unlock_time))],
+            )
+            .unwrap()
+            .is_empty());
+        let later = unlock_time + chrono::Duration::hours(1);
+        assert_eq!(
+            db.record_achievement_snapshot(
+                profile.id,
+                &[AchievementObservation::unlocked("SECOND", Some(later))],
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+        // A locked parser snapshot cannot relock FIRST, and an older unlock
+        // timestamp wins when the source learns it later.
+        assert!(db
+            .record_achievement_snapshot(
+                profile.id,
+                &[
+                    AchievementObservation {
+                        achievement_key: "FIRST".into(),
+                        unlocked: false,
+                        unlocked_at: None,
+                    },
+                    AchievementObservation::unlocked(
+                        "FIRST",
+                        Some(unlock_time - chrono::Duration::days(1))
+                    ),
+                ],
+            )
+            .unwrap()
+            .is_empty());
+        let batch = db.pending_batch("480", 100, 100).unwrap().unwrap();
+        assert_eq!(batch.payload.achievements.len(), 2);
+        assert_eq!(batch.payload.achievements[0].achievement_key, "FIRST");
+        assert_eq!(
+            batch.payload.achievements[0].unlocked_at,
+            Some(unlock_time - chrono::Duration::days(1))
+        );
+    }
+
+    #[test]
+    fn sync_success_is_idempotent_and_retry_state_is_visible() {
+        let mut db = Database::open_in_memory().unwrap();
+        let profile = profile();
+        db.upsert_profile(&profile).unwrap();
+        let now = Utc::now();
+        let active = db.begin_session(profile.id, "480", now).unwrap();
+        db.close_session(active.session_id, 1, now).unwrap();
+        let batch = db.pending_batch("480", 100, 100).unwrap().unwrap();
+        db.mark_sync_retry("480", now + chrono::Duration::seconds(30), "offline")
+            .unwrap();
+        assert_eq!(db.pending_game_ids(now).unwrap(), Vec::<String>::new());
+        assert_eq!(db.sync_status(now).unwrap().state, SyncState::Retrying);
+        db.mark_sync_succeeded("480", &batch.session_ids, &batch.achievement_keys)
+            .unwrap();
+        assert!(db.pending_batch("480", 100, 100).unwrap().is_none());
+        assert_eq!(db.sync_status(now).unwrap().state, SyncState::Idle);
+    }
+
+    #[test]
+    fn conflicting_profile_or_session_data_is_not_silently_accepted() {
+        let mut db = Database::open_in_memory().unwrap();
+        let profile = profile();
+        db.upsert_profile(&profile).unwrap();
+        let mut other = profile.clone();
+        other.id = Uuid::new_v4();
+        other.app_id = "481".into();
+        db.upsert_profile(&other).unwrap();
+        assert_eq!(db.list_profiles().unwrap().len(), 2);
+        let duplicate_app = GameProfile::new(
+            "480",
+            "Duplicate",
+            AchievementParserKind::GoldbergJson,
+            "/tmp/a",
+        )
+        .unwrap();
+        assert!(db.upsert_profile(&duplicate_app).is_err());
+    }
+
+    #[test]
+    fn foreign_keys_prevent_orphaned_rows() {
+        let db = Database::open_in_memory().unwrap();
+        let error = db
+            .raw_connection()
+            .execute(
+                "INSERT INTO completed_sessions
+                   (session_id, profile_id, app_id, duration_seconds, ended_at, created_at)
+                 VALUES ('11111111-1111-4111-8111-111111111111', 'nope', '480', 1, ?1, ?1)",
+                [Utc::now().to_rfc3339()],
+            )
+            .unwrap_err();
+        assert!(error.to_string().to_lowercase().contains("foreign key"));
+    }
+}

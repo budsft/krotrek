@@ -1,0 +1,618 @@
+//! Resident process and achievement observers.
+//!
+//! Process polling is intentionally small and pull-based: `/proc` has no
+//! portable event stream and a three-second scan is cheap for a single-user
+//! daemon.  Achievement state is event-driven through inotify (via `notify`)
+//! with a 500ms stability debounce and a 60s reconciliation pass for missed
+//! or overflowed events.
+
+use anyhow::Result;
+use chrono::{DateTime, Utc};
+use krotrek_core::tracking::{
+    parse_achievement_file, parse_definition_file,
+    AchievementObservation as ParsedAchievementObservation, AchievementParser, ParseError,
+    ProcScanner, SessionEvent, SessionTracker,
+};
+use krotrek_core::{AchievementObservation, AchievementParserKind, StoredProfile};
+use notify::{Config, RecommendedWatcher, RecursiveMode, Watcher};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tracing::{debug, warn};
+use uuid::Uuid;
+
+const PROCESS_INTERVAL: Duration = Duration::from_secs(3);
+const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(15);
+const FILE_POLL_INTERVAL: Duration = Duration::from_millis(250);
+const FILE_DEBOUNCE: Duration = Duration::from_millis(500);
+const RECONCILE_INTERVAL: Duration = Duration::from_secs(60);
+
+pub struct Observer {
+    state: Arc<crate::DaemonState>,
+    scanner: Option<ProcScanner>,
+    trackers: BTreeMap<Uuid, SessionTracker>,
+    files: AchievementWatcher,
+    last_checkpoint: Instant,
+}
+
+impl Observer {
+    pub fn new(state: Arc<crate::DaemonState>) -> Self {
+        let scanner = match ProcScanner::new() {
+            Ok(scanner) => Some(scanner),
+            Err(error) => {
+                warn!(error = %error, "process tracking is unavailable until /proc can be read");
+                None
+            }
+        };
+        Self {
+            state,
+            scanner,
+            trackers: BTreeMap::new(),
+            files: AchievementWatcher::new(),
+            last_checkpoint: Instant::now(),
+        }
+    }
+
+    pub async fn run(mut self) -> Result<()> {
+        // A first scan establishes initial achievement baselines and catches
+        // games that were configured before the daemon started.
+        self.reconcile_all().await;
+        let mut process_tick = tokio::time::interval(PROCESS_INTERVAL);
+        let mut file_tick = tokio::time::interval(FILE_POLL_INTERVAL);
+        let mut reconcile_tick = tokio::time::interval(RECONCILE_INTERVAL);
+        loop {
+            tokio::select! {
+                _ = process_tick.tick() => self.process_tick().await,
+                _ = file_tick.tick() => self.file_tick().await,
+                _ = reconcile_tick.tick() => self.reconcile_all().await,
+            }
+        }
+    }
+
+    async fn process_tick(&mut self) {
+        let profiles = match self.state.profiles() {
+            Ok(profiles) => profiles,
+            Err(error) => {
+                warn!(error = %error, "could not load tracking profiles");
+                return;
+            }
+        };
+        self.files.refresh(&profiles);
+        let enabled = profiles
+            .iter()
+            .filter(|profile| profile.profile.enabled)
+            .collect::<Vec<_>>();
+        let enabled_ids = enabled
+            .iter()
+            .map(|profile| profile.profile.id)
+            .collect::<HashSet<_>>();
+        // Profiles can be removed or disabled from the settings UI while a
+        // process is running.  Close any in-memory interval at the next tick
+        // instead of leaving a durable active row behind forever.
+        let removed = self
+            .trackers
+            .keys()
+            .copied()
+            .filter(|profile_id| !enabled_ids.contains(profile_id))
+            .collect::<Vec<_>>();
+        for profile_id in removed {
+            if let Some(mut tracker) = self.trackers.remove(&profile_id) {
+                let session_id = tracker.active_session_id();
+                if let Some(completed) = tracker.close(Instant::now(), Utc::now().timestamp()) {
+                    if let Err(error) = self
+                        .state
+                        .session_finished(
+                            completed.session_id,
+                            completed.duration_seconds,
+                            unix_to_utc(completed.ended_at_unix),
+                        )
+                        .await
+                    {
+                        warn!(error = %error, "could not persist session closed by profile change");
+                    }
+                } else if let Some(session_id) = session_id {
+                    if let Err(error) = self.state.session_finished(session_id, 0, Utc::now()).await
+                    {
+                        warn!(error = %error, "could not discard zero-second session closed by profile change");
+                    }
+                }
+            }
+        }
+
+        let now = Instant::now();
+        let observed_at = Utc::now().timestamp();
+        for stored in enabled {
+            let profile = &stored.profile;
+            let tracker = self
+                .trackers
+                .entry(profile.id)
+                .or_insert_with(|| SessionTracker::new(profile.app_id.clone()));
+
+            // Editing a profile can change its app id.  Do not let the old
+            // tracker continue writing sessions under the previous game.
+            if tracker.game_id() != profile.app_id {
+                let session_id = tracker.active_session_id();
+                if let Some(completed) = tracker.close(now, observed_at) {
+                    if let Err(error) = self
+                        .state
+                        .session_finished(
+                            completed.session_id,
+                            completed.duration_seconds,
+                            unix_to_utc(completed.ended_at_unix),
+                        )
+                        .await
+                    {
+                        warn!(error = %error, "could not close session after app-id profile change");
+                    }
+                } else if let Some(session_id) = session_id {
+                    if let Err(error) = self
+                        .state
+                        .session_finished(session_id, 0, unix_to_utc(observed_at))
+                        .await
+                    {
+                        warn!(error = %error, "could not discard zero-second session after app-id profile change");
+                    }
+                }
+                *tracker = SessionTracker::new(profile.app_id.clone());
+            }
+
+            if self.state.is_paused() {
+                if !tracker.is_paused() {
+                    let session_id = tracker.active_session_id();
+                    if let Some(completed) = tracker.pause(now, observed_at) {
+                        if let Err(error) = self
+                            .state
+                            .session_finished(
+                                completed.session_id,
+                                completed.duration_seconds,
+                                unix_to_utc(completed.ended_at_unix),
+                            )
+                            .await
+                        {
+                            warn!(error = %error, "could not persist paused session");
+                        }
+                    } else if let Some(session_id) = session_id {
+                        if let Err(error) = self
+                            .state
+                            .session_finished(session_id, 0, unix_to_utc(observed_at))
+                            .await
+                        {
+                            warn!(error = %error, "could not discard zero-second paused session");
+                        }
+                    }
+                }
+                continue;
+            }
+            tracker.resume();
+            let Some(scanner) = &self.scanner else {
+                continue;
+            };
+            let matchers = profile
+                .matchers
+                .iter()
+                .map(to_tracking_matcher)
+                .collect::<Vec<_>>();
+            let candidates = match scanner.scan(&matchers) {
+                Ok(candidates) => candidates,
+                Err(error) => {
+                    warn!(error = %error, app_id = %profile.app_id, "process scan failed");
+                    continue;
+                }
+            };
+            let identities = candidates.into_iter().map(|candidate| candidate.identity);
+            let session_before = tracker.active_session_id();
+            let Some(event) = tracker.observe(now, observed_at, identities) else {
+                if let Some(session_id) = session_before.filter(|_| !tracker.is_active()) {
+                    if let Err(error) = self
+                        .state
+                        .session_finished(session_id, 0, unix_to_utc(observed_at))
+                        .await
+                    {
+                        warn!(error = %error, "could not discard zero-second completed session");
+                    }
+                }
+                continue;
+            };
+            match event {
+                SessionEvent::Started {
+                    session_id,
+                    game_id,
+                } => {
+                    if let Err(error) = self.state.session_started_with_id(
+                        session_id,
+                        profile.id,
+                        &game_id,
+                        unix_to_utc(observed_at),
+                    ) {
+                        warn!(error = %error, app_id = %profile.app_id, "could not persist session start");
+                    }
+                }
+                SessionEvent::Completed(completed) => {
+                    if let Err(error) = self
+                        .state
+                        .session_finished(
+                            completed.session_id,
+                            completed.duration_seconds,
+                            unix_to_utc(completed.ended_at_unix),
+                        )
+                        .await
+                    {
+                        warn!(error = %error, app_id = %profile.app_id, "could not persist completed session");
+                    }
+                }
+            }
+        }
+
+        if now.duration_since(self.last_checkpoint) >= CHECKPOINT_INTERVAL {
+            self.last_checkpoint = now;
+            let checkpoint_at = Utc::now();
+            for tracker in self.trackers.values_mut() {
+                if let Some(checkpoint) = tracker.checkpoint(now, checkpoint_at.timestamp()) {
+                    if let Err(error) = self.state.session_checkpoint(
+                        checkpoint.session_id,
+                        checkpoint.duration_seconds(),
+                        checkpoint_at,
+                    ) {
+                        warn!(error = %error, "could not persist active session checkpoint");
+                    }
+                }
+            }
+        }
+    }
+
+    async fn file_tick(&mut self) {
+        let requested = self.state.take_rescan_requests();
+        let paths = self.files.due_paths(Instant::now());
+        if paths.is_empty() && requested.is_empty() {
+            return;
+        }
+        let profiles = match self.state.profiles() {
+            Ok(profiles) => profiles,
+            Err(error) => {
+                warn!(error = %error, "could not load profiles for achievement event");
+                return;
+            }
+        };
+        if !requested.is_empty() {
+            for stored in &profiles {
+                if requested.contains("") || requested.contains(&stored.profile.app_id) {
+                    self.reconcile_profile(stored).await;
+                }
+            }
+        }
+        for path in paths {
+            for stored in &profiles {
+                if stored
+                    .profile
+                    .effective_sources()
+                    .iter()
+                    .any(|source| path_affects_source(&path, &source.state_path))
+                {
+                    self.reconcile_profile(stored).await;
+                }
+            }
+        }
+    }
+
+    async fn reconcile_all(&mut self) {
+        let profiles = match self.state.profiles() {
+            Ok(profiles) => profiles,
+            Err(error) => {
+                warn!(error = %error, "could not load profiles for reconciliation");
+                return;
+            }
+        };
+        self.files.refresh(&profiles);
+        for stored in profiles {
+            if stored.profile.enabled {
+                self.reconcile_profile(&stored).await;
+            }
+        }
+    }
+
+    async fn reconcile_profile(&self, stored: &StoredProfile) {
+        let profile = &stored.profile;
+        let sources = profile.effective_sources();
+        let mut observations = Vec::new();
+        let mut definitions = BTreeMap::new();
+        let mut failures = 0usize;
+        for source in &sources {
+            let parser = to_tracking_parser(source.kind);
+            let mut parsed = parse_achievement_file(parser, &source.state_path);
+            for delay in [100u64, 250, 500, 1_000] {
+                if !parsed.as_ref().is_err_and(retryable_snapshot_error) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                parsed = parse_achievement_file(parser, &source.state_path);
+            }
+            match parsed {
+                Ok(snapshot) => {
+                    observations.extend(snapshot.achievements.into_iter().map(to_core_observation));
+                    if let Some(definition_path) = &source.definition_path {
+                        match parse_definition_file(definition_path) {
+                            Ok(entries) => {
+                                let base =
+                                    definition_path.parent().unwrap_or_else(|| Path::new("."));
+                                for mut entry in entries {
+                                    if let Some(icon) = entry.icon.as_mut() {
+                                        let icon_path = Path::new(icon);
+                                        if icon_path.is_relative() {
+                                            *icon =
+                                                base.join(icon_path).to_string_lossy().into_owned();
+                                        }
+                                    }
+                                    definitions.insert(entry.achievement_key.clone(), entry);
+                                }
+                            }
+                            Err(error) => {
+                                debug!(error = %error, path = %definition_path.display(), "achievement definitions are unavailable; raw keys will be shown")
+                            }
+                        }
+                    }
+                    let fingerprint = file_fingerprint(&source.state_path);
+                    if let Ok(mut database) = self.state.database().lock() {
+                        let _ = database.record_source_fingerprint(
+                            profile.id,
+                            &source.state_path,
+                            &fingerprint,
+                            None,
+                        );
+                    }
+                }
+                Err(error) => {
+                    failures += 1;
+                    debug!(error = %error, path = %source.state_path.display(), "achievement source is not a complete snapshot yet");
+                    if let Ok(mut database) = self.state.database().lock() {
+                        let _ = database.record_source_fingerprint(
+                            profile.id,
+                            &source.state_path,
+                            "",
+                            Some(&error.to_string()),
+                        );
+                    }
+                }
+            }
+        }
+        // During onboarding, do not mark an incomplete multi-source profile
+        // as baselined.  A subsequent reconciliation can then remain silent
+        // for all achievements found in the complete first snapshot.
+        if observations.is_empty() || (!stored.initial_scan_done && failures > 0) {
+            return;
+        }
+        if let Err(error) = self
+            .state
+            .achievement_snapshot(
+                profile.id,
+                &profile.display_name,
+                profile.notifications_enabled,
+                &observations,
+                &definitions,
+            )
+            .await
+        {
+            warn!(error = %error, app_id = %profile.app_id, "could not persist achievement snapshot");
+        }
+    }
+}
+
+fn to_tracking_matcher(
+    matcher: &krotrek_core::ProcessMatcher,
+) -> krotrek_core::tracking::ProcessMatcher {
+    krotrek_core::tracking::ProcessMatcher {
+        executable_name: matcher.executable.clone(),
+        executable_path: None,
+        path_prefix: matcher.path_prefix.clone(),
+        command_line_suffix: matcher.command_line_suffix.clone(),
+        wine_prefix: matcher.wine_prefix.clone(),
+    }
+}
+
+fn to_tracking_parser(parser: AchievementParserKind) -> AchievementParser {
+    match parser {
+        AchievementParserKind::GoldbergJson => AchievementParser::GoldbergJson,
+        AchievementParserKind::GbeForkJson => AchievementParser::GbeForkJson,
+        AchievementParserKind::CodexIni => AchievementParser::CodexIni,
+        AchievementParserKind::RuneIni => AchievementParser::RuneIni,
+    }
+}
+
+fn to_core_observation(observation: ParsedAchievementObservation) -> AchievementObservation {
+    AchievementObservation {
+        achievement_key: observation.achievement_key,
+        unlocked: observation.unlocked,
+        unlocked_at: observation
+            .unlocked_at
+            .and_then(|seconds| DateTime::<Utc>::from_timestamp(seconds, 0)),
+    }
+}
+
+fn unix_to_utc(seconds: i64) -> DateTime<Utc> {
+    DateTime::<Utc>::from_timestamp(seconds, 0).unwrap_or_else(Utc::now)
+}
+
+fn file_fingerprint(path: &Path) -> String {
+    match std::fs::metadata(path) {
+        Ok(metadata) => {
+            let modified = metadata
+                .modified()
+                .ok()
+                .and_then(|value| value.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|value| value.as_nanos())
+                .unwrap_or_default();
+            format!("{}:{modified}", metadata.len())
+        }
+        Err(_) => "missing".to_owned(),
+    }
+}
+
+fn retryable_snapshot_error(error: &ParseError) -> bool {
+    matches!(
+        error,
+        ParseError::InvalidJson(_) | ParseError::InvalidShape(_) | ParseError::InvalidIni { .. }
+    )
+}
+
+fn path_affects_source(event_path: &Path, source_path: &Path) -> bool {
+    event_path == source_path
+        || event_path.parent().is_some_and(|event_parent| {
+            source_path
+                .parent()
+                .is_some_and(|source_parent| event_parent == source_parent)
+        })
+        || event_path == source_path.parent().unwrap_or(source_path)
+}
+
+struct AchievementWatcher {
+    watcher: Option<RecommendedWatcher>,
+    receiver: Receiver<notify::Result<notify::Event>>,
+    sender: Sender<notify::Result<notify::Event>>,
+    watched: HashSet<PathBuf>,
+    dirty: HashMap<PathBuf, Instant>,
+}
+
+impl AchievementWatcher {
+    fn new() -> Self {
+        let (sender, receiver) = mpsc::channel();
+        Self {
+            watcher: None,
+            receiver,
+            sender,
+            watched: HashSet::new(),
+            dirty: HashMap::new(),
+        }
+    }
+
+    fn refresh(&mut self, profiles: &[StoredProfile]) {
+        let mut desired = HashSet::new();
+        for stored in profiles {
+            if !stored.profile.enabled {
+                continue;
+            }
+            for source in stored.profile.effective_sources() {
+                if let Some(parent) = source.state_path.parent() {
+                    desired.insert(parent.to_path_buf());
+                }
+            }
+        }
+        if desired == self.watched {
+            return;
+        }
+        if self.watcher.is_none() {
+            let sender = self.sender.clone();
+            match RecommendedWatcher::new(
+                move |result| {
+                    let _ = sender.send(result);
+                },
+                Config::default(),
+            ) {
+                Ok(watcher) => self.watcher = Some(watcher),
+                Err(error) => {
+                    warn!(error = %error, "achievement filesystem watcher unavailable; reconciliation remains active");
+                    self.watched = desired;
+                    return;
+                }
+            }
+        }
+        let Some(watcher) = self.watcher.as_mut() else {
+            self.watched = desired;
+            return;
+        };
+
+        for path in self
+            .watched
+            .difference(&desired)
+            .cloned()
+            .collect::<Vec<_>>()
+        {
+            let _ = watcher.unwatch(&path);
+        }
+        for path in desired
+            .difference(&self.watched)
+            .cloned()
+            .collect::<Vec<_>>()
+        {
+            if let Err(error) = watcher.watch(&path, RecursiveMode::NonRecursive) {
+                debug!(error = %error, path = %path.display(), "could not watch achievement directory");
+            }
+        }
+        self.watched = desired;
+    }
+
+    fn due_paths(&mut self, now: Instant) -> Vec<PathBuf> {
+        while let Ok(result) = self.receiver.try_recv() {
+            match result {
+                Ok(event) => {
+                    for path in event.paths {
+                        self.dirty.entry(path).or_insert(now);
+                    }
+                }
+                Err(error) => debug!(error = %error, "achievement watcher event was unavailable"),
+            }
+        }
+        let due = self
+            .dirty
+            .iter()
+            .filter(|(_, first_seen)| now.duration_since(**first_seen) >= FILE_DEBOUNCE)
+            .map(|(path, _)| path.clone())
+            .collect::<Vec<_>>();
+        for path in &due {
+            self.dirty.remove(path);
+        }
+        due
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn parser_and_epoch_conversion_are_explicit() {
+        assert!(matches!(
+            to_tracking_parser(AchievementParserKind::RuneIni),
+            AchievementParser::RuneIni
+        ));
+        let parsed = to_core_observation(ParsedAchievementObservation {
+            achievement_key: "A".into(),
+            unlocked: true,
+            unlocked_at: Some(1_700_000_000),
+        });
+        assert_eq!(parsed.achievement_key, "A");
+        assert_eq!(parsed.unlocked_at.unwrap().timestamp(), 1_700_000_000);
+    }
+
+    #[test]
+    fn debounce_waits_for_a_stable_event_window() {
+        let mut watcher = AchievementWatcher::new();
+        let start = Instant::now();
+        watcher
+            .dirty
+            .insert(PathBuf::from("/tmp/achievements.json"), start);
+        assert!(watcher
+            .due_paths(start + Duration::from_millis(100))
+            .is_empty());
+        assert_eq!(
+            watcher.due_paths(start + Duration::from_millis(500)),
+            vec![PathBuf::from("/tmp/achievements.json")]
+        );
+    }
+
+    #[test]
+    fn atomic_replacement_in_the_watched_directory_affects_source() {
+        let source = Path::new("/games/480/achievements.json");
+        assert!(path_affects_source(source, source));
+        assert!(path_affects_source(
+            Path::new("/games/480/.achievements.json.tmp"),
+            source
+        ));
+        assert!(path_affects_source(Path::new("/games/480"), source));
+        assert!(!path_affects_source(
+            Path::new("/games/481/achievements.json"),
+            source
+        ));
+    }
+}

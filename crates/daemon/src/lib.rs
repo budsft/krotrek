@@ -1,0 +1,14 @@
+//! Resident, unprivileged Krotrek daemon services.
+//!
+//! Process and achievement observers can feed the [`DaemonState`] event
+//! methods without knowing anything about D-Bus, Qt, or HTTP.  This keeps the
+//! hot path small and gives the UI a stable, versioned control surface.
+
+pub mod credentials;
+pub mod dbus;
+pub mod notifications;
+pub mod observer;
+pub mod state;
+pub mod tray;
+
+pub use state::{DaemonState, DaemonStatus};

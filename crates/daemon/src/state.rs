@@ -1,0 +1,520 @@
+use crate::credentials;
+use crate::notifications::Notifier;
+use anyhow::{anyhow, Result};
+use chrono::{DateTime, Utc};
+use krotrek_core::tracking::AchievementDefinition;
+use krotrek_core::{
+    AchievementObservation, AchievementUnlock, AppConfig, AppPaths, ConfigStore, Database,
+    GameProfile, SyncClient, SyncError, SyncState, SyncStatus,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex, RwLock,
+};
+use tokio::sync::{Mutex as AsyncMutex, Notify};
+use tracing::{debug, warn};
+use uuid::Uuid;
+use zbus::Connection;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DaemonStatus {
+    pub paused: bool,
+    pub configured: bool,
+    pub sync: SyncStatus,
+    pub active_sessions: usize,
+    pub last_error: Option<String>,
+}
+
+impl Default for DaemonStatus {
+    fn default() -> Self {
+        Self {
+            paused: false,
+            configured: false,
+            sync: SyncStatus {
+                state: SyncState::Idle,
+                pending_sessions: 0,
+                pending_achievements: 0,
+                next_attempt_at: None,
+                last_error: None,
+            },
+            active_sessions: 0,
+            last_error: None,
+        }
+    }
+}
+
+pub struct DaemonState {
+    pub(crate) db: Arc<Mutex<Database>>,
+    paths: AppPaths,
+    config_store: ConfigStore,
+    config: RwLock<AppConfig>,
+    notifier: Notifier,
+    sync_client: RwLock<Option<SyncClient>>,
+    paused: AtomicBool,
+    last_error: RwLock<Option<String>>,
+    pending_rescans: Mutex<HashSet<String>>,
+    sync_gate: AsyncMutex<()>,
+    sync_wakeup: Notify,
+}
+
+impl DaemonState {
+    pub fn new(
+        paths: AppPaths,
+        config: AppConfig,
+        database: Database,
+        session_connection: Connection,
+    ) -> Result<Arc<Self>> {
+        let config_store = ConfigStore::new(paths.clone());
+        let sync_client = make_sync_client(&config_store, &config);
+        Ok(Arc::new(Self {
+            db: Arc::new(Mutex::new(database)),
+            paths,
+            config_store,
+            paused: AtomicBool::new(config.paused),
+            config: RwLock::new(config),
+            notifier: Notifier::new(session_connection),
+            sync_client: RwLock::new(sync_client),
+            last_error: RwLock::new(None),
+            pending_rescans: Mutex::new(HashSet::new()),
+            sync_gate: AsyncMutex::new(()),
+            sync_wakeup: Notify::new(),
+        }))
+    }
+
+    pub fn database(&self) -> &Arc<Mutex<Database>> {
+        &self.db
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::Relaxed)
+    }
+
+    pub fn profiles(&self) -> Result<Vec<krotrek_core::StoredProfile>> {
+        Ok(self
+            .db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?
+            .list_profiles()?)
+    }
+
+    pub fn paths(&self) -> &AppPaths {
+        &self.paths
+    }
+
+    pub fn status(&self) -> Result<DaemonStatus> {
+        let sync = self
+            .db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?
+            .sync_status(Utc::now())?;
+        let active_sessions = self
+            .db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?
+            .active_sessions()?
+            .len();
+        let configured = self
+            .config
+            .read()
+            .map_err(|_| anyhow!("configuration lock is poisoned"))?
+            .validate_api_url()
+            .is_ok()
+            && self
+                .sync_client
+                .read()
+                .map_err(|_| anyhow!("sync lock is poisoned"))?
+                .is_some();
+        Ok(DaemonStatus {
+            paused: self.paused.load(Ordering::Relaxed),
+            configured,
+            sync,
+            active_sessions,
+            last_error: self
+                .last_error
+                .read()
+                .map_err(|_| anyhow!("error lock is poisoned"))?
+                .clone(),
+        })
+    }
+
+    pub fn status_json(&self) -> Result<String> {
+        Ok(serde_json::to_string(&self.status()?)?)
+    }
+
+    pub fn list_profiles_json(&self) -> Result<String> {
+        let profiles = self
+            .db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?
+            .list_profiles()?;
+        Ok(serde_json::to_string(
+            &profiles
+                .into_iter()
+                .map(|stored| stored.profile)
+                .collect::<Vec<_>>(),
+        )?)
+    }
+
+    pub fn upsert_profile_json(&self, json: &str) -> Result<()> {
+        let mut profile: GameProfile = serde_json::from_str(json)?;
+        if profile.id.is_nil() {
+            profile.id = Uuid::new_v4();
+        }
+        self.db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?
+            .upsert_profile(&profile)?;
+        Ok(())
+    }
+
+    pub fn remove_profile(&self, profile_id: &str) -> Result<bool> {
+        let profile_id = Uuid::parse_str(profile_id)?;
+        Ok(self
+            .db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?
+            .remove_profile(profile_id)?)
+    }
+
+    pub fn set_paused(&self, paused: bool) -> Result<()> {
+        self.paused.store(paused, Ordering::Relaxed);
+        let mut config = self
+            .config
+            .write()
+            .map_err(|_| anyhow!("configuration lock is poisoned"))?;
+        config.paused = paused;
+        self.config_store.save(&config)?;
+        if !paused {
+            self.sync_wakeup.notify_one();
+        }
+        Ok(())
+    }
+
+    pub fn request_rescan(&self, app_id: &str) -> Result<()> {
+        if !app_id.is_empty()
+            && !self
+                .profiles()?
+                .iter()
+                .any(|stored| stored.profile.app_id == app_id)
+        {
+            return Err(anyhow!("no profile exists for Steam app id {app_id}"));
+        }
+        self.pending_rescans
+            .lock()
+            .map_err(|_| anyhow!("rescan lock is poisoned"))?
+            .insert(app_id.to_owned());
+        Ok(())
+    }
+
+    pub fn take_rescan_requests(&self) -> HashSet<String> {
+        let Ok(mut requests) = self.pending_rescans.lock() else {
+            return HashSet::new();
+        };
+        std::mem::take(&mut *requests)
+    }
+
+    pub fn resume_sync(&self, app_id: Option<&str>) -> Result<()> {
+        self.db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?
+            .resume_sync(app_id)?;
+        if let Ok(mut error) = self.last_error.write() {
+            *error = None;
+        }
+        self.sync_wakeup.notify_one();
+        Ok(())
+    }
+
+    pub fn set_endpoint(&self, endpoint: &str, allow_insecure_http: bool) -> Result<()> {
+        let mut config = self
+            .config
+            .write()
+            .map_err(|_| anyhow!("configuration lock is poisoned"))?;
+        config.api_url = endpoint.to_owned();
+        config.allow_insecure_http = allow_insecure_http;
+        config
+            .validate_api_url()
+            .map_err(|error| anyhow!(error.to_string()))?;
+        self.config_store.save(&config)?;
+        let client = make_sync_client(&self.config_store, &config);
+        *self
+            .sync_client
+            .write()
+            .map_err(|_| anyhow!("sync lock is poisoned"))? = client;
+        self.resume_sync(None)?;
+        Ok(())
+    }
+
+    pub fn set_notifications_enabled(&self, enabled: bool) -> Result<()> {
+        let mut config = self
+            .config
+            .write()
+            .map_err(|_| anyhow!("configuration lock is poisoned"))?;
+        config.notifications_enabled = enabled;
+        self.config_store.save(&config)?;
+        Ok(())
+    }
+
+    pub fn mark_onboarding_complete(&self) -> Result<()> {
+        let mut config = self
+            .config
+            .write()
+            .map_err(|_| anyhow!("configuration lock is poisoned"))?;
+        config.onboarding_complete = true;
+        self.config_store.save(&config)?;
+        Ok(())
+    }
+
+    /// Event boundary for the process observer.  The observer owns process
+    /// identity/union accounting; this method only persists its durable
+    /// session start.
+    pub fn session_started(
+        &self,
+        profile_id: Uuid,
+        app_id: &str,
+        started_at: DateTime<Utc>,
+    ) -> Result<Uuid> {
+        Ok(self
+            .db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?
+            .begin_session(profile_id, app_id, started_at)?
+            .session_id)
+    }
+
+    pub fn session_started_with_id(
+        &self,
+        session_id: Uuid,
+        profile_id: Uuid,
+        app_id: &str,
+        started_at: DateTime<Utc>,
+    ) -> Result<Uuid> {
+        Ok(self
+            .db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?
+            .begin_session_with_id(session_id, profile_id, app_id, started_at)?
+            .session_id)
+    }
+
+    pub fn session_checkpoint(
+        &self,
+        session_id: Uuid,
+        duration_seconds: u64,
+        at: DateTime<Utc>,
+    ) -> Result<()> {
+        self.db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?
+            .checkpoint_session(session_id, duration_seconds, at)?;
+        Ok(())
+    }
+
+    /// Close the local session and opportunistically upload.  The caller may
+    /// invoke this from a current-thread Tokio task; no network request is
+    /// made until after the SQLite transaction has committed.
+    pub async fn session_finished(
+        self: &Arc<Self>,
+        session_id: Uuid,
+        duration_seconds: u64,
+        ended_at: DateTime<Utc>,
+    ) -> Result<()> {
+        let completed = self
+            .db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?
+            .close_session(session_id, duration_seconds, ended_at)?;
+        if completed.is_some() {
+            self.sync_wakeup.notify_one();
+            self.sync_now().await?;
+        }
+        Ok(())
+    }
+
+    /// Merge a parser snapshot, notify only transitions after the initial
+    /// scan, then opportunistically sync the additive queue.
+    pub async fn achievement_snapshot(
+        self: &Arc<Self>,
+        profile_id: Uuid,
+        game_name: &str,
+        profile_notifications_enabled: bool,
+        observations: &[AchievementObservation],
+        definitions: &BTreeMap<String, AchievementDefinition>,
+    ) -> Result<Vec<AchievementUnlock>> {
+        let unlocks = self
+            .db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?
+            .record_achievement_snapshot(profile_id, observations)?;
+        if observations.iter().any(|observation| observation.unlocked) {
+            self.sync_wakeup.notify_one();
+        }
+        let global_notifications_enabled = self
+            .config
+            .read()
+            .map_err(|_| anyhow!("configuration lock is poisoned"))?
+            .notifications_enabled;
+        for unlock in unlocks
+            .iter()
+            .filter(|_| global_notifications_enabled && profile_notifications_enabled)
+        {
+            let definition = definitions.get(&unlock.achievement_key);
+            if let Err(error) = self
+                .notifier
+                .achievement_unlocked(
+                    game_name,
+                    &unlock.achievement_key,
+                    definition.and_then(|value| value.display_name.as_deref()),
+                    definition.and_then(|value| value.description.as_deref()),
+                    definition.and_then(|value| value.icon.as_deref()),
+                    unlock.unlocked_at.map(|time| time.to_rfc3339()).as_deref(),
+                )
+                .await
+            {
+                warn!(error = %error, key = %unlock.achievement_key, "Plasma notification failed");
+            }
+        }
+        if !unlocks.is_empty() || observations.iter().any(|observation| observation.unlocked) {
+            self.sync_now().await?;
+        }
+        Ok(unlocks)
+    }
+
+    /// Trigger only on local activity or an explicit UI request.  A queue
+    /// with no eligible rows returns without opening a network connection.
+    pub async fn sync_now(&self) -> Result<()> {
+        let _sync_guard = self.sync_gate.lock().await;
+        if self.paused.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let client = self
+            .sync_client
+            .read()
+            .map_err(|_| anyhow!("sync lock is poisoned"))?
+            .clone();
+        let Some(client) = client else { return Ok(()) };
+        match client.sync_pending(&self.db).await {
+            Ok(outcome) => {
+                debug!(
+                    batches = outcome.batches,
+                    sessions = outcome.sessions,
+                    achievements = outcome.achievements,
+                    "Kronoir sync completed"
+                );
+                if let Ok(mut error) = self.last_error.write() {
+                    *error = None;
+                }
+                Ok(())
+            }
+            Err(error @ SyncError::Blocked { .. }) => {
+                self.set_last_error(error.to_string());
+                Err(error.into())
+            }
+            Err(error @ SyncError::Retryable { .. }) => {
+                self.set_last_error(error.to_string());
+                Err(error.into())
+            }
+            Err(error) => {
+                self.set_last_error(error.to_string());
+                Err(error.into())
+            }
+        }
+    }
+
+    /// Sleep until a durable retry is due or new local work/configuration
+    /// wakes the scheduler. An empty or blocked queue performs no polling and
+    /// opens no network connection.
+    pub async fn run_sync_scheduler(self: Arc<Self>) -> Result<()> {
+        loop {
+            let notified = self.sync_wakeup.notified();
+            let status = self.status()?.sync;
+            let has_client = self
+                .sync_client
+                .read()
+                .map_err(|_| anyhow!("sync lock is poisoned"))?
+                .is_some();
+            let has_work = status.pending_sessions > 0 || status.pending_achievements > 0;
+            if self.is_paused()
+                || !has_client
+                || !has_work
+                || matches!(status.state, SyncState::Blocked)
+            {
+                notified.await;
+                continue;
+            }
+            if let Some(next_attempt) = status.next_attempt_at.filter(|value| *value > Utc::now()) {
+                let delay = (next_attempt - Utc::now())
+                    .to_std()
+                    .unwrap_or_else(|_| std::time::Duration::from_secs(1));
+                tokio::select! {
+                    _ = tokio::time::sleep(delay) => {}
+                    _ = notified => {}
+                }
+                continue;
+            }
+            if let Err(error) = self.sync_now().await {
+                debug!(error = %error, "scheduled Kronoir sync did not complete");
+            }
+        }
+    }
+
+    fn set_last_error(&self, value: String) {
+        if let Ok(mut error) = self.last_error.write() {
+            *error = Some(value);
+        }
+    }
+
+    pub fn recover_sessions(&self, ended_at: DateTime<Utc>) -> Result<usize> {
+        Ok(self
+            .db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?
+            .recover_active_sessions(ended_at)?
+            .len())
+    }
+
+    /// Scan only the root explicitly selected by the user.  The discovery
+    /// implementation has a bounded depth and never walks a home directory
+    /// implicitly.
+    pub fn discover_json(&self, root: &str) -> String {
+        let report = krotrek_core::tracking::discover_selected_root(Path::new(root));
+        match report {
+            Ok(sources) => serde_json::to_string(&krotrek_core::tracking::DiscoveryReport {
+                sources,
+                issues: Vec::new(),
+            })
+            .unwrap_or_else(|_| "{\"sources\":[],\"issues\":[]}".to_owned()),
+            Err(error) => serde_json::to_string(&krotrek_core::tracking::DiscoveryReport {
+                sources: Vec::new(),
+                issues: vec![krotrek_core::tracking::DiscoveryIssue {
+                    root: Path::new(root).to_path_buf(),
+                    error: error.to_string(),
+                }],
+            })
+            .unwrap_or_else(|_| "{\"sources\":[],\"issues\":[]}".to_owned()),
+        }
+    }
+
+    pub fn candidates_json(&self) -> String {
+        match krotrek_core::tracking::ProcScanner::new().and_then(|scanner| scanner.scan_all()) {
+            Ok(candidates) => {
+                serde_json::to_string(&candidates).unwrap_or_else(|_| "[]".to_owned())
+            }
+            Err(_) => "[]".to_owned(),
+        }
+    }
+}
+
+fn make_sync_client(config_store: &ConfigStore, config: &AppConfig) -> Option<SyncClient> {
+    let token = credentials::load_token(config_store).ok().flatten()?;
+    match SyncClient::new(&config.api_url, token, config.allow_insecure_http) {
+        Ok(client) => Some(client),
+        Err(error) => {
+            warn!(error = %error, "Kronoir sync client is not configured");
+            None
+        }
+    }
+}
