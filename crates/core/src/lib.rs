@@ -1,0 +1,16 @@
+//! Shared, UI-independent Krotrek functionality.
+//!
+//! The daemon owns the long-lived process and file observers.  This crate
+//! deliberately contains no Qt or desktop-session code so it can be tested
+//! on a headless machine and reused by future front ends.
+
+pub mod config;
+pub mod db;
+pub mod models;
+pub mod sync;
+pub mod tracking;
+
+pub use config::{AppConfig, AppPaths, ConfigError, ConfigStore};
+pub use db::{Database, DatabaseError, PendingBatch, StoredProfile};
+pub use models::*;
+pub use sync::{SyncClient, SyncError, SyncOutcome};

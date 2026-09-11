@@ -1,0 +1,24 @@
+#!/usr/bin/make -f
+
+KROTREK_ROOT := $(CURDIR)/..
+export CARGO_HOME = $(CURDIR)/debian/cargo-home
+
+%:
+	dh $@ --buildsystem=makefile
+
+override_dh_auto_build:
+	cd $(KROTREK_ROOT) && cargo build --release --locked --workspace
+
+override_dh_auto_test:
+	cd $(KROTREK_ROOT) && cargo test --release --locked --workspace
+
+override_dh_auto_install:
+	install -Dm755 $(KROTREK_ROOT)/target/release/krotrekd debian/krotrek/usr/lib/krotrek/krotrekd
+	install -Dm755 $(KROTREK_ROOT)/target/release/krotrek debian/krotrek/usr/bin/krotrek
+	install -Dm644 $(KROTREK_ROOT)/packaging/systemd/krotrekd.service debian/krotrek/usr/lib/systemd/user/krotrekd.service
+	install -Dm644 $(KROTREK_ROOT)/packaging/io.github.budsft.krotrek.desktop debian/krotrek/usr/share/applications/io.github.budsft.krotrek.desktop
+	install -Dm644 $(KROTREK_ROOT)/packaging/io.github.budsft.krotrek.metainfo.xml debian/krotrek/usr/share/metainfo/io.github.budsft.krotrek.metainfo.xml
+	install -Dm644 $(KROTREK_ROOT)/packaging/krotrek.svg debian/krotrek/usr/share/icons/hicolor/scalable/apps/io.github.budsft.krotrek.svg
+
+override_dh_auto_clean:
+	cd $(KROTREK_ROOT) && cargo clean

@@ -1,0 +1,140 @@
+use crate::state::DaemonState;
+use std::sync::Arc;
+use zbus::object_server::SignalEmitter;
+
+pub const BUS_NAME: &str = "io.github.budsft.Krotrek1";
+pub const OBJECT_PATH: &str = "/io/github/budsft/Krotrek1";
+
+#[derive(Clone)]
+pub struct DbusApi {
+    state: Arc<DaemonState>,
+}
+
+impl DbusApi {
+    pub fn new(state: Arc<DaemonState>) -> Self {
+        Self { state }
+    }
+
+    async fn signal_status(&self, emitter: &SignalEmitter<'_>) -> zbus::Result<()> {
+        let status = self.state.status_json().unwrap_or_else(|error| {
+            format!(r#"{{"error":"{}"}}"#, escape_json(&error.to_string()))
+        });
+        Self::status_changed(emitter, status).await
+    }
+
+    async fn signal_profiles(&self, emitter: &SignalEmitter<'_>) -> zbus::Result<()> {
+        let profiles = self.state.list_profiles_json().unwrap_or_else(|error| {
+            format!(r#"{{"error":"{}"}}"#, escape_json(&error.to_string()))
+        });
+        Self::profiles_changed(emitter, profiles).await
+    }
+}
+
+#[zbus::interface(name = "io.github.budsft.Krotrek1")]
+impl DbusApi {
+    /// The daemon returns JSON strings for complex values so the interface is
+    /// easy to consume from QML and remains extensible without changing the
+    /// D-Bus signature.  The JSON is generated solely from typed core models.
+    async fn get_status(&self) -> zbus::fdo::Result<String> {
+        self.state.status_json().map_err(fdo_error)
+    }
+
+    async fn list_profiles(&self) -> zbus::fdo::Result<String> {
+        self.state.list_profiles_json().map_err(fdo_error)
+    }
+
+    async fn upsert_profile(
+        &self,
+        profile_json: String,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> zbus::fdo::Result<()> {
+        self.state
+            .upsert_profile_json(&profile_json)
+            .map_err(fdo_error)?;
+        self.signal_profiles(&emitter).await.map_err(fdo_error)
+    }
+
+    async fn remove_profile(
+        &self,
+        profile_id: String,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> zbus::fdo::Result<bool> {
+        let removed = self.state.remove_profile(&profile_id).map_err(fdo_error)?;
+        self.signal_profiles(&emitter).await.map_err(fdo_error)?;
+        Ok(removed)
+    }
+
+    async fn discover(&self, root: String) -> zbus::fdo::Result<String> {
+        Ok(self.state.discover_json(&root))
+    }
+
+    async fn list_candidates(&self) -> zbus::fdo::Result<String> {
+        Ok(self.state.candidates_json())
+    }
+
+    async fn pause(
+        &self,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> zbus::fdo::Result<()> {
+        self.state.set_paused(true).map_err(fdo_error)?;
+        self.signal_status(&emitter).await.map_err(fdo_error)
+    }
+
+    async fn resume(
+        &self,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> zbus::fdo::Result<()> {
+        self.state.set_paused(false).map_err(fdo_error)?;
+        self.state.resume_sync(None).map_err(fdo_error)?;
+        self.signal_status(&emitter).await.map_err(fdo_error)
+    }
+
+    async fn rescan(&self, app_id: String) -> zbus::fdo::Result<String> {
+        self.state.request_rescan(&app_id).map_err(fdo_error)?;
+        Ok(r#"{"queued":true}"#.to_owned())
+    }
+
+    async fn sync_now(
+        &self,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> zbus::fdo::Result<()> {
+        self.state.resume_sync(None).map_err(fdo_error)?;
+        self.state.sync_now().await.map_err(fdo_error)?;
+        self.signal_status(&emitter).await.map_err(fdo_error)
+    }
+
+    async fn set_endpoint(
+        &self,
+        endpoint: String,
+        allow_insecure_http: bool,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> zbus::fdo::Result<()> {
+        self.state
+            .set_endpoint(&endpoint, allow_insecure_http)
+            .map_err(fdo_error)?;
+        self.signal_status(&emitter).await.map_err(fdo_error)
+    }
+
+    async fn set_notifications(&self, enabled: bool) -> zbus::fdo::Result<()> {
+        self.state
+            .set_notifications_enabled(enabled)
+            .map_err(fdo_error)
+    }
+
+    #[zbus(signal)]
+    async fn status_changed(emitter: &SignalEmitter<'_>, status_json: String) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn profiles_changed(
+        emitter: &SignalEmitter<'_>,
+        profiles_json: String,
+    ) -> zbus::Result<()>;
+}
+
+fn fdo_error(error: impl std::fmt::Display) -> zbus::fdo::Error {
+    zbus::fdo::Error::Failed(error.to_string())
+}
+
+fn escape_json(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('"', "\\\"")
+}

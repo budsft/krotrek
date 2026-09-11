@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.budsft.krotrek</id>
+  <name>Krotrek</name>
+  <summary>Lightweight offline game playtime and achievement tracker</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <url type="homepage">https://github.com/budsft/krotrek</url>
+  <url type="bugtracker">https://github.com/budsft/krotrek/issues</url>
+  <launchable type="desktop-id">io.github.budsft.krotrek.desktop</launchable>
+  <provides>
+    <binary>krotrek</binary>
+  </provides>
+  <developer id="io.github.budsft">
+    <name>budsft</name>
+  </developer>
+  <content_rating type="oars-1.1" />
+  <description>
+    <p>
+      Krotrek tracks playtime and achievements from offline Linux games and
+      synchronizes the durable local queue with a Kronoir server.
+    </p>
+    <p>
+      The resident daemon is designed for KDE Plasma, Wine/Proton prefixes,
+      and Flatpak-installed launchers. It has no game library or launcher
+      features and never scans the home directory without a selected root.
+    </p>
+  </description>
+</component>

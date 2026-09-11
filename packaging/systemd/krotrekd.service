@@ -1,0 +1,24 @@
+[Unit]
+Description=Krotrek offline game tracker
+Documentation=man:krotrekd(1)
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/krotrek/krotrekd
+Restart=on-failure
+RestartSec=2s
+# Tracking is a background activity and must not compete with a game.
+Slice=background.slice
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=-%h/.config/krotrek -%h/.local/share/krotrek -%h/.cache/krotrek -%t/krotrek
+Environment=RUST_LOG=krotrekd=info
+
+[Install]
+WantedBy=default.target

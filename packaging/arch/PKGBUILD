@@ -1,0 +1,67 @@
+# Maintainer: budsft <maintainers@krotrek.invalid>
+
+pkgname=krotrek
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Lightweight offline game playtime and achievement tracker for Kronoir'
+arch=('x86_64')
+url='https://github.com/budsft/krotrek'
+license=('MIT')
+depends=(
+  'glibc'
+  'kirigami'
+  'libgcc'
+  'libstdc++'
+  'qqc2-desktop-style'
+  'qt6-base'
+  'qt6-declarative'
+)
+makedepends=(
+  'cargo'
+  'cmake'
+  'ninja'
+  'pkgconf'
+)
+optdepends=(
+  'kwallet: KDE credential storage through the Secret Service API'
+)
+options=('!lto')
+
+_release_source="$url/archive/refs/tags/v$pkgver.tar.gz"
+_source_archive="${KROTREK_SOURCE_ARCHIVE:-$_release_source}"
+source=("$pkgname-$pkgver.tar.gz::$_source_archive")
+b2sums=("${KROTREK_SOURCE_B2SUM:-SKIP}")
+
+export RUSTUP_TOOLCHAIN=stable
+export CARGO_TARGET_DIR=target
+
+prepare() {
+  cd "$pkgname-$pkgver"
+  cargo fetch --locked --target "$CARCH-unknown-linux-gnu"
+}
+
+build() {
+  cd "$pkgname-$pkgver"
+  cargo build --frozen --release --workspace
+}
+
+check() {
+  cd "$pkgname-$pkgver"
+  cargo test --frozen --workspace
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+
+  install -Dm755 target/release/krotrek "$pkgdir/usr/bin/krotrek"
+  install -Dm755 target/release/krotrekd "$pkgdir/usr/lib/krotrek/krotrekd"
+  install -Dm644 packaging/systemd/krotrekd.service \
+    "$pkgdir/usr/lib/systemd/user/krotrekd.service"
+  install -Dm644 packaging/io.github.budsft.krotrek.desktop \
+    "$pkgdir/usr/share/applications/io.github.budsft.krotrek.desktop"
+  install -Dm644 packaging/io.github.budsft.krotrek.metainfo.xml \
+    "$pkgdir/usr/share/metainfo/io.github.budsft.krotrek.metainfo.xml"
+  install -Dm644 packaging/krotrek.svg \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/io.github.budsft.krotrek.svg"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

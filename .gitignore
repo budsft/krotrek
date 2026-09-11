@@ -1,0 +1,10 @@
+/target/
+/dist/
+**/.qmlls.ini
+*.deb
+*.build
+*.buildinfo
+*.changes
+*.dsc
+*.tar.*
+*.pkg.tar.zst

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=Krotrek
+Comment=Configure offline game playtime and achievement tracking
+GenericName=Game tracker settings
+Exec=/usr/bin/krotrek
+Icon=io.github.budsft.krotrek
+Terminal=false
+Type=Application
+Categories=Settings;Utility;Game;
+Keywords=games;achievements;playtime;Kronoir;Steam;
+StartupNotify=true
+X-KDE-FormFactors=desktop;tablet;
