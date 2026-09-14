@@ -4,8 +4,10 @@
 //! deliberately contains no Qt or desktop-session code so it can be tested
 //! on a headless machine and reused by future front ends.
 
+pub mod catalog;
 pub mod config;
 pub mod db;
+pub mod installer;
 pub mod models;
 pub mod sync;
 pub mod tracking;

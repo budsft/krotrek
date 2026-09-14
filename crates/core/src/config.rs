@@ -76,6 +76,17 @@ impl AppPaths {
     pub fn fallback_token_file(&self) -> PathBuf {
         self.config_dir.join(TOKEN_FILE)
     }
+
+    /// Durable, content-addressed achievement artwork retained for offline
+    /// regeneration and future content-hash based synchronization.
+    pub fn achievement_assets_dir(&self) -> PathBuf {
+        self.data_dir.join("achievement-assets")
+    }
+
+    /// Durable per-game catalog exports used for notification metadata.
+    pub fn achievement_catalogs_dir(&self) -> PathBuf {
+        self.data_dir.join("achievement-catalogs")
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -256,6 +267,14 @@ mod tests {
         assert_eq!(
             paths.fallback_token_file(),
             PathBuf::from("/tmp/krotrek-test/config/api-token")
+        );
+        assert_eq!(
+            paths.achievement_assets_dir(),
+            PathBuf::from("/tmp/krotrek-test/data/achievement-assets")
+        );
+        assert_eq!(
+            paths.achievement_catalogs_dir(),
+            PathBuf::from("/tmp/krotrek-test/data/achievement-catalogs")
         );
     }
 

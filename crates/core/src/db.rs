@@ -1,17 +1,20 @@
+use crate::catalog::{AchievementCatalog, CatalogCompleteness};
 use crate::models::{
     AchievementObservation, AchievementParserKind, AchievementUnlock, ActiveSession,
     CompletedSession, GameProfile, GameProgressSync, SteamAppId, SyncAchievement, SyncSession,
     SyncState, SyncStatus,
 };
 use chrono::{DateTime, Utc};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, ErrorCode, OptionalExtension, TransactionBehavior};
+use std::collections::HashSet;
 use std::convert::TryFrom;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration as StdDuration, Instant};
 use thiserror::Error;
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i32 = 1;
+const SCHEMA_VERSION: i32 = 2;
 
 #[derive(Debug, Error)]
 pub enum DatabaseError {
@@ -53,6 +56,7 @@ impl Database {
             fs::create_dir_all(parent)?;
         }
         let conn = Connection::open(path)?;
+        conn.busy_timeout(StdDuration::from_secs(5))?;
         let mut database = Self { conn };
         database.configure()?;
         database.migrate()?;
@@ -61,6 +65,7 @@ impl Database {
 
     pub fn open_in_memory() -> Result<Self, DatabaseError> {
         let conn = Connection::open_in_memory()?;
+        conn.busy_timeout(StdDuration::from_secs(5))?;
         let mut database = Self { conn };
         database.configure()?;
         database.migrate()?;
@@ -69,25 +74,44 @@ impl Database {
 
     fn configure(&self) -> Result<(), DatabaseError> {
         self.conn.execute_batch(
-            "PRAGMA foreign_keys = ON;
-             PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = NORMAL;
-             PRAGMA busy_timeout = 5000;",
+            "PRAGMA busy_timeout = 5000;
+             PRAGMA foreign_keys = ON;",
         )?;
+        let deadline = Instant::now() + StdDuration::from_secs(5);
+        loop {
+            match self.conn.pragma_update(None, "journal_mode", "WAL") {
+                Ok(()) => break,
+                Err(rusqlite::Error::SqliteFailure(error, _))
+                    if matches!(
+                        error.code,
+                        ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked
+                    ) && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(StdDuration::from_millis(10));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        self.conn.pragma_update(None, "synchronous", "NORMAL")?;
         Ok(())
     }
 
     fn migrate(&mut self) -> Result<(), DatabaseError> {
-        let version: i32 = self
+        // The UI may open a short-lived connection for achievement metadata
+        // while the daemon owns its normal long-lived connection. Serialize
+        // migrations and re-read the version under the write lock so neither
+        // process can observe or attempt a partially-created schema.
+        let tx = self
             .conn
-            .pragma_query_value(None, "user_version", |row| row.get(0))?;
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: i32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if version > SCHEMA_VERSION {
             return Err(DatabaseError::Profile(format!(
                 "database schema {version} is newer than this client supports"
             )));
         }
         if version == 0 {
-            self.conn.execute_batch(
+            tx.execute_batch(
                 "CREATE TABLE IF NOT EXISTS profiles (
                    id TEXT PRIMARY KEY NOT NULL,
                    app_id TEXT NOT NULL UNIQUE,
@@ -183,11 +207,64 @@ impl Database {
                    attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
                    next_attempt_at TEXT,
                    last_error TEXT
-                 );
-
-                 PRAGMA user_version = 1;",
+                 );",
             )?;
         }
+        if version < 2 {
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS achievement_assets (
+                   sha256 TEXT PRIMARY KEY NOT NULL,
+                   mime_type TEXT NOT NULL,
+                   byte_length INTEGER NOT NULL CHECK (byte_length >= 0),
+                   local_path TEXT NOT NULL,
+                   source_url TEXT,
+                   created_at TEXT NOT NULL
+                 );
+
+                 CREATE TABLE IF NOT EXISTS achievement_catalogs (
+                   app_id TEXT NOT NULL,
+                   language TEXT NOT NULL,
+                   source TEXT NOT NULL,
+                   completeness TEXT NOT NULL,
+                   fetched_at TEXT NOT NULL,
+                   last_successful_refresh_at TEXT,
+                   catalog_json TEXT NOT NULL,
+                   PRIMARY KEY(app_id, language)
+                 );
+
+                 CREATE TABLE IF NOT EXISTS achievement_definitions (
+                   app_id TEXT NOT NULL,
+                   language TEXT NOT NULL,
+                   achievement_key TEXT NOT NULL,
+                   display_name TEXT NOT NULL,
+                   description TEXT NOT NULL,
+                   hidden INTEGER NOT NULL CHECK (hidden IN (0, 1)),
+                   rarity_percent REAL,
+                   unlocked_asset_sha256 TEXT REFERENCES achievement_assets(sha256),
+                   locked_asset_sha256 TEXT REFERENCES achievement_assets(sha256),
+                   PRIMARY KEY(app_id, language, achievement_key),
+                   FOREIGN KEY(app_id, language)
+                     REFERENCES achievement_catalogs(app_id, language)
+                     ON DELETE CASCADE
+                 );
+                 CREATE INDEX IF NOT EXISTS achievement_definitions_assets_idx
+                   ON achievement_definitions(unlocked_asset_sha256, locked_asset_sha256);
+
+                 CREATE TABLE IF NOT EXISTS achievement_generation_history (
+                   id TEXT PRIMARY KEY NOT NULL,
+                   app_id TEXT NOT NULL,
+                   emulator_family TEXT NOT NULL,
+                   target_path TEXT NOT NULL,
+                   backup_path TEXT,
+                   report_json TEXT NOT NULL,
+                   created_at TEXT NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS achievement_generation_history_app_idx
+                   ON achievement_generation_history(app_id, created_at);",
+            )?;
+        }
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -195,6 +272,209 @@ impl Database {
         Ok(self
             .conn
             .pragma_query_value(None, "user_version", |row| row.get(0))?)
+    }
+
+    /// Record a completed or failed on-demand emulator installation without
+    /// coupling the existing progress-sync payload to local filesystem data.
+    pub fn record_achievement_generation(
+        &mut self,
+        app_id: &str,
+        emulator_family: &str,
+        target_path: &Path,
+        backup_path: Option<&Path>,
+        report_json: &str,
+    ) -> Result<Uuid, DatabaseError> {
+        crate::models::canonical_steam_app_id(app_id)
+            .map_err(|error| DatabaseError::Profile(error.to_string()))?;
+        let id = Uuid::new_v4();
+        self.conn.execute(
+            "INSERT INTO achievement_generation_history
+               (id, app_id, emulator_family, target_path, backup_path, report_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                id.to_string(),
+                app_id,
+                emulator_family,
+                path_string(target_path),
+                backup_path.map(path_string),
+                report_json,
+                Utc::now().to_rfc3339(),
+            ],
+        )?;
+        Ok(id)
+    }
+
+    /// Load the last durable catalog revision for offline regeneration.
+    pub fn achievement_catalog(
+        &self,
+        app_id: &str,
+        language: &str,
+    ) -> Result<Option<AchievementCatalog>, DatabaseError> {
+        let json = self
+            .conn
+            .query_row(
+                "SELECT catalog_json FROM achievement_catalogs
+                   WHERE app_id = ?1 AND language = ?2",
+                params![app_id, language],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        json.map(|json| {
+            serde_json::from_str(&json).map_err(|error| {
+                DatabaseError::Profile(format!("stored catalog is invalid: {error}"))
+            })
+        })
+        .transpose()
+    }
+
+    /// Merge and atomically persist a fetched catalog. Network and asset work
+    /// must be completed before calling this method so the transaction stays
+    /// short and never blocks the daemon across an await.
+    pub fn upsert_achievement_catalog(
+        &mut self,
+        incoming: &AchievementCatalog,
+    ) -> Result<AchievementCatalog, DatabaseError> {
+        crate::models::canonical_steam_app_id(&incoming.app_id)
+            .map_err(|error| DatabaseError::Profile(error.to_string()))?;
+        if !incoming.is_installable() {
+            return Err(DatabaseError::Profile(
+                "preview-only or empty achievement catalogs cannot replace durable data".to_owned(),
+            ));
+        }
+        // Serialize the read/merge/write sequence across UI processes. A
+        // read before this lock would let two refreshes both merge against an
+        // old revision and whichever commits last would discard the other.
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing_json = tx
+            .query_row(
+                "SELECT catalog_json FROM achievement_catalogs
+                   WHERE app_id = ?1 AND language = ?2",
+                params![incoming.app_id, incoming.language],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        let existing: Option<AchievementCatalog> = existing_json
+            .map(|json| {
+                serde_json::from_str(&json).map_err(|error| {
+                    DatabaseError::Profile(format!("stored catalog is invalid: {error}"))
+                })
+            })
+            .transpose()?;
+        let mut catalog = incoming.clone();
+        if let Some(mut stored) = existing {
+            stored
+                .merge(incoming)
+                .map_err(|error| DatabaseError::Profile(error.to_string()))?;
+            catalog = stored;
+        } else {
+            catalog
+                .achievements
+                .sort_by(|left, right| left.api_name.cmp(&right.api_name));
+        }
+
+        let json = serde_json::to_string(&catalog)
+            .map_err(|error| DatabaseError::Profile(error.to_string()))?;
+        let completeness = catalog_completeness_name(catalog.completeness);
+        let now = Utc::now().to_rfc3339();
+        let mut stored_assets = HashSet::new();
+        for entry in &catalog.achievements {
+            for asset in [&entry.unlocked_asset, &entry.locked_asset]
+                .into_iter()
+                .flatten()
+            {
+                let (Some(sha256), Some(local_path)) = (&asset.sha256, &asset.local_path) else {
+                    continue;
+                };
+                if sha256.len() != 64 || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                    continue;
+                }
+                let Ok(metadata) = fs::metadata(local_path) else {
+                    continue;
+                };
+                if !metadata.is_file() {
+                    continue;
+                }
+                tx.execute(
+                    "INSERT INTO achievement_assets
+                       (sha256, mime_type, byte_length, local_path, source_url, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                     ON CONFLICT(sha256) DO UPDATE SET
+                       mime_type = excluded.mime_type,
+                       byte_length = excluded.byte_length,
+                       local_path = excluded.local_path,
+                       source_url = COALESCE(excluded.source_url, achievement_assets.source_url)",
+                    params![
+                        sha256,
+                        asset
+                            .mime_type
+                            .as_deref()
+                            .unwrap_or("application/octet-stream"),
+                        sqlite_i64(metadata.len())?,
+                        path_string(local_path),
+                        asset.source_url.as_ref().map(ToString::to_string),
+                        now,
+                    ],
+                )?;
+                stored_assets.insert(sha256.clone());
+            }
+        }
+        tx.execute(
+            "INSERT INTO achievement_catalogs
+               (app_id, language, source, completeness, fetched_at,
+                last_successful_refresh_at, catalog_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6)
+             ON CONFLICT(app_id, language) DO UPDATE SET
+               source = excluded.source,
+               completeness = excluded.completeness,
+               fetched_at = excluded.fetched_at,
+               last_successful_refresh_at = excluded.last_successful_refresh_at,
+               catalog_json = excluded.catalog_json",
+            params![
+                catalog.app_id,
+                catalog.language,
+                catalog.source.as_str(),
+                completeness,
+                catalog.fetched_at.to_rfc3339(),
+                json,
+            ],
+        )?;
+        tx.execute(
+            "DELETE FROM achievement_definitions WHERE app_id = ?1 AND language = ?2",
+            params![catalog.app_id, catalog.language],
+        )?;
+        for entry in &catalog.achievements {
+            let unlocked = entry
+                .unlocked_asset
+                .as_ref()
+                .and_then(|asset| asset.sha256.as_ref())
+                .filter(|hash| stored_assets.contains(*hash));
+            let locked = entry
+                .locked_asset
+                .as_ref()
+                .and_then(|asset| asset.sha256.as_ref())
+                .filter(|hash| stored_assets.contains(*hash));
+            tx.execute(
+                "INSERT INTO achievement_definitions
+                   (app_id, language, achievement_key, display_name, description, hidden,
+                    rarity_percent, unlocked_asset_sha256, locked_asset_sha256)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    catalog.app_id,
+                    catalog.language,
+                    entry.api_name,
+                    entry.display_name.as_deref().unwrap_or(&entry.api_name),
+                    entry.description.as_deref().unwrap_or(""),
+                    bool_int(entry.hidden),
+                    entry.rarity_percent,
+                    unlocked,
+                    locked,
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(catalog)
     }
 
     pub fn list_profiles(&self) -> Result<Vec<StoredProfile>, DatabaseError> {
@@ -1122,6 +1402,15 @@ fn bool_int(value: bool) -> i64 {
     i64::from(value)
 }
 
+fn catalog_completeness_name(value: CatalogCompleteness) -> &'static str {
+    match value {
+        CatalogCompleteness::Complete => "complete",
+        CatalogCompleteness::Partial => "partial",
+        CatalogCompleteness::Degraded => "degraded",
+        CatalogCompleteness::PreviewOnly => "preview_only",
+    }
+}
+
 fn sqlite_i64(value: u64) -> Result<i64, DatabaseError> {
     i64::try_from(value).map_err(|_| DatabaseError::IntegerRange)
 }
@@ -1137,6 +1426,7 @@ fn truncate_error(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::{AchievementMetadata, CatalogSource};
     use crate::models::{AchievementParserKind, ProcessMatcher};
 
     fn profile() -> GameProfile {
@@ -1151,10 +1441,29 @@ mod tests {
         profile
     }
 
+    fn catalog(key: &str, fetched_at: DateTime<Utc>) -> AchievementCatalog {
+        AchievementCatalog {
+            app_id: "480".to_owned(),
+            language: "english".to_owned(),
+            source: CatalogSource::OfficialSteam,
+            fetched_at,
+            completeness: CatalogCompleteness::Partial,
+            achievements: vec![AchievementMetadata {
+                api_name: key.to_owned(),
+                display_name: Some(key.to_owned()),
+                description: None,
+                hidden: false,
+                rarity_percent: None,
+                unlocked_asset: None,
+                locked_asset: None,
+            }],
+        }
+    }
+
     #[test]
     fn migrations_create_schema_and_round_trip_profiles() {
         let mut db = Database::open_in_memory().unwrap();
-        assert_eq!(db.schema_version().unwrap(), 1);
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
         let profile = profile();
         db.upsert_profile(&profile).unwrap();
         let stored = db.list_profiles().unwrap();
@@ -1167,6 +1476,145 @@ mod tests {
             profile.effective_sources()
         );
         assert!(!stored[0].initial_scan_done);
+    }
+
+    #[test]
+    fn version_one_data_survives_catalog_migration() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("state.sqlite3");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE profiles (
+               id TEXT PRIMARY KEY NOT NULL,
+               app_id TEXT NOT NULL UNIQUE,
+               display_name TEXT NOT NULL,
+               enabled INTEGER NOT NULL,
+               notifications_enabled INTEGER NOT NULL,
+               parser TEXT NOT NULL,
+               definition_path TEXT,
+               runtime_state_path TEXT NOT NULL,
+               initial_scan_done INTEGER NOT NULL,
+               created_at TEXT NOT NULL,
+               updated_at TEXT NOT NULL
+             );
+             INSERT INTO profiles VALUES (
+               '00000000-0000-0000-0000-000000000001', '480', 'Spacewar',
+               1, 1, 'goldberg_json', NULL, '/tmp/achievements.json', 1,
+               '2026-09-09T00:00:00Z', '2026-09-09T00:00:00Z'
+             );
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+        drop(conn);
+
+        let db = Database::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+        let name: String = db
+            .raw_connection()
+            .query_row(
+                "SELECT display_name FROM profiles WHERE app_id = '480'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(name, "Spacewar");
+        let table: String = db
+            .raw_connection()
+            .query_row(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='achievement_catalogs'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(table, "achievement_catalogs");
+    }
+
+    #[test]
+    fn concurrent_database_opens_serialize_migrations() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("concurrent.sqlite3");
+        let handles = (0..4)
+            .map(|_| {
+                let path = path.clone();
+                std::thread::spawn(move || Database::open(path).unwrap().schema_version().unwrap())
+            })
+            .collect::<Vec<_>>();
+        for handle in handles {
+            assert_eq!(handle.join().unwrap(), SCHEMA_VERSION);
+        }
+    }
+
+    #[test]
+    fn concurrent_catalog_refreshes_merge_under_the_write_lock() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("catalogs.sqlite3");
+        let now = Utc::now();
+        Database::open(&path)
+            .unwrap()
+            .upsert_achievement_catalog(&catalog("BASE", now))
+            .unwrap();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let handles = ["FIRST", "SECOND"]
+            .into_iter()
+            .enumerate()
+            .map(|(index, key)| {
+                let path = path.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    let mut db = Database::open(path).unwrap();
+                    barrier.wait();
+                    db.upsert_achievement_catalog(&catalog(
+                        key,
+                        now + chrono::Duration::seconds(index as i64 + 1),
+                    ))
+                    .unwrap();
+                })
+            })
+            .collect::<Vec<_>>();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let stored = Database::open(&path)
+            .unwrap()
+            .achievement_catalog("480", "english")
+            .unwrap()
+            .unwrap();
+        let keys = stored
+            .achievements
+            .iter()
+            .map(|entry| entry.api_name.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(
+            keys,
+            std::collections::HashSet::from(["BASE", "FIRST", "SECOND"])
+        );
+    }
+
+    #[test]
+    fn records_local_generation_history_separately_from_sync() {
+        let mut db = Database::open_in_memory().unwrap();
+        let id = db
+            .record_achievement_generation(
+                "480",
+                "goldberg",
+                Path::new("/games/spacewar/steam_settings"),
+                Some(Path::new(
+                    "/games/spacewar/steam_settings/.krotrek-backups/one",
+                )),
+                r#"{"installed":true}"#,
+            )
+            .unwrap();
+        let stored: (String, String) = db
+            .raw_connection()
+            .query_row(
+                "SELECT emulator_family, report_json
+                   FROM achievement_generation_history WHERE id = ?1",
+                [id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(stored.0, "goldberg");
+        assert_eq!(stored.1, r#"{"installed":true}"#);
     }
 
     #[test]
