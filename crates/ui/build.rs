@@ -6,6 +6,7 @@ fn main() {
             .qml_file("qml/Main.qml")
             .qml_file("qml/pages/ConnectionPage.qml")
             .qml_file("qml/pages/TrackedGamesPage.qml")
+            .qml_file("qml/pages/AchievementSetupPage.qml")
             .qml_file("qml/pages/NotificationsPage.qml")
             .qml_file("qml/pages/DiagnosticsPage.qml"),
     )

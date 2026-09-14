@@ -5,6 +5,7 @@
 //! status.  It has no process watcher, achievement parser, or polling loop of
 //! its own beyond the visible window's inexpensive status refresh.
 
+mod achievement_setup;
 mod client;
 mod credentials;
 
@@ -38,6 +39,10 @@ mod ffi {
         #[qproperty(bool, token_configured)]
         #[qproperty(i32, pending_sessions)]
         #[qproperty(i32, pending_achievements)]
+        #[qproperty(bool, setup_busy)]
+        #[qproperty(QString, setup_result_json)]
+        #[qproperty(QString, setup_progress)]
+        #[qproperty(QString, setup_inspection_json)]
         type KrotrekClient = super::ClientRust;
 
         #[qinvokable]
@@ -67,6 +72,29 @@ mod ffi {
         fn save_notifications(self: Pin<&mut KrotrekClient>, enabled: bool) -> bool;
         #[qinvokable]
         fn enable_service(self: Pin<&mut KrotrekClient>) -> bool;
+        #[qinvokable]
+        fn inspect_achievement_target(self: Pin<&mut KrotrekClient>, path: QString);
+        #[qinvokable]
+        fn fetch_achievement_catalog(
+            self: Pin<&mut KrotrekClient>,
+            app_id: QString,
+            language: QString,
+            path: QString,
+            emulator: QString,
+            attach_profile: bool,
+        );
+        #[qinvokable]
+        fn install_achievement_catalog(
+            self: Pin<&mut KrotrekClient>,
+            app_id: QString,
+            language: QString,
+            path: QString,
+            emulator: QString,
+        );
+        #[qinvokable]
+        fn poll_achievement_setup(self: Pin<&mut KrotrekClient>);
+        #[qinvokable]
+        fn invalidate_achievement_setup(self: Pin<&mut KrotrekClient>);
     }
 }
 
@@ -257,6 +285,134 @@ impl ffi::KrotrekClient {
                 false
             }
         }
+    }
+
+    fn inspect_achievement_target(mut self: Pin<&mut Self>, path: QString) {
+        match self
+            .as_mut()
+            .rust_mut()
+            .inspect_achievement_target(&string(&path))
+        {
+            Ok(json) => {
+                self.as_mut().set_setup_inspection_json(qstring(&json));
+                self.as_mut().clear_error();
+            }
+            Err(message) => self.as_mut().set_error(message),
+        }
+    }
+
+    fn fetch_achievement_catalog(
+        mut self: Pin<&mut Self>,
+        app_id: QString,
+        language: QString,
+        path: QString,
+        emulator: QString,
+        attach_profile: bool,
+    ) {
+        let result = self.as_mut().rust_mut().start_achievement_fetch(
+            &string(&app_id),
+            &string(&language),
+            &string(&path),
+            &string(&emulator),
+            attach_profile,
+        );
+        match result {
+            Ok(()) => {
+                self.as_mut().set_setup_busy(true);
+                self.as_mut()
+                    .set_setup_progress(qstring("Fetching public achievement metadata and icons…"));
+                self.as_mut().set_setup_result_json(qstring("{}"));
+                self.as_mut().clear_error();
+            }
+            Err(message) => self.as_mut().set_error(message),
+        }
+    }
+
+    fn install_achievement_catalog(
+        mut self: Pin<&mut Self>,
+        app_id: QString,
+        language: QString,
+        path: QString,
+        emulator: QString,
+    ) {
+        let result = self.as_mut().rust_mut().start_achievement_install(
+            &string(&app_id),
+            &string(&language),
+            &string(&path),
+            &string(&emulator),
+        );
+        match result {
+            Ok(()) => {
+                self.as_mut().set_setup_busy(true);
+                self.as_mut()
+                    .set_setup_progress(qstring("Backing up and installing achievement metadata…"));
+                self.as_mut().clear_error();
+            }
+            Err(message) => self.as_mut().set_error(message),
+        }
+    }
+
+    fn poll_achievement_setup(mut self: Pin<&mut Self>) {
+        let completion = self.as_mut().rust_mut().poll_achievement_setup();
+        let Some(completion) = completion else {
+            return;
+        };
+        self.as_mut().set_setup_busy(false);
+        self.as_mut().set_setup_progress(qstring(""));
+        match completion {
+            achievement_setup::SetupCompletion::Catalog {
+                result_json,
+                definition_path,
+                ..
+            } => {
+                let app_id = serde_json::from_str::<serde_json::Value>(&result_json)
+                    .ok()
+                    .and_then(|value| {
+                        value
+                            .get("catalog")?
+                            .get("app_id")?
+                            .as_str()
+                            .map(str::to_owned)
+                    });
+                let (attach_profile, connected) = {
+                    let rust = self.as_mut().rust_mut();
+                    (rust.setup_attach_profile, rust.connected)
+                };
+                if attach_profile && connected {
+                    if let Some(app_id) = app_id {
+                        let definition = definition_path.to_string_lossy().into_owned();
+                        if let Err(message) = self
+                            .as_mut()
+                            .rust_mut()
+                            .attach_definition_catalog(&app_id, &definition)
+                        {
+                            self.as_mut().set_error(message);
+                        } else {
+                            self.as_mut().clear_error();
+                        }
+                    }
+                } else {
+                    self.as_mut().clear_error();
+                }
+                self.as_mut().set_setup_result_json(qstring(&result_json));
+            }
+            achievement_setup::SetupCompletion::Installed { result_json } => {
+                self.as_mut().set_setup_result_json(qstring(&result_json));
+                self.as_mut().clear_error();
+            }
+            achievement_setup::SetupCompletion::Failed {
+                result_json,
+                message,
+            } => {
+                self.as_mut().set_setup_result_json(qstring(&result_json));
+                self.as_mut().set_error(message);
+            }
+        }
+    }
+
+    fn invalidate_achievement_setup(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().invalidate_achievement_setup();
+        self.as_mut().set_setup_result_json(qstring("{}"));
     }
 }
 

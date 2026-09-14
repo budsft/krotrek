@@ -43,6 +43,11 @@ Kirigami.ApplicationWindow {
                 onTriggered: window.pageStack.replace(trackedGamesPage)
             },
             Kirigami.Action {
+                text: qsTr("Achievement Setup")
+                icon.name: "applications-games"
+                onTriggered: window.pageStack.replace(achievementSetupPage)
+            },
+            Kirigami.Action {
                 text: qsTr("Notifications")
                 icon.name: "preferences-desktop-notification"
                 onTriggered: window.pageStack.replace(notificationsPage)
@@ -64,6 +69,11 @@ Kirigami.ApplicationWindow {
     }
     TrackedGamesPage {
         id: trackedGamesPage
+        client: daemonClient
+        visible: false
+    }
+    AchievementSetupPage {
+        id: achievementSetupPage
         client: daemonClient
         visible: false
     }

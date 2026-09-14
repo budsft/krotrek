@@ -7,8 +7,9 @@
 //! HTTP client behind.
 
 use cxx_qt_lib::QString;
-use krotrek_core::{AppConfig, AppPaths, ConfigStore};
+use krotrek_core::{AppConfig, AppPaths, ConfigStore, GameProfile};
 use serde::Deserialize;
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::OnceLock;
 use zbus::blocking::{Connection, Proxy};
@@ -83,6 +84,12 @@ pub struct ClientRust {
     pub(crate) token_configured: bool,
     pub(crate) pending_sessions: i32,
     pub(crate) pending_achievements: i32,
+    pub(crate) setup_busy: bool,
+    pub(crate) setup_result_json: QString,
+    pub(crate) setup_progress: QString,
+    pub(crate) setup_inspection_json: QString,
+    pub(crate) setup_worker: crate::achievement_setup::SetupWorker,
+    pub(crate) setup_attach_profile: bool,
 }
 
 #[derive(Debug, Default)]
@@ -125,6 +132,12 @@ impl Default for ClientRust {
             token_configured: false,
             pending_sessions: 0,
             pending_achievements: 0,
+            setup_busy: false,
+            setup_result_json: QString::from("{}"),
+            setup_progress: QString::from(""),
+            setup_inspection_json: QString::from("{}"),
+            setup_worker: crate::achievement_setup::SetupWorker::default(),
+            setup_attach_profile: false,
         }
     }
 }
@@ -324,6 +337,82 @@ impl ClientRust {
     pub fn update_profile(&mut self, profile: &str) -> Result<(), String> {
         self.daemon_update_profile(profile)
             .map_err(|error| redact_error(&user_error(&error)))
+    }
+
+    /// Attach a durable generated catalog to every achievement source on the
+    /// matching profile. Loaded profiles normally have explicit `sources`, so
+    /// changing only the legacy top-level definition path would have no effect.
+    pub fn attach_definition_catalog(
+        &mut self,
+        app_id: &str,
+        definition_path: &str,
+    ) -> Result<bool, String> {
+        let profiles_json = self
+            .daemon_profiles()
+            .map_err(|error| redact_error(&user_error(&error)))?;
+        let mut profiles: Vec<GameProfile> = serde_json::from_str(&profiles_json)
+            .map_err(|error| format!("the daemon profile list is invalid: {error}"))?;
+        let Some(profile) = profiles.iter_mut().find(|profile| profile.app_id == app_id) else {
+            return Ok(false);
+        };
+        let path = PathBuf::from(definition_path);
+        profile.definition_path = Some(path.clone());
+        for source in &mut profile.sources {
+            source.definition_path = Some(path.clone());
+        }
+        let json = serde_json::to_string(profile)
+            .map_err(|error| format!("could not serialize the updated profile: {error}"))?;
+        self.daemon_update_profile(&json)
+            .map_err(|error| redact_error(&user_error(&error)))?;
+        Ok(true)
+    }
+
+    pub fn inspect_achievement_target(&mut self, path: &str) -> Result<String, String> {
+        crate::achievement_setup::inspection_json(PathBuf::from(path).as_path())
+    }
+
+    pub fn start_achievement_fetch(
+        &mut self,
+        app_id: &str,
+        language: &str,
+        path: &str,
+        emulator: &str,
+        attach_profile: bool,
+    ) -> Result<(), String> {
+        self.setup_attach_profile = attach_profile;
+        self.setup_worker.begin_fetch(
+            self.paths.clone(),
+            app_id.trim().to_owned(),
+            language.trim().to_owned(),
+            PathBuf::from(path),
+            emulator.to_owned(),
+        )
+    }
+
+    pub fn start_achievement_install(
+        &mut self,
+        app_id: &str,
+        language: &str,
+        path: &str,
+        emulator: &str,
+    ) -> Result<(), String> {
+        self.setup_worker.begin_install(
+            self.paths.clone(),
+            app_id.trim().to_owned(),
+            language.trim().to_owned(),
+            PathBuf::from(path),
+            emulator.to_owned(),
+        )
+    }
+
+    pub(crate) fn poll_achievement_setup(
+        &mut self,
+    ) -> Option<crate::achievement_setup::SetupCompletion> {
+        self.setup_worker.poll()
+    }
+
+    pub(crate) fn invalidate_achievement_setup(&mut self) {
+        self.setup_worker.clear_review();
     }
 
     pub fn remove_profile(&mut self, app_id: &str) -> Result<(), String> {
