@@ -39,6 +39,8 @@ mod ffi {
         #[qproperty(bool, token_configured)]
         #[qproperty(i32, pending_sessions)]
         #[qproperty(i32, pending_achievements)]
+        #[qproperty(i32, pending_catalogs)]
+        #[qproperty(i32, pending_assets)]
         #[qproperty(bool, setup_busy)]
         #[qproperty(QString, setup_result_json)]
         #[qproperty(QString, setup_progress)]
@@ -64,7 +66,7 @@ mod ffi {
         #[qinvokable]
         fn save_connection(
             self: Pin<&mut KrotrekClient>,
-            api_url: QString,
+            server_url: QString,
             token: QString,
             allow_insecure_http: bool,
         ) -> bool;
@@ -141,6 +143,10 @@ impl ffi::KrotrekClient {
                 this.as_mut().set_pending_achievements(
                     snapshot.pending_achievements.min(i32::MAX as u64) as i32,
                 );
+                this.as_mut()
+                    .set_pending_catalogs(snapshot.pending_catalogs.min(i32::MAX as u64) as i32);
+                this.as_mut()
+                    .set_pending_assets(snapshot.pending_assets.min(i32::MAX as u64) as i32);
                 this.as_mut()
                     .set_last_sync_error(qstring(&snapshot.last_sync_error));
                 this.as_mut()
@@ -229,11 +235,11 @@ impl ffi::KrotrekClient {
 
     fn save_connection(
         mut self: Pin<&mut Self>,
-        api_url: QString,
+        server_url: QString,
         token: QString,
         allow_insecure_http: bool,
     ) -> bool {
-        let value = string(&api_url);
+        let value = string(&server_url);
         let secret = string(&token);
         let result = self.as_mut().rust_mut().save_connection(
             &value,

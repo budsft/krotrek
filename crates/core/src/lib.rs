@@ -13,6 +13,6 @@ pub mod sync;
 pub mod tracking;
 
 pub use config::{AppConfig, AppPaths, ConfigError, ConfigStore};
-pub use db::{Database, DatabaseError, PendingBatch, StoredProfile};
+pub use db::{Database, DatabaseError, PendingAsset, PendingBatch, PendingCatalog, StoredProfile};
 pub use models::*;
 pub use sync::{SyncClient, SyncError, SyncOutcome};

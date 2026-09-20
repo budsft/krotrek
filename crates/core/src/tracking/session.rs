@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use super::process::ProcessIdentity;
 
-/// A completed session ready for local persistence or Kronoir sync.
+/// A completed session ready for local persistence or Krollect sync.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CompletedSession {
     pub session_id: Uuid,

@@ -37,6 +37,10 @@ struct DaemonSync {
     pending_sessions: u64,
     #[serde(alias = "pendingAchievements")]
     pending_achievements: u64,
+    #[serde(alias = "pendingCatalogs")]
+    pending_catalogs: u64,
+    #[serde(alias = "pendingAssets")]
+    pending_assets: u64,
     #[serde(alias = "lastError")]
     last_error: Option<String>,
 }
@@ -84,6 +88,8 @@ pub struct ClientRust {
     pub(crate) token_configured: bool,
     pub(crate) pending_sessions: i32,
     pub(crate) pending_achievements: i32,
+    pub(crate) pending_catalogs: i32,
+    pub(crate) pending_assets: i32,
     pub(crate) setup_busy: bool,
     pub(crate) setup_result_json: QString,
     pub(crate) setup_progress: QString,
@@ -104,6 +110,8 @@ pub struct RefreshSnapshot {
     pub notifications_enabled: bool,
     pub pending_sessions: u64,
     pub pending_achievements: u64,
+    pub pending_catalogs: u64,
+    pub pending_assets: u64,
     pub last_sync_error: String,
     pub token_configured: bool,
 }
@@ -132,6 +140,8 @@ impl Default for ClientRust {
             token_configured: false,
             pending_sessions: 0,
             pending_achievements: 0,
+            pending_catalogs: 0,
+            pending_assets: 0,
             setup_busy: false,
             setup_result_json: QString::from("{}"),
             setup_progress: QString::from(""),
@@ -284,7 +294,7 @@ impl ClientRust {
         // call.  Keeping the config update and daemon endpoint update in this
         // order means a failed daemon call leaves the durable local config in
         // place for the next launch.
-        let endpoint = self.config.api_url.clone();
+        let endpoint = self.config.server_url.clone();
         let allow_insecure_http = self.config.allow_insecure_http;
         self.daemon_set_endpoint(&endpoint, allow_insecure_http)
     }
@@ -314,11 +324,13 @@ impl ClientRust {
             candidates_json,
             connected: true,
             paused: values.paused,
-            server_url: self.config.api_url.clone(),
+            server_url: self.config.server_url.clone(),
             allow_insecure_http: self.config.allow_insecure_http,
             notifications_enabled: self.config.notifications_enabled,
             pending_sessions: values.pending_sessions,
             pending_achievements: values.pending_achievements,
+            pending_catalogs: values.pending_catalogs,
+            pending_assets: values.pending_assets,
             last_sync_error: values.last_error,
             token_configured: self.token_configured(),
         })
@@ -408,7 +420,17 @@ impl ClientRust {
     pub(crate) fn poll_achievement_setup(
         &mut self,
     ) -> Option<crate::achievement_setup::SetupCompletion> {
-        self.setup_worker.poll()
+        let completion = self.setup_worker.poll();
+        if matches!(
+            completion,
+            Some(crate::achievement_setup::SetupCompletion::Catalog { .. })
+        ) {
+            // The catalog worker persists its queue state through SQLite. A
+            // best-effort D-Bus wake-up lets a running daemon upload it
+            // immediately; startup discovery covers a stopped daemon.
+            let _ = self.daemon_sync_now();
+        }
+        completion
     }
 
     pub(crate) fn invalidate_achievement_setup(&mut self) {
@@ -444,12 +466,12 @@ impl ClientRust {
 
     pub fn save_connection(
         &mut self,
-        api_url: &str,
+        server_url: &str,
         token: Option<&str>,
         allow_insecure_http: bool,
     ) -> Result<(), String> {
         let mut next = self.config.clone();
-        next.api_url = api_url.trim().to_owned();
+        next.server_url = server_url.trim().to_owned();
         next.allow_insecure_http = allow_insecure_http;
         next.onboarding_complete = true;
         next.validate_api_url()
@@ -500,6 +522,8 @@ pub fn status_values(raw: &str) -> Result<StatusValues, ClientError> {
         paused: status.paused,
         pending_sessions: status.sync.pending_sessions,
         pending_achievements: status.sync.pending_achievements,
+        pending_catalogs: status.sync.pending_catalogs,
+        pending_assets: status.sync.pending_assets,
         last_error: status
             .sync
             .last_error
@@ -513,6 +537,8 @@ pub struct StatusValues {
     pub paused: bool,
     pub pending_sessions: u64,
     pub pending_achievements: u64,
+    pub pending_catalogs: u64,
+    pub pending_assets: u64,
     pub last_error: String,
 }
 

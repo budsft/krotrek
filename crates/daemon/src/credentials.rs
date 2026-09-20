@@ -4,7 +4,8 @@ use krotrek_core::ConfigStore;
 use tracing::warn;
 
 const SERVICE: &str = "krotrek";
-const USER: &str = "kronoir-api-token";
+const USER: &str = "krollect-api-token";
+const LEGACY_USER: &str = "kronoir-api-token";
 
 /// Resolve a bearer token from KDE Secret Service/KWallet through keyring.
 /// The owner-only file is an explicit, recoverable fallback for minimal KDE
@@ -13,10 +14,10 @@ pub fn load_token(config: &ConfigStore) -> Result<Option<String>> {
     match Entry::new(SERVICE, USER) {
         Ok(entry) => match entry.get_password() {
             Ok(token) if !token.trim().is_empty() => Ok(Some(token)),
-            Ok(_) => Ok(None),
+            Ok(_) => load_legacy_or_file(config),
             Err(error) => {
-                warn!(error = %error, "KDE Secret Service unavailable; trying owner-only token file");
-                Ok(config.load_fallback_token()?)
+                warn!(error = %error, "KDE Secret Service unavailable; trying legacy Krollect token or owner-only token file");
+                load_legacy_or_file(config)
             }
         },
         Err(error) => {
@@ -24,6 +25,17 @@ pub fn load_token(config: &ConfigStore) -> Result<Option<String>> {
             Ok(config.load_fallback_token()?)
         }
     }
+}
+
+fn load_legacy_or_file(config: &ConfigStore) -> Result<Option<String>> {
+    if let Ok(entry) = Entry::new(SERVICE, LEGACY_USER) {
+        if let Ok(token) = entry.get_password() {
+            if !token.trim().is_empty() {
+                return Ok(Some(token));
+            }
+        }
+    }
+    Ok(config.load_fallback_token()?)
 }
 
 /// Store in Secret Service first.  If the desktop keyring is unavailable,
@@ -51,6 +63,11 @@ pub fn delete_token(config: &ConfigStore) -> Result<()> {
     if let Ok(entry) = Entry::new(SERVICE, USER) {
         if let Err(error) = entry.delete_credential() {
             warn!(error = %error, "could not remove token from KDE Secret Service");
+        }
+    }
+    if let Ok(entry) = Entry::new(SERVICE, LEGACY_USER) {
+        if let Err(error) = entry.delete_credential() {
+            warn!(error = %error, "could not remove legacy token from KDE Secret Service");
         }
     }
     let path = config.paths().fallback_token_file();

@@ -7,6 +7,6 @@ Icon=io.github.budsft.krotrek
 Terminal=false
 Type=Application
 Categories=Settings;Utility;Game;
-Keywords=games;achievements;playtime;Kronoir;Steam;
+Keywords=games;achievements;playtime;Krollect;Steam;
 StartupNotify=true
 X-KDE-FormFactors=desktop;tablet;

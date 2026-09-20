@@ -1,6 +1,6 @@
 # Krotrek
 
-Krotrek is a small Linux client for [Kronoir](https://github.com/budsft/kronoir).
+Krotrek is a small Linux client for [Krollect](https://github.com/budsft/krollect).
 It tracks playtime and offline achievement unlocks; it is not a launcher or a
 game library. `krotrekd` is the only resident process. The `krotrek` Qt 6 /
 Kirigami window starts on demand for setup and diagnostics.
@@ -62,11 +62,13 @@ shown in a dry-run preview, bound to that exact selection, checked for
 concurrent edits, and backed up before replacement. Other detected families
 remain catalog-only until their formats have verified fixtures.
 
-Achievement catalogs are deliberately not part of the current Kronoir sync
-payload. The normalized AppID/language/API-name identity and content hashes are
-the future server-facing fields; machine-local paths remain client-only. This
-keeps icons usable offline now without coupling the feature to the planned
-Rust/PostgreSQL synchronization service.
+Achievement catalogs and content-addressed images are uploaded to Krollect
+through an independent queue. Progress acknowledgements are never blocked by
+catalog or image failures. The normalized AppID/language/API-name identity,
+provenance, source URLs, and content hashes are server-facing fields; machine-
+local paths remain client-only. The SQLite queue discovers pending catalogs on
+daemon startup and the Achievement Setup page wakes a running daemon through
+SyncNow.
 
 ## Build from a checkout
 
@@ -91,9 +93,11 @@ The daemon can be launched directly while developing:
 cargo run --release -p krotrekd --bin krotrekd
 ```
 
-For a local Kronoir development server, explicitly enable loopback HTTP in the
-Connection page. Remote servers must use HTTPS. The sync endpoint is
-`POST /api/v1/game-sync` and uses `Authorization: Bearer <token>`.
+For a local Krollect development server, explicitly enable loopback HTTP in the
+Connection page. Remote servers must use HTTPS. Configure the Krollect base URL
+(for example https://krollect.example) and use Authorization: Bearer <token>.
+Krotrek derives the versioned /api/v1/sync/progress, catalog, and asset routes;
+the abandoned /api/v1/game-sync endpoint is rejected.
 
 ## KDE user service and Linux packages
 

@@ -648,7 +648,7 @@ mod tests {
         fs::write(dir.join("comm"), "deadcells.exe\n").unwrap();
         fs::write(
             dir.join("cmdline"),
-            "Z:\\home\\me\\Games\\Dead Cells\\deadcells.exe\012",
+            "Z:\\home\\me\\Games\\Dead Cells\\deadcells.exe\x0012",
         )
         .unwrap();
 

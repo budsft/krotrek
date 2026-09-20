@@ -103,9 +103,11 @@ Kirigami.ApplicationWindow {
                     : Kirigami.Theme.disabledTextColor
             }
             Controls.Label {
-                text: daemonClient.pending_sessions + daemonClient.pending_achievements > 0
+                text: daemonClient.pending_sessions + daemonClient.pending_achievements
+                    + daemonClient.pending_catalogs + daemonClient.pending_assets > 0
                     ? qsTr("%1 item(s) waiting to sync").arg(
-                        daemonClient.pending_sessions + daemonClient.pending_achievements)
+                        daemonClient.pending_sessions + daemonClient.pending_achievements
+                        + daemonClient.pending_catalogs + daemonClient.pending_assets)
                     : qsTr("Up to date")
                 Layout.rightMargin: Kirigami.Units.largeSpacing
                 color: Kirigami.Theme.neutralTextColor

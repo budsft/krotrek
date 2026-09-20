@@ -30,9 +30,9 @@ Depends:
  qml6-module-qtquick-layouts,
  systemd | systemd-standalone
 Description: lightweight offline game playtime and achievement tracker
- Krotrek is a small Linux client for Kronoir.  Its user daemon observes
+ Krotrek is a small Linux client for Krollect.  Its user daemon observes
  explicitly configured offline games, records playtime and achievement
- unlocks locally, and synchronizes them when the server is available.
+ unlocks locally, and synchronizes them with Krollect when the server is available.
  .
  The Qt/Kirigami settings window is started on demand.  The daemon works with
  native and Wine/Proton games, including launchers installed through Flatpak,
