@@ -37,6 +37,8 @@ impl Default for DaemonStatus {
                 state: SyncState::Idle,
                 pending_sessions: 0,
                 pending_achievements: 0,
+                pending_catalogs: 0,
+                pending_assets: 0,
                 next_attempt_at: None,
                 last_error: None,
             },
@@ -233,7 +235,7 @@ impl DaemonState {
             .config
             .write()
             .map_err(|_| anyhow!("configuration lock is poisoned"))?;
-        config.api_url = endpoint.to_owned();
+        config.server_url = endpoint.to_owned();
         config.allow_insecure_http = allow_insecure_http;
         config
             .validate_api_url()
@@ -428,10 +430,17 @@ impl DaemonState {
                     batches = outcome.batches,
                     sessions = outcome.sessions,
                     achievements = outcome.achievements,
-                    "Kronoir sync completed"
+                    "Krollect sync completed"
                 );
-                if let Ok(mut error) = self.last_error.write() {
-                    *error = None;
+                if outcome.warnings.is_empty() {
+                    if let Ok(mut error) = self.last_error.write() {
+                        *error = None;
+                    }
+                } else {
+                    for warning in &outcome.warnings {
+                        warn!(warning = %warning, "Krollect catalog or asset sync deferred");
+                    }
+                    self.set_last_error(outcome.warnings.join("; "));
                 }
                 Ok(())
             }
@@ -462,7 +471,10 @@ impl DaemonState {
                 .read()
                 .map_err(|_| anyhow!("sync lock is poisoned"))?
                 .is_some();
-            let has_work = status.pending_sessions > 0 || status.pending_achievements > 0;
+            let has_work = status.pending_sessions > 0
+                || status.pending_achievements > 0
+                || status.pending_catalogs > 0
+                || status.pending_assets > 0;
             if self.is_paused()
                 || !has_client
                 || !has_work
@@ -482,7 +494,7 @@ impl DaemonState {
                 continue;
             }
             if let Err(error) = self.sync_now().await {
-                debug!(error = %error, "scheduled Kronoir sync did not complete");
+                debug!(error = %error, "scheduled Krollect sync did not complete");
             }
         }
     }
@@ -527,10 +539,10 @@ impl DaemonState {
 
 fn make_sync_client(config_store: &ConfigStore, config: &AppConfig) -> Option<SyncClient> {
     let token = credentials::load_token(config_store).ok().flatten()?;
-    match SyncClient::new(&config.api_url, token, config.allow_insecure_http) {
+    match SyncClient::new(&config.server_url, token, config.allow_insecure_http) {
         Ok(client) => Some(client),
         Err(error) => {
-            warn!(error = %error, "Kronoir sync client is not configured");
+            warn!(error = %error, "Krollect sync client is not configured");
             None
         }
     }

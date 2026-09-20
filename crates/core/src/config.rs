@@ -92,9 +92,11 @@ impl AppPaths {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct AppConfig {
-    /// Full URL to Kronoir's game-sync endpoint.  An empty value means the
-    /// client is not connected yet and prevents accidental network traffic.
-    pub api_url: String,
+    /// Base URL of the Krollect server.  The client derives its versioned
+    /// routes below this URL; an empty value means the client is not connected
+    /// yet and prevents accidental network traffic.
+    #[serde(alias = "api_url", alias = "game_sync_url", alias = "kronoir_url")]
+    pub server_url: String,
     /// HTTP is accepted only for an explicitly enabled loopback development
     /// endpoint.  This is intentionally not inferred from the hostname.
     pub allow_insecure_http: bool,
@@ -107,7 +109,7 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            api_url: String::new(),
+            server_url: String::new(),
             allow_insecure_http: false,
             onboarding_complete: false,
             paused: false,
@@ -119,7 +121,7 @@ impl Default for AppConfig {
 
 impl AppConfig {
     pub fn validate_api_url(&self) -> Result<Url, ConfigError> {
-        validate_api_url(&self.api_url, self.allow_insecure_http)
+        validate_api_url(&self.server_url, self.allow_insecure_http)
     }
 }
 
@@ -139,6 +141,13 @@ pub fn validate_api_url(value: &str, allow_insecure_http: bool) -> Result<Url, C
     if parsed.query().is_some() || parsed.fragment().is_some() {
         return Err(ConfigError::InvalidApiUrl(
             "query strings and fragments are not permitted".to_owned(),
+        ));
+    }
+    let path = parsed.path().trim_end_matches('/');
+    if path == "/api/v1/game-sync" {
+        return Err(ConfigError::InvalidApiUrl(
+            "the abandoned /api/v1/game-sync endpoint is not supported; configure the Krollect server base URL"
+                .to_owned(),
         ));
     }
     let host = parsed
@@ -280,9 +289,10 @@ mod tests {
 
     #[test]
     fn transport_validation_is_strict() {
-        assert!(validate_api_url("https://kronoir.example/api/v1/game-sync", false).is_ok());
-        assert!(validate_api_url("http://localhost:3000/api/v1/game-sync", true).is_ok());
-        assert!(validate_api_url("http://localhost:3000/api/v1/game-sync", false).is_err());
+        assert!(validate_api_url("https://krollect.example", false).is_ok());
+        assert!(validate_api_url("http://localhost:3000", true).is_ok());
+        assert!(validate_api_url("http://localhost:3000", false).is_err());
+        assert!(validate_api_url("https://kronoir.example/api/v1/game-sync", false).is_err());
         assert!(validate_api_url("http://kronoir.example/api/v1/game-sync", true).is_err());
         assert!(validate_api_url("https://user:pass@kronoir.example/sync", false).is_err());
         assert!(validate_api_url("ftp://kronoir.example/sync", false).is_err());
@@ -293,7 +303,7 @@ mod tests {
         let root = tempdir().unwrap();
         let store = ConfigStore::new(AppPaths::with_root(root.path()));
         let config = AppConfig {
-            api_url: "https://kronoir.example/api/v1/game-sync".to_owned(),
+            server_url: "https://krollect.example".to_owned(),
             onboarding_complete: true,
             ..AppConfig::default()
         };
@@ -304,5 +314,15 @@ mod tests {
             store.load_fallback_token().unwrap().as_deref(),
             Some("token-value")
         );
+    }
+
+    #[test]
+    fn legacy_api_url_key_deserializes_but_new_config_uses_server_url() {
+        let config: AppConfig =
+            serde_json::from_str(r#"{"api_url":"https://krollect.example"}"#).unwrap();
+        assert_eq!(config.server_url, "https://krollect.example");
+        let encoded = serde_json::to_value(config).unwrap();
+        assert_eq!(encoded["server_url"], "https://krollect.example");
+        assert!(encoded.get("api_url").is_none());
     }
 }

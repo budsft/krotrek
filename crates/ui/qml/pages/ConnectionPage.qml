@@ -20,14 +20,14 @@ Kirigami.ScrollablePage {
         spacing: Kirigami.Units.largeSpacing
 
         Kirigami.Heading {
-            text: qsTr("Kronoir server")
+            text: qsTr("Krollect server")
             level: 2
         }
 
         Controls.Label {
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
-            text: qsTr("Krotrek records offline play and achievements locally, then sends the durable queue to your Kronoir server. The daemon continues tracking when this window is closed.")
+            text: qsTr("Krotrek records offline play and achievements locally, then sends the durable queues to your Krollect server. The daemon continues tracking when this window is closed.")
             color: Kirigami.Theme.neutralTextColor
         }
 
@@ -36,10 +36,10 @@ Kirigami.ScrollablePage {
 
             Controls.TextField {
                 id: serverField
-                Kirigami.FormData.label: qsTr("Game sync URL:")
+                Kirigami.FormData.label: qsTr("Krollect base URL:")
                 Layout.fillWidth: true
                 text: page.client ? page.client.server_url : ""
-                placeholderText: "https://kronoir.example/api/v1/game-sync"
+                placeholderText: "https://krollect.example"
                 inputMethodHints: Qt.ImhUrlCharactersOnly
             }
 
@@ -57,8 +57,8 @@ Kirigami.ScrollablePage {
                 echoMode: TextInput.Password
                 placeholderText: page.client && page.client.token_configured
                     ? qsTr("Leave blank to keep the saved token")
-                    : qsTr("Paste the token configured on Kronoir")
-                Accessible.name: qsTr("Kronoir API token")
+                    : qsTr("Paste the token configured on Krollect")
+                Accessible.name: qsTr("Krollect API token")
             }
         }
 

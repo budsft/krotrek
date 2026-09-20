@@ -54,7 +54,7 @@ impl std::str::FromStr for AchievementParser {
 
 /// A normalized runtime observation.
 ///
-/// `unlocked_at` is a Unix timestamp in seconds (UTC).  The Kronoir API uses
+/// `unlocked_at` is a Unix timestamp in seconds (UTC).  The Krollect API uses
 /// ISO timestamps, so the sync layer can format this value without requiring a
 /// date/time crate in the core tracking code.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

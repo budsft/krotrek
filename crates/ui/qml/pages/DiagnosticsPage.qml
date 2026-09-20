@@ -46,6 +46,14 @@ Kirigami.ScrollablePage {
                 text: page.client ? page.client.pending_achievements : 0
             }
             Controls.Label {
+                Kirigami.FormData.label: qsTr("Queued catalogs:")
+                text: page.client ? page.client.pending_catalogs : 0
+            }
+            Controls.Label {
+                Kirigami.FormData.label: qsTr("Queued images:")
+                text: page.client ? page.client.pending_assets : 0
+            }
+            Controls.Label {
                 Kirigami.FormData.label: qsTr("Last sync error:")
                 text: page.client ? (page.client.last_sync_error || qsTr("None")) : qsTr("None")
                 elide: Text.ElideMiddle

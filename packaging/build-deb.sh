@@ -32,7 +32,7 @@ Installed-Size: $installed_size
 Depends: libc6, libgcc-s1, libstdc++6, libqt6core6t64, libqt6gui6, libqt6qml6, libqt6quick6, libqt6quickcontrols2-6, qml6-module-org-kde-kirigami, qml6-module-qtquick-controls, qml6-module-qtquick-dialogs, qml6-module-qtquick-layouts
 Description: lightweight offline game playtime and achievement tracker
  Krotrek records playtime and offline achievement unlocks and synchronizes
- them with a Kronoir server. Its Qt/Kirigami settings UI runs on demand while
+ them with a Krollect server. Its Qt/Kirigami settings UI runs on demand while
  an unprivileged Rust user daemon performs lightweight background tracking.
 EOF
 

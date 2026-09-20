@@ -9,10 +9,15 @@ use krotrek_core::ConfigStore;
 use tracing::warn;
 
 const SERVICE: &str = "krotrek";
-const USER: &str = "kronoir-api-token";
+const USER: &str = "krollect-api-token";
+const LEGACY_USER: &str = "kronoir-api-token";
 
 fn entry() -> Result<Entry, keyring::Error> {
     Entry::new(SERVICE, USER)
+}
+
+fn legacy_entry() -> Result<Entry, keyring::Error> {
+    Entry::new(SERVICE, LEGACY_USER)
 }
 
 pub fn save_token(config: &ConfigStore, token: &str) -> Result<(), String> {
@@ -33,10 +38,18 @@ pub fn save_token(config: &ConfigStore, token: &str) -> Result<(), String> {
 pub fn load_token(config: &ConfigStore) -> Option<String> {
     match entry().and_then(|value| value.get_password()) {
         Ok(token) if !token.trim().is_empty() => Some(token),
-        Ok(_) => None,
+        Ok(_) => legacy_entry()
+            .ok()
+            .and_then(|value| value.get_password().ok())
+            .filter(|token| !token.trim().is_empty())
+            .or_else(|| config.load_fallback_token().ok().flatten()),
         Err(error) => {
-            warn!(error = %error, "KDE Secret Service unavailable; trying owner-only token file");
-            config.load_fallback_token().ok().flatten()
+            warn!(error = %error, "KDE Secret Service unavailable; trying legacy Krollect token or owner-only token file");
+            legacy_entry()
+                .ok()
+                .and_then(|value| value.get_password().ok())
+                .filter(|token| !token.trim().is_empty())
+                .or_else(|| config.load_fallback_token().ok().flatten())
         }
     }
 }
