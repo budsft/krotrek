@@ -15,7 +15,7 @@ use std::sync::{
     Arc, Mutex, RwLock,
 };
 use tokio::sync::{Mutex as AsyncMutex, Notify};
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 use uuid::Uuid;
 use zbus::Connection;
 
@@ -285,19 +285,37 @@ impl DaemonState {
             .session_id)
     }
 
-    pub fn session_started_with_id(
-        &self,
+    pub async fn session_started_with_id(
+        self: &Arc<Self>,
         session_id: Uuid,
         profile_id: Uuid,
         app_id: &str,
+        game_name: &str,
+        profile_notifications_enabled: bool,
         started_at: DateTime<Utc>,
     ) -> Result<Uuid> {
-        Ok(self
+        let session_id = self
             .db
             .lock()
             .map_err(|_| anyhow!("database lock is poisoned"))?
             .begin_session_with_id(session_id, profile_id, app_id, started_at)?
-            .session_id)
+            .session_id;
+        let global_notifications_enabled = self
+            .config
+            .read()
+            .map_err(|_| anyhow!("configuration lock is poisoned"))?
+            .notifications_enabled;
+        if global_notifications_enabled && profile_notifications_enabled {
+            match self.notifier.game_started(game_name).await {
+                Ok(notification_id) => {
+                    info!(app_id, notification_id, "game-start notification delivered")
+                }
+                Err(error) => {
+                    warn!(error = %error, app_id, "game-start notification failed");
+                }
+            }
+        }
+        Ok(session_id)
     }
 
     pub fn session_checkpoint(
@@ -362,7 +380,7 @@ impl DaemonState {
             .filter(|_| global_notifications_enabled && profile_notifications_enabled)
         {
             let definition = definitions.get(&unlock.achievement_key);
-            if let Err(error) = self
+            match self
                 .notifier
                 .achievement_unlocked(
                     game_name,
@@ -374,7 +392,15 @@ impl DaemonState {
                 )
                 .await
             {
-                warn!(error = %error, key = %unlock.achievement_key, "Plasma notification failed");
+                Ok(notification_id) => info!(
+                    app_id = %unlock.app_id,
+                    key = %unlock.achievement_key,
+                    notification_id,
+                    "achievement notification delivered"
+                ),
+                Err(error) => {
+                    warn!(error = %error, key = %unlock.achievement_key, "Plasma notification failed");
+                }
             }
         }
         if !unlocks.is_empty() || observations.iter().any(|observation| observation.unlocked) {
@@ -476,26 +502,17 @@ impl DaemonState {
             .len())
     }
 
-    /// Scan only the root explicitly selected by the user.  The discovery
-    /// implementation has a bounded depth and never walks a home directory
-    /// implicitly.
+    /// Scan the root explicitly selected by the user and narrowly related
+    /// Wine prefixes. Launcher metadata is read only to resolve an exact game
+    /// path match; discovery never walks the home directory implicitly.
     pub fn discover_json(&self, root: &str) -> String {
-        let report = krotrek_core::tracking::discover_selected_root(Path::new(root));
-        match report {
-            Ok(sources) => serde_json::to_string(&krotrek_core::tracking::DiscoveryReport {
-                sources,
-                issues: Vec::new(),
-            })
-            .unwrap_or_else(|_| "{\"sources\":[],\"issues\":[]}".to_owned()),
-            Err(error) => serde_json::to_string(&krotrek_core::tracking::DiscoveryReport {
-                sources: Vec::new(),
-                issues: vec![krotrek_core::tracking::DiscoveryIssue {
-                    root: Path::new(root).to_path_buf(),
-                    error: error.to_string(),
-                }],
-            })
-            .unwrap_or_else(|_| "{\"sources\":[],\"issues\":[]}".to_owned()),
-        }
+        let candidates = krotrek_core::tracking::ProcScanner::new()
+            .and_then(|scanner| scanner.scan_all())
+            .unwrap_or_default();
+        let report =
+            krotrek_core::tracking::discover_selected_context(Path::new(root), &candidates);
+        serde_json::to_string(&report)
+            .unwrap_or_else(|_| "{\"sources\":[],\"issues\":[]}".to_owned())
     }
 
     pub fn candidates_json(&self) -> String {

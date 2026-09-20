@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 const PROCESS_INTERVAL: Duration = Duration::from_secs(3);
@@ -201,6 +201,7 @@ impl Observer {
                     continue;
                 }
             };
+            let matched_processes = candidates.len();
             let identities = candidates.into_iter().map(|candidate| candidate.identity);
             let session_before = tracker.active_session_id();
             let Some(event) = tracker.observe(now, observed_at, identities) else {
@@ -220,12 +221,24 @@ impl Observer {
                     session_id,
                     game_id,
                 } => {
-                    if let Err(error) = self.state.session_started_with_id(
-                        session_id,
-                        profile.id,
-                        &game_id,
-                        unix_to_utc(observed_at),
-                    ) {
+                    info!(
+                        app_id = %profile.app_id,
+                        game = %profile.display_name,
+                        processes = matched_processes,
+                        "game process matched; starting tracked session"
+                    );
+                    if let Err(error) = self
+                        .state
+                        .session_started_with_id(
+                            session_id,
+                            profile.id,
+                            &game_id,
+                            &profile.display_name,
+                            profile.notifications_enabled,
+                            unix_to_utc(observed_at),
+                        )
+                        .await
+                    {
                         warn!(error = %error, app_id = %profile.app_id, "could not persist session start");
                     }
                 }
@@ -318,6 +331,7 @@ impl Observer {
         let mut observations = Vec::new();
         let mut definitions = BTreeMap::new();
         let mut failures = 0usize;
+        let mut missing_sources = 0usize;
         for source in &sources {
             let parser = to_tracking_parser(source.kind);
             let mut parsed = parse_achievement_file(parser, &source.state_path);
@@ -364,6 +378,9 @@ impl Observer {
                 }
                 Err(error) => {
                     failures += 1;
+                    if source_is_missing(&error) {
+                        missing_sources += 1;
+                    }
                     debug!(error = %error, path = %source.state_path.display(), "achievement source is not a complete snapshot yet");
                     if let Ok(mut database) = self.state.database().lock() {
                         let _ = database.record_source_fingerprint(
@@ -375,6 +392,19 @@ impl Observer {
                     }
                 }
             }
+        }
+        // If every configured source is absent, the known baseline is empty.
+        // Mark it now so the first file created by an emulator can produce
+        // user-facing unlock transitions. Malformed, unreadable, or partial
+        // files remain unbaselined and will still be ingested silently after
+        // they become a trustworthy complete snapshot.
+        if !stored.initial_scan_done && !sources.is_empty() && missing_sources == sources.len() {
+            if let Ok(mut database) = self.state.database().lock() {
+                if let Err(error) = database.mark_initial_scan_done(profile.id) {
+                    warn!(error = %error, app_id = %profile.app_id, "could not record empty achievement baseline");
+                }
+            }
+            return;
         }
         // During onboarding, do not mark an incomplete multi-source profile
         // as baselined.  A subsequent reconciliation can then remain silent
@@ -453,6 +483,10 @@ fn retryable_snapshot_error(error: &ParseError) -> bool {
         error,
         ParseError::InvalidJson(_) | ParseError::InvalidShape(_) | ParseError::InvalidIni { .. }
     )
+}
+
+fn source_is_missing(error: &ParseError) -> bool {
+    matches!(error, ParseError::Io(error) if error.kind() == std::io::ErrorKind::NotFound)
 }
 
 fn path_affects_source(event_path: &Path, source_path: &Path) -> bool {
@@ -614,5 +648,20 @@ mod tests {
             Path::new("/games/481/achievements.json"),
             source
         ));
+    }
+
+    #[test]
+    fn only_an_absent_source_establishes_an_empty_baseline() {
+        assert!(source_is_missing(&ParseError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "missing",
+        ))));
+        assert!(!source_is_missing(&ParseError::Io(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "denied",
+        ))));
+        assert!(!source_is_missing(&ParseError::InvalidJson(
+            "partial write".into()
+        )));
     }
 }

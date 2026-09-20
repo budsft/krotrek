@@ -13,13 +13,13 @@ Kirigami.ScrollablePage {
         spacing: Kirigami.Units.largeSpacing
 
         Kirigami.Heading {
-            text: qsTr("Achievement notifications")
+            text: qsTr("Game notifications")
             level: 2
         }
         Controls.Label {
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
-            text: qsTr("When a tracked offline game changes an achievement from locked to unlocked, krotrekd sends a native Plasma notification. Existing unlocks discovered on the first scan are recorded silently.")
+            text: qsTr("When a configured game starts, krotrekd sends one native Plasma notification and begins tracking the play session. Achievement unlocks also produce notifications. Existing unlocks discovered on the first scan are recorded silently.")
             color: Kirigami.Theme.neutralTextColor
         }
 
@@ -41,7 +41,7 @@ Kirigami.ScrollablePage {
         Controls.Label {
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
-            text: qsTr("Notifications include the game name and achievement key. A manually supplied Goldberg-compatible definition file can provide a friendly name, description and icon; Krotrek does not generate or alter definition files.")
+            text: qsTr("Launch notifications include the configured game name. Achievement notifications include the game name and achievement key. A Goldberg-compatible definition file can provide a friendly achievement name, description and icon.")
             color: Kirigami.Theme.neutralTextColor
         }
 

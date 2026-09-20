@@ -215,7 +215,11 @@ impl ProcScanner {
 
     /// Return all plausible game candidates (used by the guided profile flow).
     pub fn scan_all(&self) -> Result<Vec<ProcessCandidate>, ProcessScanError> {
-        self.scan_all_with_wine_prefix(true)
+        Ok(self
+            .scan_all_with_wine_prefix(true)?
+            .into_iter()
+            .filter(is_guided_candidate)
+            .collect())
     }
 
     fn scan_all_with_wine_prefix(
@@ -255,7 +259,15 @@ impl ProcScanner {
 
         let stat = fs::read_to_string(process_dir.join("stat")).ok()?;
         let start_ticks = parse_start_ticks(&stat)?;
-        let host_executable_path = fs::read_link(process_dir.join("exe")).ok()?;
+        // A hardened systemd --user service can read another same-user
+        // process's stat, comm, and cmdline while the kernel denies exe and
+        // environ across the service's user namespace.  Keep tracking useful
+        // in that environment by falling back to the kernel's process name.
+        let host_executable_path = fs::read_link(process_dir.join("exe")).ok().or_else(|| {
+            let comm = fs::read_to_string(process_dir.join("comm")).ok()?;
+            let comm = comm.trim();
+            (!comm.is_empty()).then(|| PathBuf::from(comm))
+        })?;
         let host_executable_name = host_executable_path
             .file_name()?
             .to_string_lossy()
@@ -271,10 +283,8 @@ impl ProcScanner {
             .as_deref()
             .map(PathBuf::from)
             .unwrap_or_else(|| host_executable_path.clone());
-        let executable_name = executable_path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| host_executable_name.clone());
+        let executable_name =
+            executable_basename(&executable_path).unwrap_or_else(|| host_executable_name.clone());
         let wine_prefix = if read_wine_environment || is_wine {
             read_wine_prefix(&process_dir, &command_line, &executable_path)
         } else {
@@ -387,6 +397,17 @@ fn is_plausible_game(candidate: &ProcessCandidate) -> bool {
     !candidate.executable_name.is_empty()
 }
 
+fn is_guided_candidate(candidate: &ProcessCandidate) -> bool {
+    // When systemd hides /proc/<pid>/exe, the fallback `comm` value is a
+    // relative basename shared by every desktop process.  It remains useful
+    // for matching an already configured native game, but would make the
+    // guided picker list the whole desktop session.  A Windows executable in
+    // cmdline is still explicit enough to present; native entries require the
+    // full executable link.
+    (candidate.is_wine && looks_like_windows_executable(&candidate.executable_name))
+        || candidate.host_executable_path.is_absolute()
+}
+
 fn is_ignored_host(name: &str) -> bool {
     matches!(
         name,
@@ -403,6 +424,8 @@ fn is_ignored_host(name: &str) -> bool {
             | "bwrap"
             | "pressure-vessel"
             | "umu-run"
+            | "krotrek"
+            | "krotrekd"
     )
 }
 
@@ -420,6 +443,13 @@ fn looks_like_windows_executable(value: &str) -> bool {
         .unwrap_or(&value)
         .to_ascii_lowercase()
         .ends_with(".exe")
+}
+
+fn executable_basename(path: &Path) -> Option<String> {
+    let value = path.to_string_lossy().replace('\\', "/");
+    let name = value.trim_matches('"').rsplit('/').next()?;
+    let name = name.strip_suffix(" (deleted)").unwrap_or(name);
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 fn normalize_name(value: &str) -> String {
@@ -588,5 +618,53 @@ mod tests {
         };
         assert_ne!(first, second);
         assert_ne!(first.stable_key(), second.stable_key());
+    }
+
+    #[test]
+    fn krotrek_processes_are_never_game_candidates() {
+        let candidate = ProcessCandidate {
+            identity: ProcessIdentity {
+                boot_id: "boot".into(),
+                pid: 42,
+                start_ticks: 1,
+            },
+            host_executable_path: PathBuf::from("/usr/lib/krotrek/krotrekd"),
+            executable_path: PathBuf::from("/usr/lib/krotrek/krotrekd"),
+            executable_name: "krotrekd".into(),
+            command_line: vec!["/usr/lib/krotrek/krotrekd".into()],
+            command_line_suffix: String::new(),
+            wine_prefix: None,
+            is_wine: false,
+        };
+        assert!(!is_plausible_game(&candidate));
+    }
+
+    #[test]
+    fn restricted_proc_uses_comm_and_cmdline_when_exe_and_environ_are_hidden() {
+        let root = scanner_root();
+        let dir = root.join("103");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("stat"), stat_line(103, "deadcells.exe", 12)).unwrap();
+        fs::write(dir.join("comm"), "deadcells.exe\n").unwrap();
+        fs::write(
+            dir.join("cmdline"),
+            "Z:\\home\\me\\Games\\Dead Cells\\deadcells.exe\012",
+        )
+        .unwrap();
+
+        let scanner =
+            ProcScanner::with_root_and_uid(&root, fs::metadata(".").unwrap().uid()).unwrap();
+        let candidates = scanner.scan_all().unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].executable_name, "deadcells.exe");
+        assert_eq!(
+            candidates[0].host_executable_path,
+            PathBuf::from("deadcells.exe")
+        );
+        assert_eq!(candidates[0].wine_prefix, None);
+        assert!(ProcessMatcher::new("deadcells.exe")
+            .matches(&candidates[0])
+            .is_some());
+        fs::remove_dir_all(root).unwrap();
     }
 }
