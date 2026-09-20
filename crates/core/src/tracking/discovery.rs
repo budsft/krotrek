@@ -6,6 +6,7 @@
 //! candidates for confirmation before turning one into a tracked profile.
 
 use std::collections::BTreeSet;
+use std::env;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -13,6 +14,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::achievements::AchievementParser;
+use super::process::ProcessCandidate;
 
 /// Alias used by discovery/profile code when it only needs the parser kind.
 pub type ParserKind = AchievementParser;
@@ -35,6 +37,14 @@ pub struct DiscoveredSource {
     pub source: AchievementSource,
     /// Human-readable reason for the candidate picker.
     pub detection: String,
+    /// False when a known emulator app directory exists but its runtime state
+    /// file has not been created yet. The observer can still watch the parent.
+    #[serde(default = "default_true")]
+    pub runtime_exists: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// A root that could not be scanned.  Other selected roots remain useful.
@@ -49,6 +59,10 @@ pub struct DiscoveryIssue {
 pub struct DiscoveryReport {
     pub sources: Vec<DiscoveredSource>,
     pub issues: Vec<DiscoveryIssue>,
+    /// Canonical roots inspected after resolving a selected game folder to
+    /// related Wine/Proton prefixes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub searched_roots: Vec<PathBuf>,
 }
 
 const MAX_DISCOVERY_DEPTH: usize = 16;
@@ -103,6 +117,226 @@ pub fn discover_selected_roots(roots: &[PathBuf]) -> DiscoveryReport {
             .then_with(|| left.source.runtime_path.cmp(&right.source.runtime_path))
     });
     report
+}
+
+/// Resolve a user-selected game or prefix folder and scan its related runtime
+/// state locations. Running Wine processes provide a launcher-independent
+/// prefix signal. When the game is stopped, small launcher adapters may map a
+/// game installation back to its prefix; Faugus is currently supported.
+pub fn discover_selected_context(
+    selected: &Path,
+    candidates: &[ProcessCandidate],
+) -> DiscoveryReport {
+    let home = env::var_os("HOME").map(PathBuf::from);
+    discover_selected_context_with_home(selected, candidates, home.as_deref())
+}
+
+fn discover_selected_context_with_home(
+    selected: &Path,
+    candidates: &[ProcessCandidate],
+    home: Option<&Path>,
+) -> DiscoveryReport {
+    let selected = match fs::canonicalize(selected) {
+        Ok(path) if path.is_dir() => path,
+        Ok(_) => {
+            return DiscoveryReport {
+                issues: vec![DiscoveryIssue {
+                    root: selected.to_path_buf(),
+                    error: "selected discovery root is not a directory".to_owned(),
+                }],
+                ..DiscoveryReport::default()
+            };
+        }
+        Err(error) => {
+            return DiscoveryReport {
+                issues: vec![DiscoveryIssue {
+                    root: selected.to_path_buf(),
+                    error: error.to_string(),
+                }],
+                ..DiscoveryReport::default()
+            };
+        }
+    };
+
+    let mut roots = vec![selected.clone()];
+    if let Some(prefix) = wine_prefix_ancestor(&selected) {
+        push_unique_path(&mut roots, prefix);
+    }
+    for candidate in candidates {
+        let Some(prefix) = candidate.wine_prefix.as_deref() else {
+            continue;
+        };
+        if path_is_within(&candidate.executable_path, &selected) {
+            if let Some(prefix) = canonical_wine_prefix(prefix) {
+                push_unique_path(&mut roots, prefix);
+            }
+        }
+    }
+    if let Some(home) = home {
+        for prefix in faugus_prefixes_for_selection(home, &selected) {
+            push_unique_path(&mut roots, prefix);
+        }
+    }
+
+    let mut report = DiscoveryReport::default();
+    for root in roots {
+        report.searched_roots.push(root.clone());
+        if looks_like_wine_prefix(&root) {
+            report.sources.extend(discover_wine_prefix(&root));
+        } else {
+            match discover_selected_root(&root) {
+                Ok(sources) => report.sources.extend(sources),
+                Err(error) => report.issues.push(DiscoveryIssue {
+                    root,
+                    error: error.to_string(),
+                }),
+            }
+        }
+    }
+    report.sources.sort_by(|left, right| {
+        left.app_id
+            .cmp(&right.app_id)
+            .then_with(|| left.source.runtime_path.cmp(&right.source.runtime_path))
+    });
+    report.sources.dedup_by(|left, right| {
+        left.app_id == right.app_id && left.source.runtime_path == right.source.runtime_path
+    });
+    report
+}
+
+fn wine_prefix_ancestor(path: &Path) -> Option<PathBuf> {
+    path.ancestors()
+        .find(|ancestor| looks_like_wine_prefix(ancestor))
+        .map(Path::to_path_buf)
+}
+
+fn canonical_wine_prefix(path: &Path) -> Option<PathBuf> {
+    let path = fs::canonicalize(path).ok()?;
+    looks_like_wine_prefix(&path).then_some(path)
+}
+
+fn looks_like_wine_prefix(path: &Path) -> bool {
+    path.join("drive_c").is_dir()
+        && (path.join("system.reg").is_file()
+            || path.join("user.reg").is_file()
+            || path.join("dosdevices").is_dir())
+}
+
+fn path_is_within(path: &Path, root: &Path) -> bool {
+    fs::canonicalize(path)
+        .map(|path| path.starts_with(root))
+        .unwrap_or_else(|_| path.starts_with(root))
+}
+
+fn push_unique_path(paths: &mut Vec<PathBuf>, path: PathBuf) {
+    if !paths.iter().any(|existing| existing == &path) {
+        paths.push(path);
+    }
+}
+
+#[derive(Deserialize)]
+struct FaugusGame {
+    path: PathBuf,
+    prefix: PathBuf,
+}
+
+fn faugus_prefixes_for_selection(home: &Path, selected: &Path) -> Vec<PathBuf> {
+    let relative_files = [
+        ".local/share/faugus-launcher/games.json",
+        ".config/faugus-launcher/games.json",
+        ".var/app/io.github.Faugus.faugus-launcher/data/faugus-launcher/games.json",
+        ".var/app/io.github.Faugus.faugus-launcher/config/faugus-launcher/games.json",
+    ];
+    let mut prefixes = Vec::new();
+    for relative in relative_files {
+        let Ok(bytes) = fs::read(home.join(relative)) else {
+            continue;
+        };
+        let Ok(games) = serde_json::from_slice::<Vec<FaugusGame>>(&bytes) else {
+            continue;
+        };
+        for game in games {
+            if path_is_within(&game.path, selected) {
+                if let Some(prefix) = canonical_wine_prefix(&game.prefix) {
+                    push_unique_path(&mut prefixes, prefix);
+                }
+            }
+        }
+    }
+    prefixes
+}
+
+fn discover_wine_prefix(prefix: &Path) -> Vec<DiscoveredSource> {
+    let users = prefix.join("drive_c/users");
+    let Ok(entries) = fs::read_dir(users) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let user = entry.path();
+        for base in [user.join("AppData/Roaming"), user.join("AppData/Local")] {
+            found.extend(scan_custom_json_layouts(&base));
+        }
+        for layout in [
+            user.join("AppData/Roaming/Goldberg SteamEmu Saves"),
+            user.join("AppData/Roaming/GSE Saves"),
+            user.join("AppData/Local/Goldberg SteamEmu Saves"),
+            user.join("AppData/Local/GSE Saves"),
+            user.join("Documents/Steam/CODEX"),
+            user.join("Documents/Steam/RUNE"),
+        ] {
+            let Some((parser, runtime_name, detection)) = known_layout(&layout) else {
+                continue;
+            };
+            found.extend(scan_known_layout(&layout, parser, runtime_name, detection));
+        }
+    }
+    found
+}
+
+fn scan_custom_json_layouts(base: &Path) -> Vec<DiscoveredSource> {
+    let Ok(roots) = fs::read_dir(base) else {
+        return Vec::new();
+    };
+    let mut sources = Vec::new();
+    for root in roots.flatten() {
+        if !root.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let root = root.path();
+        if known_layout(&root).is_some() {
+            continue;
+        }
+        let Ok(apps) = fs::read_dir(&root) else {
+            continue;
+        };
+        for app in apps.flatten() {
+            if !app.file_type().is_ok_and(|kind| kind.is_dir()) {
+                continue;
+            }
+            let Some(app_id) = canonical_app_id(app.file_name().to_string_lossy().as_ref()) else {
+                continue;
+            };
+            let runtime_path = app.path().join("achievements.json");
+            if !is_regular_file(&runtime_path) {
+                continue;
+            }
+            sources.push(DiscoveredSource {
+                app_id,
+                source: AchievementSource {
+                    parser: AchievementParser::GbeForkJson,
+                    runtime_path,
+                    definition_path: None,
+                },
+                detection: "custom GBE-compatible save root".to_owned(),
+                runtime_exists: true,
+            });
+        }
+    }
+    sources
 }
 
 fn walk_selected_root(dir: &Path, depth: usize, found: &mut Vec<DiscoveredSource>) {
@@ -198,17 +432,15 @@ fn scan_known_layout(
             continue;
         };
         let runtime_path = app_dir.join(runtime_name);
-        if !is_regular_file(&runtime_path) {
-            continue;
-        }
         sources.push(DiscoveredSource {
             app_id,
             source: AchievementSource {
                 parser,
-                runtime_path,
+                runtime_path: runtime_path.clone(),
                 definition_path: None,
             },
             detection: detection.to_string(),
+            runtime_exists: is_regular_file(&runtime_path),
         });
     }
     sources
@@ -242,6 +474,7 @@ fn direct_app_directory(dir: &Path) -> Option<Vec<DiscoveredSource>> {
             definition_path: None,
         },
         detection: "selected app directory".to_string(),
+        runtime_exists: true,
     }])
 }
 
@@ -321,5 +554,75 @@ mod tests {
         assert_eq!(report.sources.len(), 1);
         assert_eq!(report.issues.len(), 1);
         fs::remove_dir_all(root.ancestors().nth(2).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn discovers_runtime_state_inside_a_wine_prefix() {
+        let prefix = temp_root();
+        touch(&prefix.join("system.reg"));
+        touch(
+            &prefix
+                .join("drive_c/users/steamuser/AppData/Roaming/GSE Saves/000480/achievements.json"),
+        );
+
+        let found = discover_wine_prefix(&prefix);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].app_id, "480");
+        assert_eq!(found[0].source.parser, AchievementParser::GbeForkJson);
+        fs::remove_dir_all(prefix).unwrap();
+    }
+
+    #[test]
+    fn offers_known_prefix_source_before_runtime_file_exists() {
+        let prefix = temp_root();
+        touch(&prefix.join("system.reg"));
+        fs::create_dir_all(prefix.join("drive_c/users/steamuser/AppData/Roaming/GSE Saves/588650"))
+            .unwrap();
+
+        let found = discover_wine_prefix(&prefix);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].app_id, "588650");
+        assert!(!found[0].runtime_exists);
+        assert!(found[0]
+            .source
+            .runtime_path
+            .ends_with("GSE Saves/588650/achievements.json"));
+        fs::remove_dir_all(prefix).unwrap();
+    }
+
+    #[test]
+    fn resolves_faugus_game_folder_to_its_prefix() {
+        let home = temp_root();
+        let game_dir = home.join("Games/Example Game");
+        let executable = game_dir.join("example.exe");
+        let prefix = home.join("Faugus/example");
+        touch(&executable);
+        touch(&prefix.join("system.reg"));
+        fs::create_dir_all(prefix.join("drive_c")).unwrap();
+        let data_dir = home.join(".var/app/io.github.Faugus.faugus-launcher/data/faugus-launcher");
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::write(
+            data_dir.join("games.json"),
+            serde_json::to_vec(&serde_json::json!([{
+                "path": executable,
+                "prefix": prefix,
+            }]))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let found = faugus_prefixes_for_selection(&home, &game_dir);
+        assert_eq!(found, vec![fs::canonicalize(&prefix).unwrap()]);
+
+        fs::create_dir_all(prefix.join("drive_c/users/steamuser/AppData/Roaming/GSE Saves/588650"))
+            .unwrap();
+        let report = discover_selected_context_with_home(&game_dir, &[], Some(&home));
+        assert_eq!(report.sources.len(), 1);
+        assert_eq!(report.sources[0].app_id, "588650");
+        assert!(!report.sources[0].runtime_exists);
+        assert!(report
+            .searched_roots
+            .contains(&fs::canonicalize(&prefix).unwrap()));
+        fs::remove_dir_all(home).unwrap();
     }
 }

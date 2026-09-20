@@ -16,8 +16,8 @@ pub use achievements::{
     ParseError,
 };
 pub use discovery::{
-    discover_selected_root, discover_selected_roots, AchievementSource, DiscoveredSource,
-    DiscoveryIssue, DiscoveryReport, ParserKind,
+    discover_selected_context, discover_selected_root, discover_selected_roots, AchievementSource,
+    DiscoveredSource, DiscoveryIssue, DiscoveryReport, ParserKind,
 };
 pub use process::{
     ProcScanner, ProcessCandidate, ProcessIdentity, ProcessMatcher, ProcessScanError,

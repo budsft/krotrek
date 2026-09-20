@@ -10,6 +10,10 @@ Kirigami.ScrollablePage {
     property var profiles: []
     property var candidates: []
     property var discovery: []
+    property var discoveryIssues: []
+    property var discoveryRoots: []
+    property bool discoveryScanned: false
+    property string discoveryRoot: ""
     title: qsTr("Tracked Games")
 
     function parse(value, fallback) {
@@ -23,6 +27,8 @@ Kirigami.ScrollablePage {
         page.candidates = parse(page.client.candidates_json, [])
         var report = parse(page.client.discovery_json, {"sources": [], "issues": []})
         page.discovery = report.sources || report
+        page.discoveryIssues = report.issues || []
+        page.discoveryRoots = report.searched_roots || report.searchedRoots || []
     }
 
     Connections {
@@ -58,6 +64,8 @@ Kirigami.ScrollablePage {
             // host path and performs the bounded, selected-root scan.
             var selected = selectedFolder.toString()
             if (selected.startsWith("file://")) selected = decodeURIComponent(selected.slice(7))
+            page.discoveryRoot = selected
+            page.discoveryScanned = true
             page.client.discover(selected)
         }
     }
@@ -76,8 +84,28 @@ Kirigami.ScrollablePage {
         Controls.Label {
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
-            text: qsTr("Krotrek never scans your home directory automatically. Choose a game or launcher folder, review the detected achievement source and executable, then add only the profiles you want to track.")
+            text: qsTr("Choose a game installation, Wine/Proton prefix, or emulator save folder. Krotrek resolves known launcher metadata and running-game prefixes, then scans only the related locations for runtime achievement state.")
             color: Kirigami.Theme.neutralTextColor
+        }
+
+        Kirigami.InlineMessage {
+            Layout.fillWidth: true
+            visible: page.discoveryScanned && page.discovery.length === 0 &&
+                     page.discoveryIssues.length === 0
+            text: qsTr("No runtime achievement state files were found. Krotrek checked: %1. Launch the game once if the emulator has not created its unlock-state file yet. A game folder’s steam_settings/achievements.json contains definitions and is not runtime state.")
+                .arg(page.discoveryRoots.length > 0
+                     ? page.discoveryRoots.join(", ") : page.discoveryRoot)
+            type: Kirigami.MessageType.Information
+        }
+
+        Kirigami.InlineMessage {
+            Layout.fillWidth: true
+            visible: page.discoveryScanned && page.discoveryIssues.length > 0
+            text: page.discoveryIssues.map(function(issue) {
+                var root = issue.root || page.discoveryRoot
+                return qsTr("Could not scan %1: %2").arg(root).arg(issue.error || qsTr("unknown error"))
+            }).join("\n")
+            type: Kirigami.MessageType.Error
         }
 
         Kirigami.Heading { text: qsTr("Configured profiles"); level: 2 }
@@ -176,6 +204,13 @@ Kirigami.ScrollablePage {
                             text: qsTr("Detected as %1").arg(modelData.detection || "known emulator layout")
                             color: Kirigami.Theme.neutralTextColor
                         }
+                        Controls.Label {
+                            visible: modelData.runtime_exists === false
+                            text: qsTr("Runtime state has not been created yet; Krotrek will watch for it.")
+                            color: Kirigami.Theme.neutralTextColor
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
                         Controls.TextField {
                             id: displayName
                             Layout.fillWidth: true
@@ -191,6 +226,7 @@ Kirigami.ScrollablePage {
                             id: processPicker
                             Layout.fillWidth: true
                             model: page.candidates
+                            currentIndex: -1
                             displayText: currentIndex >= 0 && page.candidates[currentIndex]
                                 ? (page.candidates[currentIndex].executable_name || "?") + " — " +
                                   (page.candidates[currentIndex].executable_path || "")
@@ -257,7 +293,7 @@ Kirigami.ScrollablePage {
             model: page.candidates
             delegate: Controls.Label {
                 required property var modelData
-                width: parent.width
+                width: ListView.view ? ListView.view.width : 0
                 text: "• " + (modelData.executable || modelData.name || "?") +
                     " — " + (modelData.path || modelData.executable_path || "")
                 elide: Text.ElideMiddle

@@ -1,6 +1,6 @@
 use anyhow::Result;
 use std::collections::HashMap;
-use zbus::zvariant::OwnedValue;
+use zbus::zvariant::{OwnedValue, Str};
 use zbus::{Connection, Proxy};
 
 const NOTIFICATIONS_DESTINATION: &str = "org.freedesktop.Notifications";
@@ -28,7 +28,7 @@ impl Notifier {
         description: Option<&str>,
         icon: Option<&str>,
         unlocked_at: Option<&str>,
-    ) -> Result<()> {
+    ) -> Result<u32> {
         let proxy = Proxy::new(
             &self.connection,
             NOTIFICATIONS_DESTINATION,
@@ -43,8 +43,8 @@ impl Notifier {
             body.push_str(time);
         }
         let actions: Vec<&str> = Vec::new();
-        let hints: HashMap<&str, OwnedValue> = HashMap::new();
-        let _: u32 = proxy
+        let hints = notification_hints();
+        let notification_id: u32 = proxy
             .call(
                 "Notify",
                 &(
@@ -59,6 +59,50 @@ impl Notifier {
                 ),
             )
             .await?;
-        Ok(())
+        Ok(notification_id)
     }
+
+    /// Notify once when process tracking transitions a configured game from
+    /// stopped to running. SessionTracker owns de-duplication across helper
+    /// processes and multiple instances.
+    pub async fn game_started(&self, game_name: &str) -> Result<u32> {
+        let proxy = Proxy::new(
+            &self.connection,
+            NOTIFICATIONS_DESTINATION,
+            NOTIFICATIONS_PATH,
+            NOTIFICATIONS_INTERFACE,
+        )
+        .await?;
+        let actions: Vec<&str> = Vec::new();
+        let hints = notification_hints();
+        let notification_id: u32 = proxy
+            .call(
+                "Notify",
+                &(
+                    "Krotrek",
+                    0u32,
+                    "io.github.budsft.krotrek",
+                    format!("{game_name} started"),
+                    "Krotrek is tracking this play session.",
+                    actions,
+                    hints,
+                    4000i32,
+                ),
+            )
+            .await?;
+        Ok(notification_id)
+    }
+}
+
+fn notification_hints() -> HashMap<&'static str, OwnedValue> {
+    let mut hints = HashMap::new();
+    hints.insert(
+        "desktop-entry",
+        OwnedValue::from(Str::from("io.github.budsft.krotrek")),
+    );
+    hints.insert(
+        "x-kde-display-appname",
+        OwnedValue::from(Str::from("Krotrek")),
+    );
+    hints
 }

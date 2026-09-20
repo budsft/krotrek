@@ -224,11 +224,11 @@ Kirigami.ScrollablePage {
         page.detectedFiles = arrayFrom(nextInspection,
                                        ["detected_files", "detectedFiles", "files", "markers"])
         page.inspectionIssues = arrayFrom(nextInspection, ["issues", "warnings"])
-        page.plannedWrites = plannedWriteList(nextCatalog)
+        page.plannedWrites = extractPlannedWrites(nextCatalog)
         page.rebuildEmulatorChoices()
     }
 
-    function plannedWriteList(value) {
+    function extractPlannedWrites(value) {
         var plan = value && typeof value === "object"
             ? pick(value, ["install_plan", "installPlan", "plan"], null) : null
         if (!plan || typeof plan !== "object") plan = value

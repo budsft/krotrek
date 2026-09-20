@@ -6,6 +6,9 @@ PartOf=graphical-session.target
 
 [Service]
 Type=simple
+# ReadWritePaths cannot make a directory writable if it does not exist yet.
+# Create the application directories before the read-only home namespace is applied.
+ExecStartPre=+/usr/bin/mkdir -p %h/.config/krotrek %h/.local/share/krotrek %h/.cache/krotrek %t/krotrek
 ExecStart=/usr/lib/krotrek/krotrekd
 Restart=on-failure
 RestartSec=2s
