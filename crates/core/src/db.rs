@@ -15,7 +15,7 @@ use std::time::{Duration as StdDuration, Instant};
 use thiserror::Error;
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i32 = 3;
+const SCHEMA_VERSION: i32 = 4;
 
 #[derive(Debug, Error)]
 pub enum DatabaseError {
@@ -311,6 +311,46 @@ impl Database {
                    ON krollect_catalog_sync(state, next_attempt_at);
                  CREATE INDEX IF NOT EXISTS krollect_asset_sync_due_idx
                    ON krollect_asset_sync(state, next_attempt_at);",
+            )?;
+        }
+        if version < 4 {
+            // Version 3 introduced the independent Krollect queues but did
+            // not enqueue catalogs and assets that were already stored. Keep
+            // the migration transactional so the scheduler never observes a
+            // partially backfilled queue.
+            let catalogs = {
+                let mut statement = tx.prepare(
+                    "SELECT app_id, language, catalog_json
+                       FROM achievement_catalogs
+                      ORDER BY app_id, language",
+                )?;
+                let rows = statement
+                    .query_map([], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                        ))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                rows
+            };
+            for (app_id, language, json) in catalogs {
+                tx.execute(
+                    "INSERT INTO krollect_catalog_sync
+                       (app_id, language, digest, state, attempts, next_attempt_at, last_error)
+                     VALUES (?1, ?2, ?3, 'pending', 0, NULL, NULL)
+                     ON CONFLICT(app_id, language) DO NOTHING",
+                    params![app_id, language, digest_bytes(json.as_bytes())],
+                )?;
+            }
+            tx.execute_batch(
+                "INSERT INTO krollect_asset_sync
+                   (sha256, state, attempts, next_attempt_at, last_error)
+                 SELECT sha256, 'pending', 0, NULL, NULL
+                   FROM achievement_assets
+                  WHERE true
+                 ON CONFLICT(sha256) DO NOTHING;",
             )?;
         }
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -713,9 +753,12 @@ impl Database {
         digest: &str,
     ) -> Result<(), DatabaseError> {
         self.conn.execute(
-            "UPDATE krollect_catalog_sync
-                SET state = 'synced', attempts = 0, next_attempt_at = NULL, last_error = NULL
-              WHERE app_id = ?1 AND language = ?2 AND digest = ?3",
+            "INSERT INTO krollect_catalog_sync
+               (app_id, language, digest, state, attempts, next_attempt_at, last_error)
+             VALUES (?1, ?2, ?3, 'synced', 0, NULL, NULL)
+             ON CONFLICT(app_id, language) DO UPDATE SET
+               digest = excluded.digest, state = 'synced', attempts = 0,
+               next_attempt_at = NULL, last_error = NULL",
             params![app_id, language, digest],
         )?;
         Ok(())
@@ -723,9 +766,12 @@ impl Database {
 
     pub fn mark_krollect_asset_succeeded(&mut self, sha256: &str) -> Result<(), DatabaseError> {
         self.conn.execute(
-            "UPDATE krollect_asset_sync
-                SET state = 'synced', attempts = 0, next_attempt_at = NULL, last_error = NULL
-              WHERE sha256 = ?1",
+            "INSERT INTO krollect_asset_sync
+               (sha256, state, attempts, next_attempt_at, last_error)
+             VALUES (?1, 'synced', 0, NULL, NULL)
+             ON CONFLICT(sha256) DO UPDATE SET
+               state = 'synced', attempts = 0,
+               next_attempt_at = NULL, last_error = NULL",
             [sha256],
         )?;
         Ok(())
@@ -1922,6 +1968,61 @@ mod tests {
             )
             .unwrap();
         assert_eq!(table, "achievement_catalogs");
+    }
+
+    #[test]
+    fn version_three_data_backfills_and_missing_queue_rows_can_be_acknowledged() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("state.sqlite3");
+        let now = Utc::now();
+        let mut db = Database::open(&path).unwrap();
+        db.upsert_achievement_catalog(&catalog("LEGACY", now))
+            .unwrap();
+        let asset_hash = "a".repeat(64);
+        db.raw_connection()
+            .execute(
+                "INSERT INTO achievement_assets
+                   (sha256, mime_type, byte_length, local_path, source_url, created_at)
+                 VALUES (?1, 'image/png', 4, '/tmp/legacy.png', NULL, ?2)",
+                params![asset_hash, now.to_rfc3339()],
+            )
+            .unwrap();
+        db.raw_connection()
+            .execute("DELETE FROM krollect_catalog_sync", [])
+            .unwrap();
+        db.raw_connection()
+            .execute("DELETE FROM krollect_asset_sync", [])
+            .unwrap();
+        db.raw_connection()
+            .pragma_update(None, "user_version", 3)
+            .unwrap();
+        drop(db);
+
+        let mut db = Database::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+        assert_eq!(db.krollect_pending_counts().unwrap(), (1, 1));
+        let pending_catalog = db.pending_krollect_catalogs(now).unwrap().remove(0);
+        let pending_asset = db.pending_krollect_assets(now).unwrap().remove(0);
+
+        // A missing queue row is still recoverable if a future migration or
+        // manual database repair leaves durable content without queue state.
+        db.raw_connection()
+            .execute("DELETE FROM krollect_catalog_sync", [])
+            .unwrap();
+        db.raw_connection()
+            .execute("DELETE FROM krollect_asset_sync", [])
+            .unwrap();
+        db.mark_krollect_catalog_succeeded(
+            &pending_catalog.app_id,
+            &pending_catalog.language,
+            &pending_catalog.digest,
+        )
+        .unwrap();
+        db.mark_krollect_asset_succeeded(&pending_asset.sha256)
+            .unwrap();
+        assert_eq!(db.krollect_pending_counts().unwrap(), (0, 0));
+        assert!(db.pending_krollect_catalogs(now).unwrap().is_empty());
+        assert!(db.pending_krollect_assets(now).unwrap().is_empty());
     }
 
     #[test]
