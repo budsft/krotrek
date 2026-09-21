@@ -19,6 +19,8 @@ use tracing::{debug, info, warn};
 use uuid::Uuid;
 use zbus::Connection;
 
+const NO_PROGRESS_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(30);
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DaemonStatus {
     pub paused: bool,
@@ -496,6 +498,16 @@ impl DaemonState {
             if let Err(error) = self.sync_now().await {
                 debug!(error = %error, "scheduled Krollect sync did not complete");
             }
+            let after = self.status()?.sync;
+            if should_back_off_after_sync(&status, &after) {
+                // A successful HTTP cycle that cannot durably reduce the
+                // queue must not become a tight network/CPU loop. A wakeup
+                // still interrupts this guard immediately for new activity.
+                tokio::select! {
+                    _ = tokio::time::sleep(NO_PROGRESS_RETRY_DELAY) => {}
+                    _ = notified => {}
+                }
+            }
         }
     }
 
@@ -537,6 +549,22 @@ impl DaemonState {
     }
 }
 
+fn pending_work(status: &SyncStatus) -> [u64; 4] {
+    [
+        status.pending_sessions,
+        status.pending_achievements,
+        status.pending_catalogs,
+        status.pending_assets,
+    ]
+}
+
+fn should_back_off_after_sync(before: &SyncStatus, after: &SyncStatus) -> bool {
+    pending_work(after).iter().any(|count| *count > 0)
+        && pending_work(before) == pending_work(after)
+        && after.next_attempt_at.is_none()
+        && !matches!(after.state, SyncState::Blocked)
+}
+
 fn make_sync_client(config_store: &ConfigStore, config: &AppConfig) -> Option<SyncClient> {
     let token = credentials::load_token(config_store).ok().flatten()?;
     match SyncClient::new(&config.server_url, token, config.allow_insecure_http) {
@@ -545,5 +573,35 @@ fn make_sync_client(config_store: &ConfigStore, config: &AppConfig) -> Option<Sy
             warn!(error = %error, "Krollect sync client is not configured");
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sync_status(pending_assets: u64) -> SyncStatus {
+        SyncStatus {
+            state: SyncState::Retrying,
+            pending_sessions: 0,
+            pending_achievements: 0,
+            pending_catalogs: 0,
+            pending_assets,
+            next_attempt_at: None,
+            last_error: None,
+        }
+    }
+
+    #[test]
+    fn scheduler_backs_off_when_sync_makes_no_progress() {
+        assert!(should_back_off_after_sync(&sync_status(2), &sync_status(2)));
+        assert!(!should_back_off_after_sync(
+            &sync_status(2),
+            &sync_status(1)
+        ));
+        assert!(!should_back_off_after_sync(
+            &sync_status(1),
+            &sync_status(0)
+        ));
     }
 }
