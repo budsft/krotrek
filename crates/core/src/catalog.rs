@@ -1409,6 +1409,23 @@ pub fn persist_asset(
     })
 }
 
+pub fn is_valid_persisted_asset(path: impl AsRef<Path>, expected_sha256: &str) -> bool {
+    let path = path.as_ref();
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if metadata.file_type().is_symlink()
+        || !metadata.is_file()
+        || metadata.len() > MAX_ACHIEVEMENT_ASSET_BYTES as u64
+    {
+        return false;
+    }
+    let Ok(bytes) = fs::read(path) else {
+        return false;
+    };
+    hex_digest(&bytes) == expected_sha256 && validate_image_bytes(&bytes).is_ok()
+}
+
 fn persist_asset_bytes(
     assets_dir: &Path,
     sha256: &str,
@@ -1429,15 +1446,8 @@ fn persist_asset_bytes(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
-    if destination.exists() {
-        let (existing, existing_mime) = read_local_image(&destination)?;
-        if hex_digest(&existing) != sha256 || existing_mime != mime_type {
-            return Err(CatalogError::InvalidShape(format!(
-                "existing content-addressed asset {} failed integrity validation",
-                destination.display()
-            )));
-        }
-    } else {
+    let should_publish = !is_valid_persisted_asset(&destination, sha256);
+    if should_publish {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -2355,6 +2365,16 @@ mod tests {
         let second = persist_asset(directory.path(), &asset).unwrap();
         assert_eq!(persisted, second);
         assert_eq!(fs::read(&persisted.local_path).unwrap(), asset.bytes);
+        fs::write(&persisted.local_path, b"corrupt").unwrap();
+        assert!(!is_valid_persisted_asset(
+            &persisted.local_path,
+            &asset.sha256
+        ));
+        persist_asset(directory.path(), &asset).unwrap();
+        assert!(is_valid_persisted_asset(
+            &persisted.local_path,
+            &asset.sha256
+        ));
     }
 
     #[test]

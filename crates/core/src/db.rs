@@ -417,6 +417,35 @@ impl Database {
         .transpose()
     }
 
+    /// Locate the durable unlocked image and its retained public source for
+    /// notifications. The URL remains available even when the cached file was
+    /// removed, allowing the daemon to rebuild the local cache on demand.
+    pub fn achievement_notification_asset(
+        &self,
+        app_id: &str,
+        achievement_key: &str,
+    ) -> Result<Option<(String, PathBuf, Option<String>)>, DatabaseError> {
+        self.conn
+            .query_row(
+                "SELECT a.sha256, a.local_path, a.source_url
+                   FROM achievement_definitions d
+                   JOIN achievement_assets a ON a.sha256 = d.unlocked_asset_sha256
+                  WHERE d.app_id = ?1 AND d.achievement_key = ?2
+                  ORDER BY CASE WHEN d.language = 'english' THEN 0 ELSE 1 END, d.language
+                  LIMIT 1",
+                params![app_id, achievement_key],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        PathBuf::from(row.get::<_, String>(1)?),
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
     /// Merge and atomically persist a fetched catalog. Network and asset work
     /// must be completed before calling this method so the transaction stays
     /// short and never blocks the daemon across an await.
@@ -548,15 +577,9 @@ impl Database {
                                  THEN krollect_catalog_sync.last_error ELSE NULL END",
             params![catalog.app_id, catalog.language, digest],
         )?;
-        for sha256 in &stored_assets {
-            tx.execute(
-                "INSERT INTO krollect_asset_sync
-                   (sha256, state, attempts, next_attempt_at, last_error)
-                 VALUES (?1, 'pending', 0, NULL, NULL)
-                 ON CONFLICT(sha256) DO NOTHING",
-                [sha256],
-            )?;
-        }
+        // Krollect catalogs carry public source URLs and identifiers only.
+        // Local asset bytes remain private to Krotrek for emulators and
+        // notifications, so new catalogs never enqueue image uploads.
         tx.execute(
             "DELETE FROM achievement_definitions WHERE app_id = ?1 AND language = ?2",
             params![catalog.app_id, catalog.language],

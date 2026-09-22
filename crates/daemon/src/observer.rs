@@ -352,6 +352,15 @@ impl Observer {
                                     definition_path.parent().unwrap_or_else(|| Path::new("."));
                                 for mut entry in entries {
                                     if let Some(icon) = entry.icon.as_mut() {
+                                        if url::Url::parse(icon).is_ok_and(|url| {
+                                            url.scheme() == "https"
+                                                && url.username().is_empty()
+                                                && url.password().is_none()
+                                        }) {
+                                            definitions
+                                                .insert(entry.achievement_key.clone(), entry);
+                                            continue;
+                                        }
                                         let icon_path = Path::new(icon);
                                         if icon_path.is_relative() {
                                             *icon =

@@ -19,6 +19,7 @@ override_dh_auto_install:
 	install -Dm644 $(KROTREK_ROOT)/packaging/io.github.budsft.krotrek.desktop debian/krotrek/usr/share/applications/io.github.budsft.krotrek.desktop
 	install -Dm644 $(KROTREK_ROOT)/packaging/io.github.budsft.krotrek.metainfo.xml debian/krotrek/usr/share/metainfo/io.github.budsft.krotrek.metainfo.xml
 	install -Dm644 $(KROTREK_ROOT)/packaging/krotrek.svg debian/krotrek/usr/share/icons/hicolor/scalable/apps/io.github.budsft.krotrek.svg
+	install -Dm644 $(KROTREK_ROOT)/packaging/krotrek-achievement.svg debian/krotrek/usr/share/icons/hicolor/scalable/apps/io.github.budsft.krotrek-achievement.svg
 
 override_dh_auto_clean:
 	cd $(KROTREK_ROOT) && cargo clean

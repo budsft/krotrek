@@ -1082,26 +1082,25 @@ fn prepare_icons(
         images_dir,
         writes,
     )?;
-    let locked_asset = entry.locked_icon.as_ref().or_else(|| {
-        if entry.unlocked_icon.is_some() {
+    let locked = if let Some(asset) = entry.locked_icon.as_ref() {
+        prepare_icon(
+            entry,
+            Some(asset),
+            IconRole::Locked,
+            root,
+            images_dir,
+            writes,
+        )?
+    } else {
+        if unlocked.is_some() {
             *degraded = true;
             warnings.push(format!(
-                "achievement `{}` has no locked icon; using unlocked bytes as fallback",
+                "achievement `{}` has no separate locked icon; reusing the unlocked image path",
                 entry.api_name
             ));
-            entry.unlocked_icon.as_ref()
-        } else {
-            None
         }
-    });
-    let locked = prepare_icon(
-        entry,
-        locked_asset,
-        IconRole::Locked,
-        root,
-        images_dir,
-        writes,
-    )?;
+        unlocked.clone()
+    };
     Ok(PreparedAchievement {
         entry: entry.clone(),
         unlocked_path: unlocked,
@@ -1261,26 +1260,25 @@ fn merge_codex(
             images_dir,
             &mut writes,
         )?;
-        let locked_asset = entry.locked_icon.as_ref().or_else(|| {
-            if entry.unlocked_icon.is_some() {
+        let locked = if let Some(asset) = entry.locked_icon.as_ref() {
+            prepare_icon(
+                entry,
+                Some(asset),
+                IconRole::Locked,
+                root,
+                images_dir,
+                &mut writes,
+            )?
+        } else {
+            if unlocked.is_some() {
                 degraded = true;
                 warnings.push(format!(
-                    "achievement `{}` has no locked icon; using unlocked bytes as fallback",
+                    "achievement `{}` has no separate locked icon; reusing the unlocked image path",
                     entry.api_name
                 ));
-                entry.unlocked_icon.as_ref()
-            } else {
-                None
             }
-        });
-        let locked = prepare_icon(
-            entry,
-            locked_asset,
-            IconRole::Locked,
-            root,
-            images_dir,
-            &mut writes,
-        )?;
+            unlocked.clone()
+        };
         paths.insert(
             entry.api_name.to_ascii_lowercase(),
             (
@@ -2303,6 +2301,34 @@ mod tests {
             .as_str()
             .unwrap()
             .contains(&sha256_hex(b"unlocked")));
+    }
+
+    #[test]
+    fn missing_locked_icon_reuses_one_installed_unlocked_file() {
+        let root = TempDir::new().unwrap();
+        let assets = TempDir::new().unwrap();
+        let mut catalog = catalog(assets.path());
+        catalog.achievements[0].locked_icon = None;
+
+        let plan = plan_install(&catalog, &target(root.path())).unwrap();
+        let image_writes = plan
+            .writes
+            .iter()
+            .filter(|write| {
+                write
+                    .path
+                    .parent()
+                    .is_some_and(|path| path.ends_with("images"))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(image_writes.len(), 1);
+        let json_write = plan
+            .writes
+            .iter()
+            .find(|write| write.path.ends_with("achievements.json"))
+            .unwrap();
+        let json: Value = serde_json::from_slice(&json_write.contents).unwrap();
+        assert_eq!(json[0]["icon"], json[0]["icongray"]);
     }
 
     #[test]

@@ -274,18 +274,13 @@ fn fetch_catalog(
         }
     };
 
-    let icon_warnings = runtime.block_on(persist_catalog_icons(
-        &fetcher,
-        &paths,
-        &mut catalog,
-        !from_cache,
-    ));
+    let icon_warnings = runtime.block_on(persist_catalog_icons(&fetcher, &paths, &mut catalog));
     warnings.extend(icon_warnings);
     let mut database = Database::open(paths.database_file()).map_err(|error| error.to_string())?;
     catalog = database
         .upsert_achievement_catalog(&catalog)
         .map_err(|error| error.to_string())?;
-    let icons_total = catalog.achievements.len().saturating_mul(2);
+    let icons_total = catalog.achievements.len();
     let icons_available = durable_icon_count(&catalog);
     if icons_available < icons_total && catalog.completeness == CatalogCompleteness::Complete {
         catalog.completeness = CatalogCompleteness::Partial;
@@ -367,14 +362,15 @@ async fn persist_catalog_icons(
     fetcher: &CatalogFetcher,
     paths: &AppPaths,
     catalog: &mut AchievementCatalog,
-    allow_download: bool,
 ) -> Vec<String> {
     let mut warnings = Vec::new();
     for achievement in &mut catalog.achievements {
-        for (role, slot) in [
-            ("unlocked", &mut achievement.unlocked_asset),
-            ("locked", &mut achievement.locked_asset),
-        ] {
+        if let Some(locked) = achievement.locked_asset.as_mut() {
+            locked.local_path = None;
+            locked.sha256 = None;
+            locked.mime_type = None;
+        }
+        for (role, slot) in [("unlocked", &mut achievement.unlocked_asset)] {
             let Some(reference) = slot.as_mut() else {
                 continue;
             };
@@ -397,16 +393,9 @@ async fn persist_catalog_icons(
             }
         }
     }
-    if !allow_download {
-        return warnings;
-    }
-
     let mut identifiers = HashMap::<String, Vec<String>>::new();
     for achievement in &catalog.achievements {
-        for (role, slot) in [
-            ("unlocked", &achievement.unlocked_asset),
-            ("locked", &achievement.locked_asset),
-        ] {
+        for (role, slot) in [("unlocked", &achievement.unlocked_asset)] {
             let Some(reference) = slot else {
                 continue;
             };
@@ -459,10 +448,7 @@ async fn persist_catalog_icons(
         }
     }
     for achievement in &mut catalog.achievements {
-        for slot in [
-            &mut achievement.unlocked_asset,
-            &mut achievement.locked_asset,
-        ] {
+        for slot in [&mut achievement.unlocked_asset] {
             let Some(reference) = slot.as_mut() else {
                 continue;
             };
@@ -497,8 +483,7 @@ fn durable_icon_count(catalog: &AchievementCatalog) -> usize {
     catalog
         .achievements
         .iter()
-        .flat_map(|achievement| [&achievement.unlocked_asset, &achievement.locked_asset])
-        .flatten()
+        .filter_map(|achievement| achievement.unlocked_asset.as_ref())
         .filter(|asset| asset.local_path.as_ref().is_some_and(|path| path.is_file()))
         .count()
 }
@@ -565,7 +550,7 @@ fn install_catalog(
         "achievement_count": catalog.achievements.len(),
         "icons": {
             "available": durable_icon_count(catalog),
-            "total": catalog.achievements.len().saturating_mul(2),
+            "total": catalog.achievements.len(),
         },
         "completeness": catalog.completeness,
         "source": catalog.source.as_str(),

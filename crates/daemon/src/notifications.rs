@@ -50,7 +50,7 @@ impl Notifier {
                 &(
                     "Krotrek",
                     0u32,
-                    icon.unwrap_or("achievement-unlocked"),
+                    icon.unwrap_or("io.github.budsft.krotrek-achievement"),
                     format!("{game_name} achievement unlocked"),
                     format!("{title}\n{body}"),
                     actions,

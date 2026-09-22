@@ -1,12 +1,10 @@
-use crate::catalog::{AchievementCatalog, CatalogCompleteness};
+use crate::catalog::CatalogCompleteness;
 use crate::config::{validate_api_url, ConfigError};
-use crate::db::{Database, DatabaseError, PendingAsset, PendingBatch, PendingCatalog};
+use crate::db::{Database, DatabaseError, PendingBatch, PendingCatalog};
 use crate::models::GameProgressSync;
 use chrono::{DateTime, Duration, Utc};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use std::fs;
 use std::sync::Mutex;
 use std::time::Duration as StdDuration;
 use thiserror::Error;
@@ -15,7 +13,6 @@ use url::Url;
 const MAX_REQUEST_BYTES: usize = 240 * 1024;
 const MAX_ITEMS: usize = 100;
 const MAX_CATALOG_ITEMS: usize = 10_000;
-const MAX_ASSET_BYTES: usize = 512 * 1024;
 const MAX_RETRY_SECONDS: i64 = 15 * 60;
 
 #[derive(Debug, Error)]
@@ -241,13 +238,9 @@ impl SyncClient {
                 .map_err(|_| SyncError::Transport("database lock is poisoned".to_owned()))?;
             database.pending_krollect_catalogs(Utc::now())?
         };
-        let mut requested_assets = std::collections::BTreeSet::new();
         for pending in catalogs {
-            let hashes = catalog_asset_hashes(&pending.catalog);
             match self.upload_catalog(&pending).await {
-                Ok(missing) => {
-                    requested_assets.extend(hashes);
-                    requested_assets.extend(missing);
+                Ok(_) => {
                     let mut database = database.lock().map_err(|_| {
                         SyncError::Transport("database lock is poisoned".to_owned())
                     })?;
@@ -271,77 +264,13 @@ impl SyncClient {
                 .map_err(|_| SyncError::Transport("database lock is poisoned".to_owned()))?;
             database.pending_krollect_assets(Utc::now())?
         };
-        // Include independently queued images as well as hashes returned by a
-        // catalog PUT. This lets a retry repair an interrupted catalog-first
-        // upload even after the catalog itself was acknowledged.
-        requested_assets.extend(assets.iter().map(|asset| asset.sha256.clone()));
-
-        let mut negotiation_succeeded = false;
-        if !requested_assets.is_empty() {
-            match self.negotiate_missing(&requested_assets).await {
-                Ok(missing) => {
-                    requested_assets = missing.into_iter().collect();
-                    negotiation_succeeded = true;
-                }
-                Err(error) => {
-                    let message = error.message();
-                    let mut database = database.lock().map_err(|_| {
-                        SyncError::Transport("database lock is poisoned".to_owned())
-                    })?;
-                    for asset in &assets {
-                        let result = match &error {
-                            UploadFailure::Blocked(_) => {
-                                database.block_krollect_asset(&asset.sha256, &message)
-                            }
-                            UploadFailure::Retryable { .. } | UploadFailure::Transport(_) => {
-                                let delay =
-                                    retry_delay_for_failure(&error, &asset.sha256, asset.attempts);
-                                let retry_at =
-                                    Utc::now() + Duration::seconds(delay.as_secs() as i64);
-                                database.mark_krollect_asset_retry(
-                                    &asset.sha256,
-                                    retry_at,
-                                    &message,
-                                )
-                            }
-                        };
-                        result?;
-                    }
-                    outcome
-                        .warnings
-                        .push(format!("Krollect asset negotiation deferred: {message}"));
-                }
-            }
-        }
-
-        if negotiation_succeeded {
-            for asset in &assets {
-                if !requested_assets.contains(&asset.sha256) {
-                    let mut database = database.lock().map_err(|_| {
-                        SyncError::Transport("database lock is poisoned".to_owned())
-                    })?;
-                    database.mark_krollect_asset_succeeded(&asset.sha256)?;
-                    outcome.assets += 1;
-                }
-            }
-        }
+        // Krollect catalogs are URL-only. Retire queues created by older
+        // Krotrek versions without negotiating or uploading local bytes.
         for asset in assets {
-            if !negotiation_succeeded || !requested_assets.contains(&asset.sha256) {
-                continue;
-            }
-            match self.upload_asset(&asset).await {
-                Ok(()) => {
-                    let mut database = database.lock().map_err(|_| {
-                        SyncError::Transport("database lock is poisoned".to_owned())
-                    })?;
-                    database.mark_krollect_asset_succeeded(&asset.sha256)?;
-                    outcome.assets += 1;
-                }
-                Err(failure) => {
-                    let message = Self::record_asset_failure(database, &asset, failure)?;
-                    outcome.warnings.push(message);
-                }
-            }
+            let mut database = database
+                .lock()
+                .map_err(|_| SyncError::Transport("database lock is poisoned".to_owned()))?;
+            database.mark_krollect_asset_succeeded(&asset.sha256)?;
         }
         Ok(())
     }
@@ -373,29 +302,6 @@ impl SyncClient {
         Ok(format!(
             "Krollect catalog {} / {} was not uploaded: {message}",
             pending.app_id, pending.language
-        ))
-    }
-
-    fn record_asset_failure(
-        database: &Mutex<Database>,
-        asset: &PendingAsset,
-        failure: UploadFailure,
-    ) -> Result<String, SyncError> {
-        let message = failure.message();
-        let delay = retry_delay_for_failure(&failure, &asset.sha256, asset.attempts);
-        let mut database = database
-            .lock()
-            .map_err(|_| SyncError::Transport("database lock is poisoned".to_owned()))?;
-        match failure {
-            UploadFailure::Blocked(_) => database.block_krollect_asset(&asset.sha256, &message)?,
-            UploadFailure::Retryable { .. } | UploadFailure::Transport(_) => {
-                let retry_at = Utc::now() + Duration::seconds(delay.as_secs() as i64);
-                database.mark_krollect_asset_retry(&asset.sha256, retry_at, &message)?;
-            }
-        }
-        Ok(format!(
-            "Krollect asset {} was not uploaded: {message}",
-            asset.sha256
         ))
     }
 
@@ -469,64 +375,6 @@ impl SyncClient {
             .map(|_| Vec::new())
     }
 
-    async fn negotiate_missing(
-        &self,
-        hashes: &std::collections::BTreeSet<String>,
-    ) -> Result<Vec<String>, UploadFailure> {
-        let request = MissingAssetsRequest {
-            hashes: hashes.iter().cloned().collect(),
-        };
-        let body = serde_json::to_vec(&request).map_err(|error| {
-            UploadFailure::Transport(format!("could not encode asset negotiation: {error}"))
-        })?;
-        let response = self
-            .client
-            .post(self.route("assets/missing"))
-            .bearer_auth(&self.token)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(body)
-            .send()
-            .await
-            .map_err(|error| UploadFailure::Transport(error.to_string()))?;
-        let status = response.status();
-        if status.is_success() {
-            let result = response
-                .json::<MissingAssetsResponse>()
-                .await
-                .map_err(|error| {
-                    UploadFailure::Transport(format!("invalid Krollect asset response: {error}"))
-                })?;
-            return Ok(result.missing_asset_hashes);
-        }
-        self.classify_response(status, response)
-            .await
-            .map(|_| Vec::new())
-    }
-
-    async fn upload_asset(&self, asset: &PendingAsset) -> Result<(), UploadFailure> {
-        let asset_for_read = asset.clone();
-        let bytes = tokio::task::spawn_blocking(move || read_validated_asset(&asset_for_read))
-            .await
-            .map_err(|error| {
-                UploadFailure::Transport(format!("asset validation task failed: {error}"))
-            })?;
-        let bytes = bytes?;
-        let response = self
-            .client
-            .put(self.route(&format!("assets/{}", asset.sha256)))
-            .bearer_auth(&self.token)
-            .header(reqwest::header::CONTENT_TYPE, &asset.mime_type)
-            .body(bytes)
-            .send()
-            .await
-            .map_err(|error| UploadFailure::Transport(error.to_string()))?;
-        let status = response.status();
-        if status.is_success() {
-            return Ok(());
-        }
-        self.classify_response(status, response).await.map(|_| ())
-    }
-
     async fn classify_response(
         &self,
         status: StatusCode,
@@ -588,32 +436,15 @@ struct CatalogAchievementUpload {
     #[serde(rename = "rarityPercent", skip_serializing_if = "Option::is_none")]
     rarity_percent: Option<f64>,
     #[serde(
-        rename = "unlockedAssetSha256",
-        skip_serializing_if = "Option::is_none"
-    )]
-    unlocked_asset_sha256: Option<String>,
-    #[serde(
-        rename = "unlockedAssetMimeType",
-        skip_serializing_if = "Option::is_none"
-    )]
-    unlocked_asset_mime_type: Option<String>,
-    #[serde(
         rename = "unlockedAssetSourceUrl",
         skip_serializing_if = "Option::is_none"
     )]
     unlocked_asset_source_url: Option<String>,
-    #[serde(rename = "lockedAssetSha256", skip_serializing_if = "Option::is_none")]
-    locked_asset_sha256: Option<String>,
     #[serde(
-        rename = "lockedAssetMimeType",
+        rename = "unlockedAssetIdentifier",
         skip_serializing_if = "Option::is_none"
     )]
-    locked_asset_mime_type: Option<String>,
-    #[serde(
-        rename = "lockedAssetSourceUrl",
-        skip_serializing_if = "Option::is_none"
-    )]
-    locked_asset_source_url: Option<String>,
+    unlocked_asset_identifier: Option<String>,
 }
 
 impl CatalogUpload {
@@ -634,32 +465,16 @@ impl CatalogUpload {
                 description: entry.description.clone(),
                 hidden: entry.hidden,
                 rarity_percent: entry.rarity_percent,
-                unlocked_asset_sha256: entry
-                    .unlocked_asset
-                    .as_ref()
-                    .and_then(|asset| asset.sha256.clone()),
-                unlocked_asset_mime_type: entry
-                    .unlocked_asset
-                    .as_ref()
-                    .and_then(|asset| asset.mime_type.clone()),
                 unlocked_asset_source_url: entry
                     .unlocked_asset
                     .as_ref()
                     .and_then(|asset| asset.source_url.as_ref())
                     .map(ToString::to_string),
-                locked_asset_sha256: entry
-                    .locked_asset
-                    .as_ref()
-                    .and_then(|asset| asset.sha256.clone()),
-                locked_asset_mime_type: entry
-                    .locked_asset
-                    .as_ref()
-                    .and_then(|asset| asset.mime_type.clone()),
-                locked_asset_source_url: entry
-                    .locked_asset
+                unlocked_asset_identifier: entry
+                    .unlocked_asset
                     .as_ref()
                     .and_then(|asset| asset.source_url.as_ref())
-                    .map(ToString::to_string),
+                    .and_then(source_asset_identifier),
             })
             .collect();
         let upload = Self {
@@ -692,53 +507,28 @@ impl CatalogUpload {
                     "catalog contains an invalid rarity value".to_owned(),
                 ));
             }
-            for (hash, mime) in [
-                (
-                    &entry.unlocked_asset_sha256,
-                    &entry.unlocked_asset_mime_type,
-                ),
-                (&entry.locked_asset_sha256, &entry.locked_asset_mime_type),
-            ] {
-                match (hash, mime) {
-                    (None, None) => {}
-                    (Some(hash), Some(mime))
-                        if hash.len() == 64
-                            && hash.bytes().all(|byte| {
-                                byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
-                            })
-                            && matches!(
-                                mime.as_str(),
-                                "image/png"
-                                    | "image/jpeg"
-                                    | "image/webp"
-                                    | "image/gif"
-                                    | "image/avif"
-                            ) => {}
-                    _ => {
-                        return Err(UploadFailure::Blocked(
-                            "catalog contains an invalid achievement asset reference".to_owned(),
-                        ))
-                    }
-                }
-            }
         }
         Ok(upload)
     }
 }
 
+fn source_asset_identifier(url: &Url) -> Option<String> {
+    let value = url.path_segments()?.next_back()?;
+    let (stem, extension) = value.rsplit_once('.')?;
+    let valid = !stem.is_empty()
+        && stem.len() <= 128
+        && stem
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        && matches!(
+            extension.to_ascii_lowercase().as_str(),
+            "jpg" | "jpeg" | "png"
+        );
+    valid.then(|| value.to_owned())
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct CatalogResult {
-    #[serde(rename = "missingAssetHashes", default)]
-    missing_asset_hashes: Vec<String>,
-}
-
-#[derive(Debug, Serialize)]
-struct MissingAssetsRequest {
-    hashes: Vec<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct MissingAssetsResponse {
     #[serde(rename = "missingAssetHashes", default)]
     missing_asset_hashes: Vec<String>,
 }
@@ -860,84 +650,10 @@ fn fit_batch(mut batch: PendingBatch) -> Result<PendingBatch, SyncError> {
     }
 }
 
-fn catalog_asset_hashes(catalog: &AchievementCatalog) -> std::collections::BTreeSet<String> {
-    catalog
-        .achievements
-        .iter()
-        .flat_map(|entry| [&entry.unlocked_asset, &entry.locked_asset])
-        .flatten()
-        .filter_map(|asset| asset.sha256.clone())
-        .collect()
-}
-
-fn read_validated_asset(asset: &PendingAsset) -> Result<Vec<u8>, UploadFailure> {
-    let metadata =
-        fs::symlink_metadata(&asset.local_path).map_err(|error| UploadFailure::Retryable {
-            message: format!("could not inspect achievement asset: {error}"),
-            retry_after: None,
-        })?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return Err(UploadFailure::Blocked(
-            "achievement asset is not a regular file".to_owned(),
-        ));
-    }
-    if metadata.len() > MAX_ASSET_BYTES as u64 || metadata.len() != asset.byte_length {
-        return Err(UploadFailure::Blocked(format!(
-            "achievement asset length {} does not match the stored length {}",
-            metadata.len(),
-            asset.byte_length
-        )));
-    }
-    let bytes = fs::read(&asset.local_path).map_err(|error| UploadFailure::Retryable {
-        message: format!("could not read achievement asset: {error}"),
-        retry_after: None,
-    })?;
-    if bytes.len() > MAX_ASSET_BYTES {
-        return Err(UploadFailure::Blocked(
-            "achievement asset exceeds the 512 KiB limit".to_owned(),
-        ));
-    }
-    let mut hasher = Sha256::new();
-    hasher.update(&bytes);
-    let digest = hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    if digest != asset.sha256 {
-        return Err(UploadFailure::Blocked(
-            "achievement asset changed since it was catalogued".to_owned(),
-        ));
-    }
-    let detected = detect_image_mime(&bytes).ok_or_else(|| {
-        UploadFailure::Blocked("achievement asset is not a supported image".to_owned())
-    })?;
-    let supplied = asset.mime_type.split(';').next().unwrap_or_default().trim();
-    if supplied != detected {
-        return Err(UploadFailure::Blocked(format!(
-            "achievement asset MIME type {supplied} does not match {detected} bytes"
-        )));
-    }
-    Ok(bytes)
-}
-
-fn detect_image_mime(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some("image/png")
-    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
-        Some("image/jpeg")
-    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        Some("image/gif")
-    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        Some("image/webp")
-    } else {
-        None
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::AchievementCatalog;
     use crate::models::{SyncAchievement, SyncSession};
     use chrono::TimeZone;
     use uuid::Uuid;
@@ -1020,7 +736,11 @@ mod tests {
                 unlocked_asset: Some(crate::catalog::AchievementAssetRef {
                     sha256: Some("a".repeat(64)),
                     mime_type: Some("image/png".to_owned()),
-                    source_url: None,
+                    source_url: Some(
+                        "https://cdn.cloudflare.steamstatic.com/steamcommunity/public/images/apps/480/winner.jpg"
+                            .parse()
+                            .unwrap(),
+                    ),
                     local_path: Some("/secret/path/image.png".into()),
                 }),
                 locked_asset: None,
@@ -1035,6 +755,10 @@ mod tests {
         };
         let json = serde_json::to_string(&CatalogUpload::from_pending(&pending).unwrap()).unwrap();
         assert!(!json.contains("/secret/path"));
-        assert!(json.contains("unlockedAssetSha256"));
+        assert!(!json.contains("unlockedAssetSha256"));
+        assert!(!json.contains("unlockedAssetMimeType"));
+        assert!(json.contains("unlockedAssetSourceUrl"));
+        assert!(json.contains("unlockedAssetIdentifier"));
+        assert!(json.contains("winner.jpg"));
     }
 }

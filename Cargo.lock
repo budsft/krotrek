@@ -1281,7 +1281,7 @@ dependencies = [
 
 [[package]]
 name = "krotrek-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1302,7 +1302,7 @@ dependencies = [
 
 [[package]]
 name = "krotrek-ui"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "cxx",
  "cxx-build",
@@ -1324,7 +1324,7 @@ dependencies = [
 
 [[package]]
 name = "krotrekd"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1336,6 +1336,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
  "zbus 5.19.0",
 ]

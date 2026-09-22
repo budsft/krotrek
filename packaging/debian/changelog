@@ -1,3 +1,9 @@
+krotrek (0.1.2) unstable; urgency=medium
+
+  * Add URL-backed achievement image recovery and unlocked-only local artwork.
+
+ -- budsft <maintainers@krotrek.invalid>  Mon, 21 Sep 2026 20:05:00 +0000
+
 krotrek (0.1.0) unstable; urgency=medium
 
   * Initial release of the KDE Plasma offline game tracker.
