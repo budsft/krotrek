@@ -1,7 +1,7 @@
 # Maintainer: budsft <maintainers@krotrek.invalid>
 
 pkgname=krotrek
-pkgver=0.1.0
+pkgver=0.1.2
 pkgrel=1
 pkgdesc='Lightweight offline game playtime and achievement tracker for Krollect'
 arch=('x86_64')
@@ -63,5 +63,7 @@ package() {
     "$pkgdir/usr/share/metainfo/io.github.budsft.krotrek.metainfo.xml"
   install -Dm644 packaging/krotrek.svg \
     "$pkgdir/usr/share/icons/hicolor/scalable/apps/io.github.budsft.krotrek.svg"
+  install -Dm644 packaging/krotrek-achievement.svg \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/io.github.budsft.krotrek-achievement.svg"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

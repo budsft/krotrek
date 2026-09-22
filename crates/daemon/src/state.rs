@@ -2,6 +2,7 @@ use crate::credentials;
 use crate::notifications::Notifier;
 use anyhow::{anyhow, Result};
 use chrono::{DateTime, Utc};
+use krotrek_core::catalog::{is_valid_persisted_asset, persist_asset, CatalogFetcher};
 use krotrek_core::tracking::AchievementDefinition;
 use krotrek_core::{
     AchievementObservation, AchievementUnlock, AppConfig, AppPaths, ConfigStore, Database,
@@ -56,6 +57,7 @@ pub struct DaemonState {
     config_store: ConfigStore,
     config: RwLock<AppConfig>,
     notifier: Notifier,
+    catalog_fetcher: CatalogFetcher,
     sync_client: RwLock<Option<SyncClient>>,
     paused: AtomicBool,
     last_error: RwLock<Option<String>>,
@@ -73,6 +75,7 @@ impl DaemonState {
     ) -> Result<Arc<Self>> {
         let config_store = ConfigStore::new(paths.clone());
         let sync_client = make_sync_client(&config_store, &config);
+        let catalog_fetcher = CatalogFetcher::new()?;
         Ok(Arc::new(Self {
             db: Arc::new(Mutex::new(database)),
             paths,
@@ -80,6 +83,7 @@ impl DaemonState {
             paused: AtomicBool::new(config.paused),
             config: RwLock::new(config),
             notifier: Notifier::new(session_connection),
+            catalog_fetcher,
             sync_client: RwLock::new(sync_client),
             last_error: RwLock::new(None),
             pending_rescans: Mutex::new(HashSet::new()),
@@ -384,6 +388,13 @@ impl DaemonState {
             .filter(|_| global_notifications_enabled && profile_notifications_enabled)
         {
             let definition = definitions.get(&unlock.achievement_key);
+            let notification_icon = self
+                .notification_icon(
+                    &unlock.app_id.to_string(),
+                    &unlock.achievement_key,
+                    definition.and_then(|value| value.icon.as_deref()),
+                )
+                .await;
             match self
                 .notifier
                 .achievement_unlocked(
@@ -391,7 +402,7 @@ impl DaemonState {
                     &unlock.achievement_key,
                     definition.and_then(|value| value.display_name.as_deref()),
                     definition.and_then(|value| value.description.as_deref()),
-                    definition.and_then(|value| value.icon.as_deref()),
+                    notification_icon.as_deref(),
                     unlock.unlocked_at.map(|time| time.to_rfc3339()).as_deref(),
                 )
                 .await
@@ -411,6 +422,66 @@ impl DaemonState {
             self.sync_now().await?;
         }
         Ok(unlocks)
+    }
+
+    async fn notification_icon(
+        &self,
+        app_id: &str,
+        achievement_key: &str,
+        icon: Option<&str>,
+    ) -> Option<String> {
+        let icon = icon.map(str::trim).filter(|value| !value.is_empty());
+        let stored = self
+            .db
+            .lock()
+            .ok()
+            .and_then(|database| {
+                database
+                    .achievement_notification_asset(app_id, achievement_key)
+                    .ok()
+            })
+            .flatten();
+        if let Some(icon) = icon {
+            let path = Path::new(icon);
+            let valid = stored
+                .as_ref()
+                .is_some_and(|(sha256, _, _)| is_valid_persisted_asset(path, sha256));
+            if path.is_absolute() && (valid || (stored.is_none() && path.is_file())) {
+                return Some(icon.to_owned());
+            }
+        }
+        if let Some((sha256, path, _)) = &stored {
+            if is_valid_persisted_asset(path, sha256) {
+                return Some(path.to_string_lossy().into_owned());
+            }
+        }
+        let source_url = icon
+            .filter(|value| url::Url::parse(value).is_ok())
+            .map(ToOwned::to_owned)
+            .or_else(|| stored.and_then(|(_, _, source_url)| source_url))?;
+
+        // Catalog definitions can retain a public source URL even if the
+        // local content-addressed file has been removed. Fetch through the
+        // same bounded, signature-validating Steam client used by setup and
+        // put the recovered bytes back in Krotrek's durable cache.
+        let identifier = url::Url::parse(&source_url)
+            .ok()?
+            .path_segments()?
+            .next_back()?
+            .to_owned();
+        match self.catalog_fetcher.fetch_asset(app_id, identifier).await {
+            Ok(asset) => match persist_asset(self.paths.achievement_assets_dir(), &asset) {
+                Ok(stored) => Some(stored.local_path.to_string_lossy().into_owned()),
+                Err(error) => {
+                    warn!(%error, "could not cache recovered achievement notification image");
+                    None
+                }
+            },
+            Err(error) => {
+                warn!(%error, "could not recover achievement notification image");
+                None
+            }
+        }
     }
 
     /// Trigger only on local activity or an explicit UI request.  A queue

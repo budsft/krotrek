@@ -2,7 +2,7 @@
 set -eu
 
 project_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-version=0.1.0
+version=0.1.2
 architecture=$(dpkg --print-architecture)
 package_root="$project_root/target/debian-package/krotrek_${version}_${architecture}"
 output_dir="$project_root/dist"
@@ -17,6 +17,7 @@ install -Dm644 packaging/systemd/krotrekd.service "$package_root/usr/lib/systemd
 install -Dm644 packaging/io.github.budsft.krotrek.desktop "$package_root/usr/share/applications/io.github.budsft.krotrek.desktop"
 install -Dm644 packaging/io.github.budsft.krotrek.metainfo.xml "$package_root/usr/share/metainfo/io.github.budsft.krotrek.metainfo.xml"
 install -Dm644 packaging/krotrek.svg "$package_root/usr/share/icons/hicolor/scalable/apps/io.github.budsft.krotrek.svg"
+install -Dm644 packaging/krotrek-achievement.svg "$package_root/usr/share/icons/hicolor/scalable/apps/io.github.budsft.krotrek-achievement.svg"
 strip --strip-unneeded "$package_root/usr/bin/krotrek" "$package_root/usr/lib/krotrek/krotrekd"
 
 installed_size=$(du -sk "$package_root/usr" | cut -f1)
