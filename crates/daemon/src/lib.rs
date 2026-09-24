@@ -6,6 +6,7 @@
 
 pub mod credentials;
 pub mod dbus;
+pub mod discovery;
 pub mod notifications;
 pub mod observer;
 pub mod state;

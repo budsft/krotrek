@@ -43,6 +43,88 @@ impl DbusApi {
         self.state.list_profiles_json().map_err(fdo_error)
     }
 
+    async fn list_library(&self) -> zbus::fdo::Result<String> {
+        self.state.library_json().map_err(fdo_error)
+    }
+
+    async fn get_library_game(&self, profile_id: String) -> zbus::fdo::Result<String> {
+        self.state.library_game_json(&profile_id).map_err(fdo_error)
+    }
+    async fn set_game_install_path(
+        &self,
+        profile_id: String,
+        path: String,
+    ) -> zbus::fdo::Result<()> {
+        self.state
+            .set_game_install_path(&profile_id, &path)
+            .map_err(fdo_error)
+    }
+
+    async fn get_discovery_settings(&self) -> zbus::fdo::Result<String> {
+        self.state.discovery_settings_json().map_err(fdo_error)
+    }
+
+    async fn upsert_discovery_location(&self, location_json: String) -> zbus::fdo::Result<String> {
+        self.state
+            .upsert_discovery_location_json(&location_json)
+            .map_err(fdo_error)
+    }
+
+    async fn remove_discovery_location(&self, location_id: String) -> zbus::fdo::Result<bool> {
+        self.state
+            .remove_discovery_location(&location_id)
+            .map_err(fdo_error)
+    }
+
+    async fn set_auto_scan_interval(&self, seconds: u64) -> zbus::fdo::Result<()> {
+        self.state
+            .set_auto_scan_interval(seconds)
+            .map_err(fdo_error)
+    }
+
+    async fn scan_discovery_location(&self, location_id: String) -> zbus::fdo::Result<String> {
+        let location_id = uuid::Uuid::parse_str(&location_id).map_err(fdo_error)?;
+        self.state
+            .queue_discovery_scan(location_id)
+            .map_err(fdo_error)?;
+        Ok(r#"{"queued":true}"#.to_owned())
+    }
+
+    async fn scan_all_discovery_locations(&self) -> zbus::fdo::Result<u32> {
+        self.state
+            .queue_all_discovery_scans()
+            .map(|count| count as u32)
+            .map_err(fdo_error)
+    }
+
+    async fn restore_ignored_game(
+        &self,
+        location_id: String,
+        app_id: String,
+    ) -> zbus::fdo::Result<bool> {
+        self.state
+            .restore_ignored_app(&location_id, &app_id)
+            .map_err(fdo_error)
+    }
+
+    async fn refresh_game_metadata(&self, app_id: String) -> zbus::fdo::Result<()> {
+        self.state.refresh_game_metadata(&app_id).map_err(fdo_error)
+    }
+
+    async fn get_cleanup_status(&self) -> zbus::fdo::Result<String> {
+        self.state.cleanup_status_json().map_err(fdo_error)
+    }
+
+    async fn bind_profile_process(
+        &self,
+        profile_id: String,
+        matcher_json: String,
+    ) -> zbus::fdo::Result<()> {
+        self.state
+            .bind_profile_process_json(&profile_id, &matcher_json)
+            .map_err(fdo_error)
+    }
+
     async fn upsert_profile(
         &self,
         profile_json: String,
@@ -59,7 +141,25 @@ impl DbusApi {
         profile_id: String,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> zbus::fdo::Result<bool> {
-        let removed = self.state.remove_profile(&profile_id).map_err(fdo_error)?;
+        let removed = self
+            .state
+            .remove_profile(&profile_id)
+            .await
+            .map_err(fdo_error)?;
+        self.signal_profiles(&emitter).await.map_err(fdo_error)?;
+        Ok(removed)
+    }
+
+    async fn remove_and_ignore(
+        &self,
+        profile_id: String,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> zbus::fdo::Result<bool> {
+        let removed = self
+            .state
+            .remove_and_ignore(&profile_id)
+            .await
+            .map_err(fdo_error)?;
         self.signal_profiles(&emitter).await.map_err(fdo_error)?;
         Ok(removed)
     }

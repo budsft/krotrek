@@ -92,8 +92,8 @@ impl ProcessMatcher {
 pub struct AchievementSource {
     pub kind: AchievementParserKind,
     pub state_path: PathBuf,
-    /// Goldberg-compatible definitions are metadata only.  Krotrek never
-    /// creates or repairs this file.
+    /// Goldberg-compatible definitions are metadata only. Krotrek may point
+    /// this at its own cached catalog and never writes into the game directory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub definition_path: Option<PathBuf>,
 }
@@ -112,6 +112,9 @@ pub struct GameProfile {
     pub parser: AchievementParserKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub definition_path: Option<PathBuf>,
+    /// User-selected installation directory used for emulator inspection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game_install_path: Option<PathBuf>,
     pub runtime_state_path: PathBuf,
     #[serde(default)]
     pub matchers: Vec<ProcessMatcher>,
@@ -119,6 +122,112 @@ pub struct GameProfile {
     pub sources: Vec<AchievementSource>,
     #[serde(default)]
     pub discovery_roots: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceHealth {
+    Waiting,
+    Healthy,
+    Missing,
+    Unreadable,
+    ParseError,
+}
+
+impl SourceHealth {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting",
+            Self::Healthy => "healthy",
+            Self::Missing => "missing",
+            Self::Unreadable => "unreadable",
+            Self::ParseError => "parse_error",
+        }
+    }
+}
+
+impl std::str::FromStr for SourceHealth {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "waiting" => Ok(Self::Waiting),
+            "healthy" => Ok(Self::Healthy),
+            "missing" => Ok(Self::Missing),
+            "unreadable" => Ok(Self::Unreadable),
+            "parse_error" => Ok(Self::ParseError),
+            _ => Err(format!("unsupported source health: {value}")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibrarySourceStatus {
+    pub state_path: PathBuf,
+    pub kind: AchievementParserKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location_id: Option<Uuid>,
+    pub detection: String,
+    pub health: SourceHealth,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LibraryGameSummary {
+    pub profile_id: Uuid,
+    pub app_id: SteamAppId,
+    pub title: String,
+    pub enabled: bool,
+    pub notifications_enabled: bool,
+    pub running: bool,
+    pub playtime_configured: bool,
+    pub total_playtime_seconds: u64,
+    pub unlocked_achievements: u64,
+    pub total_achievements: u64,
+    pub source_health: SourceHealth,
+    pub emulator_evidence: Vec<AchievementParserKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poster_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_path: Option<PathBuf>,
+    pub metadata_state: String,
+    pub cached_catalog: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LibraryGameDetail {
+    pub summary: LibraryGameSummary,
+    pub profile: GameProfile,
+    pub sources: Vec<LibrarySourceStatus>,
+    pub achievement_keys: Vec<String>,
+    pub metadata_error: Option<String>,
+    pub session_count: u64,
+    pub recent_sessions: Vec<CompletedSession>,
+    pub pending_sessions: u64,
+    pub pending_achievements: u64,
+    pub sync_state: SyncState,
+    pub sync_next_attempt_at: Option<DateTime<Utc>>,
+    pub sync_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscoveryScanStatus {
+    pub location_id: Uuid,
+    pub state: String,
+    pub started_at: Option<DateTime<Utc>>,
+    pub completed_at: Option<DateTime<Utc>>,
+    pub duration_ms: Option<u64>,
+    pub directories_examined: u64,
+    pub results_found: u64,
+    pub truncated: bool,
+    pub error: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -144,6 +253,7 @@ impl GameProfile {
             matchers: Vec::new(),
             sources: Vec::new(),
             discovery_roots: Vec::new(),
+            game_install_path: None,
         })
     }
 

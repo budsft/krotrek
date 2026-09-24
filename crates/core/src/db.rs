@@ -1,11 +1,14 @@
 use crate::catalog::{AchievementCatalog, CatalogCompleteness};
 use crate::models::{
     AchievementObservation, AchievementParserKind, AchievementUnlock, ActiveSession,
-    CompletedSession, GameProfile, GameProgressSync, SteamAppId, SyncAchievement, SyncSession,
-    SyncState, SyncStatus,
+    CompletedSession, DiscoveryScanStatus, GameProfile, GameProgressSync, LibraryGameDetail,
+    LibraryGameSummary, LibrarySourceStatus, SourceHealth, SteamAppId, SyncAchievement,
+    SyncSession, SyncState, SyncStatus,
 };
 use chrono::{DateTime, Utc};
-use rusqlite::{params, Connection, ErrorCode, OptionalExtension, TransactionBehavior};
+use rusqlite::{
+    params, Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior,
+};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::convert::TryFrom;
@@ -15,7 +18,7 @@ use std::time::{Duration as StdDuration, Instant};
 use thiserror::Error;
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i32 = 4;
+const SCHEMA_VERSION: i32 = 6;
 
 #[derive(Debug, Error)]
 pub enum DatabaseError {
@@ -63,6 +66,8 @@ pub struct PendingAsset {
     pub local_path: PathBuf,
     pub attempts: u32,
 }
+
+pub type CleanupStatusEntry = (Uuid, PathBuf, String, Option<String>);
 
 #[derive(Debug)]
 pub struct Database {
@@ -116,17 +121,13 @@ impl Database {
     }
 
     fn migrate(&mut self) -> Result<(), DatabaseError> {
-        // The UI may open a short-lived connection for achievement metadata
-        // while the daemon owns its normal long-lived connection. Serialize
-        // migrations and re-read the version under the write lock so neither
-        // process can observe or attempt a partially-created schema.
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version > SCHEMA_VERSION {
+        if version != 0 && version != SCHEMA_VERSION {
             return Err(DatabaseError::Profile(format!(
-                "database schema {version} is newer than this client supports"
+                "database schema {version} is incompatible with this clean-start build; move or delete the Krotrek data directory and start again"
             )));
         }
         if version == 0 {
@@ -140,6 +141,7 @@ impl Database {
                    parser TEXT NOT NULL,
                    definition_path TEXT,
                    runtime_state_path TEXT NOT NULL,
+                   game_install_path TEXT,
                    initial_scan_done INTEGER NOT NULL DEFAULT 0 CHECK (initial_scan_done IN (0, 1)),
                    created_at TEXT NOT NULL,
                    updated_at TEXT NOT NULL
@@ -165,6 +167,8 @@ impl Database {
                  );
                  CREATE INDEX IF NOT EXISTS achievement_sources_profile_idx
                    ON achievement_sources(profile_id);
+                 CREATE UNIQUE INDEX IF NOT EXISTS achievement_sources_path_idx
+                   ON achievement_sources(profile_id, state_path);
 
                  CREATE TABLE IF NOT EXISTS discovery_roots (
                    id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -226,12 +230,9 @@ impl Database {
                    attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
                    next_attempt_at TEXT,
                    last_error TEXT
-                 );",
-            )?;
-        }
-        if version < 2 {
-            tx.execute_batch(
-                "CREATE TABLE IF NOT EXISTS achievement_assets (
+                 );
+
+                 CREATE TABLE IF NOT EXISTS achievement_assets (
                    sha256 TEXT PRIMARY KEY NOT NULL,
                    mime_type TEXT NOT NULL,
                    byte_length INTEGER NOT NULL CHECK (byte_length >= 0),
@@ -269,22 +270,7 @@ impl Database {
                  CREATE INDEX IF NOT EXISTS achievement_definitions_assets_idx
                    ON achievement_definitions(unlocked_asset_sha256, locked_asset_sha256);
 
-                 CREATE TABLE IF NOT EXISTS achievement_generation_history (
-                   id TEXT PRIMARY KEY NOT NULL,
-                   app_id TEXT NOT NULL,
-                   emulator_family TEXT NOT NULL,
-                   target_path TEXT NOT NULL,
-                   backup_path TEXT,
-                   report_json TEXT NOT NULL,
-                   created_at TEXT NOT NULL
-                 );
-                 CREATE INDEX IF NOT EXISTS achievement_generation_history_app_idx
-                   ON achievement_generation_history(app_id, created_at);",
-            )?;
-        }
-        if version < 3 {
-            tx.execute_batch(
-                "CREATE TABLE IF NOT EXISTS krollect_catalog_sync (
+                 CREATE TABLE IF NOT EXISTS krollect_catalog_sync (
                    app_id TEXT NOT NULL,
                    language TEXT NOT NULL,
                    digest TEXT NOT NULL,
@@ -310,47 +296,55 @@ impl Database {
                  CREATE INDEX IF NOT EXISTS krollect_catalog_sync_due_idx
                    ON krollect_catalog_sync(state, next_attempt_at);
                  CREATE INDEX IF NOT EXISTS krollect_asset_sync_due_idx
-                   ON krollect_asset_sync(state, next_attempt_at);",
-            )?;
-        }
-        if version < 4 {
-            // Version 3 introduced the independent Krollect queues but did
-            // not enqueue catalogs and assets that were already stored. Keep
-            // the migration transactional so the scheduler never observes a
-            // partially backfilled queue.
-            let catalogs = {
-                let mut statement = tx.prepare(
-                    "SELECT app_id, language, catalog_json
-                       FROM achievement_catalogs
-                      ORDER BY app_id, language",
-                )?;
-                let rows = statement
-                    .query_map([], |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, String>(2)?,
-                        ))
-                    })?
-                    .collect::<Result<Vec<_>, _>>()?;
-                rows
-            };
-            for (app_id, language, json) in catalogs {
-                tx.execute(
-                    "INSERT INTO krollect_catalog_sync
-                       (app_id, language, digest, state, attempts, next_attempt_at, last_error)
-                     VALUES (?1, ?2, ?3, 'pending', 0, NULL, NULL)
-                     ON CONFLICT(app_id, language) DO NOTHING",
-                    params![app_id, language, digest_bytes(json.as_bytes())],
-                )?;
-            }
-            tx.execute_batch(
-                "INSERT INTO krollect_asset_sync
-                   (sha256, state, attempts, next_attempt_at, last_error)
-                 SELECT sha256, 'pending', 0, NULL, NULL
-                   FROM achievement_assets
-                  WHERE true
-                 ON CONFLICT(sha256) DO NOTHING;",
+                   ON krollect_asset_sync(state, next_attempt_at);
+
+                 CREATE TABLE IF NOT EXISTS discovery_source_state (
+                   profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+                   source_path TEXT NOT NULL,
+                   location_id TEXT NOT NULL,
+                   prefix_path TEXT,
+                   detection TEXT NOT NULL,
+                   health TEXT NOT NULL,
+                   runtime_exists INTEGER NOT NULL CHECK (runtime_exists IN (0, 1)),
+                   first_seen_at TEXT NOT NULL,
+                   last_seen_at TEXT NOT NULL,
+                   last_error TEXT,
+                   PRIMARY KEY(profile_id, source_path, location_id)
+                 );
+                 CREATE INDEX IF NOT EXISTS discovery_source_location_idx
+                   ON discovery_source_state(location_id, profile_id);
+
+                 CREATE TABLE IF NOT EXISTS discovery_scan_status (
+                   location_id TEXT PRIMARY KEY NOT NULL,
+                   state TEXT NOT NULL,
+                   started_at TEXT,
+                   completed_at TEXT,
+                   duration_ms INTEGER,
+                   directories_examined INTEGER NOT NULL DEFAULT 0,
+                   results_found INTEGER NOT NULL DEFAULT 0,
+                   truncated INTEGER NOT NULL DEFAULT 0 CHECK (truncated IN (0, 1)),
+                   error TEXT
+                 );
+
+                 CREATE TABLE IF NOT EXISTS game_metadata (
+                   app_id TEXT PRIMARY KEY NOT NULL,
+                   title TEXT,
+                   cover_url TEXT,
+                   cover_path TEXT,
+                   state TEXT NOT NULL DEFAULT 'pending',
+                   attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+                   fetched_at TEXT,
+                   next_attempt_at TEXT,
+                   last_error TEXT
+                 );
+
+                 CREATE TABLE IF NOT EXISTS cleanup_queue (
+                   id TEXT PRIMARY KEY NOT NULL,
+                   path TEXT NOT NULL UNIQUE,
+                   kind TEXT NOT NULL,
+                   created_at TEXT NOT NULL,
+                   last_error TEXT
+                 );",
             )?;
         }
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -364,37 +358,7 @@ impl Database {
             .pragma_query_value(None, "user_version", |row| row.get(0))?)
     }
 
-    /// Record a completed or failed on-demand emulator installation without
-    /// coupling the existing progress-sync payload to local filesystem data.
-    pub fn record_achievement_generation(
-        &mut self,
-        app_id: &str,
-        emulator_family: &str,
-        target_path: &Path,
-        backup_path: Option<&Path>,
-        report_json: &str,
-    ) -> Result<Uuid, DatabaseError> {
-        crate::models::canonical_steam_app_id(app_id)
-            .map_err(|error| DatabaseError::Profile(error.to_string()))?;
-        let id = Uuid::new_v4();
-        self.conn.execute(
-            "INSERT INTO achievement_generation_history
-               (id, app_id, emulator_family, target_path, backup_path, report_json, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                id.to_string(),
-                app_id,
-                emulator_family,
-                path_string(target_path),
-                backup_path.map(path_string),
-                report_json,
-                Utc::now().to_rfc3339(),
-            ],
-        )?;
-        Ok(id)
-    }
-
-    /// Load the last durable catalog revision for offline regeneration.
+    /// Load the last durable catalog revision for tracking and notifications.
     pub fn achievement_catalog(
         &self,
         app_id: &str,
@@ -913,7 +877,7 @@ impl Database {
     pub fn list_profiles(&self) -> Result<Vec<StoredProfile>, DatabaseError> {
         let mut statement = self.conn.prepare(
             "SELECT id, app_id, display_name, enabled, notifications_enabled, parser,
-                    definition_path, runtime_state_path, initial_scan_done
+                    definition_path, runtime_state_path, game_install_path, initial_scan_done
                FROM profiles ORDER BY display_name COLLATE NOCASE, app_id",
         )?;
         let rows = statement
@@ -927,7 +891,8 @@ impl Database {
                     parser: row.get(5)?,
                     definition_path: row.get(6)?,
                     runtime_state_path: row.get(7)?,
-                    initial_scan_done: row.get::<_, i64>(8)? != 0,
+                    game_install_path: row.get(8)?,
+                    initial_scan_done: row.get::<_, i64>(9)? != 0,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -941,7 +906,7 @@ impl Database {
             .conn
             .query_row(
                 "SELECT id, app_id, display_name, enabled, notifications_enabled, parser,
-                        definition_path, runtime_state_path, initial_scan_done
+                        definition_path, runtime_state_path, game_install_path, initial_scan_done
                    FROM profiles WHERE id = ?1",
                 [profile_id.to_string()],
                 |row| {
@@ -954,7 +919,8 @@ impl Database {
                         parser: row.get(5)?,
                         definition_path: row.get(6)?,
                         runtime_state_path: row.get(7)?,
-                        initial_scan_done: row.get::<_, i64>(8)? != 0,
+                        game_install_path: row.get(8)?,
+                        initial_scan_done: row.get::<_, i64>(9)? != 0,
                     })
                 },
             )
@@ -1026,6 +992,7 @@ impl Database {
             parser,
             definition_path: row.definition_path.map(PathBuf::from),
             runtime_state_path: PathBuf::from(row.runtime_state_path),
+            game_install_path: row.game_install_path.map(PathBuf::from),
             matchers,
             sources,
             discovery_roots,
@@ -1044,6 +1011,15 @@ impl Database {
                 "display name cannot be empty".to_owned(),
             ));
         }
+        if profile
+            .game_install_path
+            .as_ref()
+            .is_some_and(|path| !path.is_absolute())
+        {
+            return Err(DatabaseError::Profile(
+                "game install path must be absolute".to_owned(),
+            ));
+        }
         if profile.runtime_state_path.as_os_str().is_empty() {
             return Err(DatabaseError::Profile(
                 "runtime state path cannot be empty".to_owned(),
@@ -1055,12 +1031,14 @@ impl Database {
         tx.execute(
             "INSERT INTO profiles (
                 id, app_id, display_name, enabled, notifications_enabled, parser,
-                definition_path, runtime_state_path, initial_scan_done, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?9)
+                definition_path, runtime_state_path, game_install_path, initial_scan_done,
+                created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10, ?10)
              ON CONFLICT(id) DO UPDATE SET
                 app_id = excluded.app_id,
                 display_name = excluded.display_name,
                 enabled = excluded.enabled,
+                game_install_path = COALESCE(excluded.game_install_path, profiles.game_install_path),
                 notifications_enabled = excluded.notifications_enabled,
                 parser = excluded.parser,
                 definition_path = excluded.definition_path,
@@ -1078,6 +1056,10 @@ impl Database {
                     .as_ref()
                     .map(|path| path_string(path)),
                 path_string(&profile.runtime_state_path),
+                profile
+                    .game_install_path
+                    .as_ref()
+                    .map(|path| path_string(path)),
                 now,
             ],
         )?;
@@ -1128,6 +1110,786 @@ impl Database {
             )?;
         }
         tx.commit()?;
+        Ok(())
+    }
+
+    pub fn set_game_install_path(
+        &mut self,
+        profile_id: Uuid,
+        path: Option<&Path>,
+    ) -> Result<(), DatabaseError> {
+        if path.is_some_and(|path| path.as_os_str().is_empty() || !path.is_absolute()) {
+            return Err(DatabaseError::Profile(
+                "game install path must be absolute and nonempty".to_owned(),
+            ));
+        }
+        let changed = self.conn.execute(
+            "UPDATE profiles SET game_install_path = ?2, updated_at = ?3 WHERE id = ?1",
+            params![
+                profile_id.to_string(),
+                path.map(path_string),
+                Utc::now().to_rfc3339(),
+            ],
+        )?;
+        if changed == 0 {
+            return Err(DatabaseError::Profile(
+                "library game does not exist".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Merge one daemon-discovered runtime source without replacing any
+    /// user-managed matcher, toggle, name, or existing source.
+    #[allow(clippy::too_many_arguments)]
+    pub fn merge_discovered_source(
+        &mut self,
+        app_id: &str,
+        kind: AchievementParserKind,
+        state_path: &Path,
+        definition_path: Option<&Path>,
+        location_id: Uuid,
+        prefix_path: Option<&Path>,
+        detection: &str,
+        runtime_exists: bool,
+    ) -> Result<(Uuid, bool), DatabaseError> {
+        crate::models::canonical_steam_app_id(app_id)
+            .map_err(|error| DatabaseError::Profile(error.to_string()))?;
+        let now = Utc::now().to_rfc3339();
+        let tx = self.conn.transaction()?;
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT id FROM profiles WHERE app_id = ?1",
+                [app_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let created = existing.is_none();
+        let profile_id = existing.unwrap_or_else(|| Uuid::new_v4().to_string());
+        if created {
+            tx.execute(
+                "INSERT INTO profiles
+                   (id, app_id, display_name, enabled, notifications_enabled, parser,
+                    definition_path, runtime_state_path, initial_scan_done, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, 1, 1, ?4, ?5, ?6, 0, ?7, ?7)",
+                params![
+                    profile_id,
+                    app_id,
+                    format!("Steam {app_id}"),
+                    kind.as_str(),
+                    definition_path.map(path_string),
+                    path_string(state_path),
+                    now,
+                ],
+            )?;
+        }
+        let inserted = tx.execute(
+            "INSERT INTO achievement_sources (profile_id, kind, state_path, definition_path)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(profile_id, state_path) DO NOTHING",
+            params![
+                profile_id,
+                kind.as_str(),
+                path_string(state_path),
+                definition_path.map(path_string),
+            ],
+        )? > 0;
+        if inserted && !created {
+            // A newly attached historical source must establish a silent
+            // combined baseline before it can generate transitions.
+            tx.execute(
+                "UPDATE profiles SET initial_scan_done = 0, updated_at = ?2 WHERE id = ?1",
+                params![profile_id, now],
+            )?;
+        }
+        if let Some(prefix) = prefix_path {
+            tx.execute(
+                "INSERT INTO discovery_roots (profile_id, path)
+                 SELECT ?1, ?2 WHERE NOT EXISTS (
+                   SELECT 1 FROM discovery_roots WHERE profile_id = ?1 AND path = ?2
+                 )",
+                params![profile_id, path_string(prefix)],
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO discovery_source_state
+               (profile_id, source_path, location_id, prefix_path, detection, health,
+                runtime_exists, first_seen_at, last_seen_at, last_error)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, NULL)
+             ON CONFLICT(profile_id, source_path, location_id) DO UPDATE SET
+               prefix_path = excluded.prefix_path,
+               detection = excluded.detection,
+               health = excluded.health,
+               runtime_exists = excluded.runtime_exists,
+               last_seen_at = excluded.last_seen_at,
+               last_error = NULL",
+            params![
+                profile_id,
+                path_string(state_path),
+                location_id.to_string(),
+                prefix_path.map(path_string),
+                detection,
+                if runtime_exists { "healthy" } else { "waiting" },
+                bool_int(runtime_exists),
+                now,
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO game_metadata (app_id, state, attempts)
+             VALUES (?1, 'pending', 0) ON CONFLICT(app_id) DO NOTHING",
+            [app_id],
+        )?;
+        tx.commit()?;
+        Ok((parse_uuid(&profile_id)?, created))
+    }
+
+    pub fn mark_location_sources_missing(
+        &mut self,
+        location_id: Uuid,
+    ) -> Result<(), DatabaseError> {
+        self.conn.execute(
+            "UPDATE discovery_source_state
+                SET health = 'missing', runtime_exists = 0
+              WHERE location_id = ?1",
+            [location_id.to_string()],
+        )?;
+        Ok(())
+    }
+
+    pub fn mark_location_sources_unreadable(
+        &mut self,
+        location_id: Uuid,
+        error: &str,
+    ) -> Result<(), DatabaseError> {
+        self.conn.execute(
+            "UPDATE discovery_source_state
+                SET health = 'unreadable', last_error = ?2
+              WHERE location_id = ?1",
+            params![location_id.to_string(), error],
+        )?;
+        Ok(())
+    }
+
+    /// Prefixes recognized during earlier scans are cheap, high-value roots.
+    /// The daemon inspects them before walking a possibly large container.
+    pub fn known_prefix_roots(&self, location_id: Uuid) -> Result<Vec<PathBuf>, DatabaseError> {
+        let mut statement = self.conn.prepare(
+            "SELECT DISTINCT prefix_path FROM discovery_source_state
+              WHERE location_id = ?1 AND prefix_path IS NOT NULL
+              ORDER BY prefix_path",
+        )?;
+        let roots = statement
+            .query_map([location_id.to_string()], |row| {
+                row.get::<_, String>(0).map(PathBuf::from)
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(roots)
+    }
+
+    pub fn record_discovery_scan(
+        &mut self,
+        status: &DiscoveryScanStatus,
+    ) -> Result<(), DatabaseError> {
+        self.conn.execute(
+            "INSERT INTO discovery_scan_status
+               (location_id, state, started_at, completed_at, duration_ms,
+                directories_examined, results_found, truncated, error)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(location_id) DO UPDATE SET
+               state = excluded.state, started_at = excluded.started_at,
+               completed_at = excluded.completed_at, duration_ms = excluded.duration_ms,
+               directories_examined = excluded.directories_examined,
+               results_found = excluded.results_found, truncated = excluded.truncated,
+               error = excluded.error",
+            params![
+                status.location_id.to_string(),
+                status.state,
+                status.started_at.map(|value| value.to_rfc3339()),
+                status.completed_at.map(|value| value.to_rfc3339()),
+                status.duration_ms.map(sqlite_i64).transpose()?,
+                sqlite_i64(status.directories_examined)?,
+                sqlite_i64(status.results_found)?,
+                bool_int(status.truncated),
+                status.error,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn discovery_scan_statuses(&self) -> Result<Vec<DiscoveryScanStatus>, DatabaseError> {
+        let mut statement = self.conn.prepare(
+            "SELECT location_id, state, started_at, completed_at, duration_ms,
+                    directories_examined, results_found, truncated, error
+               FROM discovery_scan_status ORDER BY location_id",
+        )?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<i64>>(4)?,
+                    row.get::<_, i64>(5)?,
+                    row.get::<_, i64>(6)?,
+                    row.get::<_, i64>(7)? != 0,
+                    row.get::<_, Option<String>>(8)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(DiscoveryScanStatus {
+                    location_id: parse_uuid(&row.0)?,
+                    state: row.1,
+                    started_at: row.2.map(|value| parse_timestamp(&value)).transpose()?,
+                    completed_at: row.3.map(|value| parse_timestamp(&value)).transpose()?,
+                    duration_ms: row
+                        .4
+                        .map(|value| u64::try_from(value).map_err(|_| DatabaseError::IntegerRange))
+                        .transpose()?,
+                    directories_examined: u64::try_from(row.5)
+                        .map_err(|_| DatabaseError::IntegerRange)?,
+                    results_found: u64::try_from(row.6).map_err(|_| DatabaseError::IntegerRange)?,
+                    truncated: row.7,
+                    error: row.8,
+                })
+            })
+            .collect()
+    }
+
+    pub fn metadata_due_app_ids(
+        &self,
+        now: DateTime<Utc>,
+        limit: usize,
+    ) -> Result<Vec<String>, DatabaseError> {
+        let mut statement = self.conn.prepare(
+            "SELECT app_id FROM game_metadata
+              WHERE state IN ('pending', 'retrying')
+                AND (next_attempt_at IS NULL OR next_attempt_at <= ?1)
+              ORDER BY app_id LIMIT ?2",
+        )?;
+        let rows = statement
+            .query_map(
+                params![
+                    now.to_rfc3339(),
+                    i64::try_from(limit).map_err(|_| DatabaseError::IntegerRange)?
+                ],
+                |row| row.get(0),
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn metadata_attempts(&self, app_id: &str) -> Result<u32, DatabaseError> {
+        let attempts: i64 = self
+            .conn
+            .query_row(
+                "SELECT attempts FROM game_metadata WHERE app_id = ?1",
+                [app_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        u32::try_from(attempts).map_err(|_| DatabaseError::IntegerRange)
+    }
+
+    pub fn record_game_metadata_success(
+        &mut self,
+        app_id: &str,
+        title: Option<&str>,
+        cover_url: Option<&str>,
+        cover_path: Option<&Path>,
+    ) -> Result<(), DatabaseError> {
+        let now = Utc::now().to_rfc3339();
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE game_metadata SET title = ?2, cover_url = ?3, cover_path = ?4,
+                    state = 'ready', attempts = 0, fetched_at = ?5,
+                    next_attempt_at = NULL, last_error = NULL WHERE app_id = ?1",
+            params![app_id, title, cover_url, cover_path.map(path_string), now],
+        )?;
+        if let Some(title) = title.filter(|value| !value.trim().is_empty()) {
+            tx.execute(
+                "UPDATE profiles SET display_name = ?2, updated_at = ?3
+                  WHERE app_id = ?1 AND display_name = ('Steam ' || app_id)",
+                params![app_id, title, now],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn record_game_metadata_retry(
+        &mut self,
+        app_id: &str,
+        error: &str,
+        next_attempt_at: DateTime<Utc>,
+    ) -> Result<(), DatabaseError> {
+        self.conn.execute(
+            "UPDATE game_metadata SET state = 'retrying', attempts = attempts + 1,
+                    next_attempt_at = ?2, last_error = ?3 WHERE app_id = ?1",
+            params![app_id, next_attempt_at.to_rfc3339(), error],
+        )?;
+        Ok(())
+    }
+
+    pub fn request_metadata_refresh(&mut self, app_id: &str) -> Result<(), DatabaseError> {
+        let exists: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM profiles WHERE app_id = ?1)",
+            [app_id],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Err(DatabaseError::Profile(
+                "library game does not exist".to_owned(),
+            ));
+        }
+        self.conn.execute(
+            "INSERT INTO game_metadata (app_id, state, attempts) VALUES (?1, 'pending', 0)
+             ON CONFLICT(app_id) DO UPDATE SET state = 'pending', attempts = 0,
+               next_attempt_at = NULL, last_error = NULL",
+            [app_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn attach_definition_to_app(
+        &mut self,
+        app_id: &str,
+        definition_path: &Path,
+    ) -> Result<(), DatabaseError> {
+        let tx = self.conn.transaction()?;
+        let profile_id: Option<String> = tx
+            .query_row(
+                "SELECT id FROM profiles WHERE app_id = ?1",
+                [app_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(profile_id) = profile_id else {
+            return Ok(());
+        };
+        tx.execute(
+            "UPDATE profiles SET definition_path = COALESCE(definition_path, ?2), updated_at = ?3
+              WHERE id = ?1",
+            params![
+                profile_id,
+                path_string(definition_path),
+                Utc::now().to_rfc3339()
+            ],
+        )?;
+        tx.execute(
+            "UPDATE achievement_sources SET definition_path = COALESCE(definition_path, ?2)
+              WHERE profile_id = ?1",
+            params![profile_id, path_string(definition_path)],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn known_game_ids(&self) -> Result<HashSet<String>, DatabaseError> {
+        let mut statement = self.conn.prepare("SELECT app_id FROM profiles")?;
+        let rows = statement
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<HashSet<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn known_asset_paths(&self) -> Result<HashSet<PathBuf>, DatabaseError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT local_path FROM achievement_assets")?;
+        let rows = statement
+            .query_map([], |row| Ok(PathBuf::from(row.get::<_, String>(0)?)))?
+            .collect::<Result<HashSet<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn library_summaries(&self) -> Result<Vec<LibraryGameSummary>, DatabaseError> {
+        let profiles = self.list_profiles()?;
+        profiles
+            .into_iter()
+            .map(|stored| self.library_summary(&stored))
+            .collect()
+    }
+
+    fn library_summary(&self, stored: &StoredProfile) -> Result<LibraryGameSummary, DatabaseError> {
+        let profile = &stored.profile;
+        let metadata: Option<(Option<String>, Option<String>, String)> = self
+            .conn
+            .query_row(
+                "SELECT title, cover_path, state FROM game_metadata WHERE app_id = ?1",
+                [&profile.app_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let (title, cover_path, metadata_state) =
+            metadata.unwrap_or((None, None, "pending".to_owned()));
+        let unlocked: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM achievement_observations WHERE profile_id = ?1 AND unlocked = 1",
+            [profile.id.to_string()],
+            |row| row.get(0),
+        )?;
+        let total: i64 = self.conn.query_row(
+            "SELECT COUNT(DISTINCT achievement_key) FROM achievement_definitions WHERE app_id = ?1",
+            [&profile.app_id],
+            |row| row.get(0),
+        )?;
+        let cached_catalog: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM achievement_catalogs WHERE app_id = ?1)",
+            [&profile.app_id],
+            |row| row.get(0),
+        )?;
+        let playtime: i64 = self.conn.query_row(
+            "SELECT COALESCE(SUM(duration_seconds), 0) FROM completed_sessions WHERE profile_id = ?1",
+            [profile.id.to_string()], |row| row.get(0))?;
+        let running: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM active_sessions WHERE profile_id = ?1)",
+            [profile.id.to_string()],
+            |row| row.get(0),
+        )?;
+        let health_values = self.source_health_rows(profile.id)?;
+        let source_health = health_values
+            .iter()
+            .map(|source| source.health)
+            .max_by_key(|health| match health {
+                SourceHealth::Healthy => 0,
+                SourceHealth::Waiting => 1,
+                SourceHealth::Missing => 2,
+                SourceHealth::Unreadable => 3,
+                SourceHealth::ParseError => 4,
+            })
+            .unwrap_or(SourceHealth::Waiting);
+        let mut evidence = profile
+            .effective_sources()
+            .into_iter()
+            .map(|source| source.kind)
+            .collect::<Vec<_>>();
+        evidence.sort_by_key(|kind| kind.as_str());
+        evidence.dedup();
+        Ok(LibraryGameSummary {
+            profile_id: profile.id,
+            app_id: profile.app_id.clone(),
+            title: title.unwrap_or_else(|| profile.display_name.clone()),
+            enabled: profile.enabled,
+            notifications_enabled: profile.notifications_enabled,
+            running,
+            playtime_configured: !profile.matchers.is_empty(),
+            total_playtime_seconds: u64::try_from(playtime)
+                .map_err(|_| DatabaseError::IntegerRange)?,
+            unlocked_achievements: u64::try_from(unlocked)
+                .map_err(|_| DatabaseError::IntegerRange)?,
+            total_achievements: u64::try_from(total).map_err(|_| DatabaseError::IntegerRange)?,
+            source_health,
+            emulator_evidence: evidence,
+            cover_path: cover_path.map(PathBuf::from),
+            poster_path: None,
+            icon_path: None,
+            metadata_state,
+            cached_catalog,
+        })
+    }
+
+    fn source_health_rows(
+        &self,
+        profile_id: Uuid,
+    ) -> Result<Vec<LibrarySourceStatus>, DatabaseError> {
+        let mut statement = self.conn.prepare(
+            "SELECT s.state_path, s.kind, d.prefix_path, d.location_id,
+                    COALESCE(d.detection, 'manual source'),
+                    COALESCE(d.health, CASE WHEN f.source_path IS NULL THEN 'waiting'
+                         WHEN f.last_error IS NULL THEN 'healthy' ELSE 'parse_error' END),
+                    d.last_seen_at, CASE WHEN d.health = 'waiting' THEN NULL
+                         ELSE COALESCE(d.last_error, f.last_error) END
+               FROM achievement_sources s
+               LEFT JOIN discovery_source_state d
+                 ON d.profile_id = s.profile_id AND d.source_path = s.state_path
+               LEFT JOIN source_fingerprints f
+                 ON f.profile_id = s.profile_id AND f.source_path = s.state_path
+              WHERE s.profile_id = ?1 ORDER BY s.id, d.location_id",
+        )?;
+        let rows = statement
+            .query_map([profile_id.to_string()], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, Option<String>>(7)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(LibrarySourceStatus {
+                    state_path: PathBuf::from(row.0),
+                    kind: row.1.parse().map_err(DatabaseError::Profile)?,
+                    prefix_path: row.2.map(PathBuf::from),
+                    location_id: row.3.map(|value| parse_uuid(&value)).transpose()?,
+                    detection: row.4,
+                    health: row.5.parse().map_err(DatabaseError::Profile)?,
+                    last_seen_at: row.6.map(|value| parse_timestamp(&value)).transpose()?,
+                    last_error: row.7,
+                })
+            })
+            .collect()
+    }
+
+    pub fn library_detail(
+        &self,
+        profile_id: Uuid,
+    ) -> Result<Option<LibraryGameDetail>, DatabaseError> {
+        let Some(stored) = self.profile(profile_id)? else {
+            return Ok(None);
+        };
+        let summary = self.library_summary(&stored)?;
+        let sources = self.source_health_rows(profile_id)?;
+        let mut statement = self.conn.prepare(
+            "SELECT achievement_key FROM achievement_definitions WHERE app_id = ?1
+             UNION SELECT achievement_key FROM achievement_observations WHERE profile_id = ?2
+             ORDER BY achievement_key",
+        )?;
+        let achievement_keys = statement
+            .query_map(
+                params![stored.profile.app_id, profile_id.to_string()],
+                |row| row.get(0),
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        let metadata_error = self
+            .conn
+            .query_row(
+                "SELECT last_error FROM game_metadata WHERE app_id = ?1",
+                [&stored.profile.app_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        let session_count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM completed_sessions WHERE profile_id = ?1",
+            [profile_id.to_string()],
+            |row| row.get(0),
+        )?;
+        let mut sessions_statement = self.conn.prepare(
+            "SELECT session_id, duration_seconds, ended_at, synced
+               FROM completed_sessions WHERE profile_id = ?1
+              ORDER BY ended_at DESC LIMIT 10",
+        )?;
+        let session_rows = sessions_statement
+            .query_map([profile_id.to_string()], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, bool>(3)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let recent_sessions = session_rows
+            .into_iter()
+            .map(|(id, duration, ended_at, synced)| {
+                Ok(CompletedSession {
+                    session_id: parse_uuid(&id)?,
+                    profile_id,
+                    app_id: stored.profile.app_id.clone(),
+                    duration_seconds: u64::try_from(duration)
+                        .map_err(|_| DatabaseError::IntegerRange)?,
+                    ended_at: parse_timestamp(&ended_at)?,
+                    synced,
+                })
+            })
+            .collect::<Result<Vec<_>, DatabaseError>>()?;
+        let pending_sessions: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM completed_sessions WHERE profile_id = ?1 AND synced = 0",
+            [profile_id.to_string()],
+            |row| row.get(0),
+        )?;
+        let pending_achievements: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM achievement_observations
+              WHERE profile_id = ?1 AND unlocked = 1 AND synced = 0",
+            [profile_id.to_string()],
+            |row| row.get(0),
+        )?;
+        let sync_row: Option<(String, Option<String>, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT state, next_attempt_at, last_error FROM sync_state
+                  WHERE source_game_id = ?1",
+                [&stored.profile.app_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let (sync_state, sync_next_attempt_at, sync_error) = match sync_row {
+            Some((state, next, error)) => (
+                match state.as_str() {
+                    "idle" => SyncState::Idle,
+                    "retrying" => SyncState::Retrying,
+                    "blocked" => SyncState::Blocked,
+                    _ => {
+                        return Err(DatabaseError::Profile(format!(
+                            "invalid sync state {state}"
+                        )))
+                    }
+                },
+                next.map(|value| parse_timestamp(&value)).transpose()?,
+                error,
+            ),
+            None => (SyncState::Idle, None, None),
+        };
+        Ok(Some(LibraryGameDetail {
+            summary,
+            profile: stored.profile,
+            sources,
+            achievement_keys,
+            metadata_error,
+            session_count: u64::try_from(session_count).map_err(|_| DatabaseError::IntegerRange)?,
+            recent_sessions,
+            pending_sessions: u64::try_from(pending_sessions)
+                .map_err(|_| DatabaseError::IntegerRange)?,
+            pending_achievements: u64::try_from(pending_achievements)
+                .map_err(|_| DatabaseError::IntegerRange)?,
+            sync_state,
+            sync_next_attempt_at,
+            sync_error,
+        }))
+    }
+
+    pub fn set_source_health(
+        &mut self,
+        profile_id: Uuid,
+        source_path: &Path,
+        health: SourceHealth,
+        error: Option<&str>,
+    ) -> Result<(), DatabaseError> {
+        self.conn.execute(
+            "UPDATE discovery_source_state SET health = ?3, last_error = ?4,
+                    runtime_exists = CASE WHEN ?3 = 'healthy' THEN 1 ELSE runtime_exists END
+              WHERE profile_id = ?1 AND source_path = ?2",
+            params![
+                profile_id.to_string(),
+                path_string(source_path),
+                health.as_str(),
+                error
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Permanently remove all local rows for one game and enqueue only
+    /// Krotrek-owned filesystem paths for deletion by the daemon.
+    pub fn remove_game(
+        &mut self,
+        profile_id: Uuid,
+        game_data_dir: &Path,
+    ) -> Result<bool, DatabaseError> {
+        let tx = self.conn.transaction()?;
+        let app_id: Option<String> = tx
+            .query_row(
+                "SELECT app_id FROM profiles WHERE id = ?1",
+                [profile_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(app_id) = app_id else {
+            return Ok(false);
+        };
+        let mut hashes_statement = tx.prepare(
+            "SELECT DISTINCT hash FROM (
+               SELECT unlocked_asset_sha256 AS hash FROM achievement_definitions WHERE app_id = ?1
+               UNION SELECT locked_asset_sha256 AS hash FROM achievement_definitions WHERE app_id = ?1
+             ) WHERE hash IS NOT NULL",
+        )?;
+        let candidate_hashes = hashes_statement
+            .query_map([&app_id], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(hashes_statement);
+        tx.execute(
+            "DELETE FROM profiles WHERE id = ?1",
+            [profile_id.to_string()],
+        )?;
+        tx.execute(
+            "DELETE FROM achievement_catalogs WHERE app_id = ?1",
+            [&app_id],
+        )?;
+        tx.execute("DELETE FROM game_metadata WHERE app_id = ?1", [&app_id])?;
+        tx.execute(
+            "DELETE FROM sync_state WHERE source_game_id = ?1",
+            [&app_id],
+        )?;
+        enqueue_cleanup(&tx, game_data_dir, "game_data")?;
+        for hash in candidate_hashes {
+            let referenced: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM achievement_definitions
+                  WHERE unlocked_asset_sha256 = ?1 OR locked_asset_sha256 = ?1)",
+                [&hash],
+                |row| row.get(0),
+            )?;
+            if referenced {
+                continue;
+            }
+            let path: Option<String> = tx
+                .query_row(
+                    "SELECT local_path FROM achievement_assets WHERE sha256 = ?1",
+                    [&hash],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(path) = path {
+                enqueue_cleanup(&tx, Path::new(&path), "shared_asset")?;
+            }
+            tx.execute("DELETE FROM achievement_assets WHERE sha256 = ?1", [&hash])?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
+    pub fn pending_cleanup_paths(&self) -> Result<Vec<(Uuid, PathBuf)>, DatabaseError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT id, path FROM cleanup_queue ORDER BY created_at, id")?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter()
+            .map(|(id, path)| Ok((parse_uuid(&id)?, PathBuf::from(path))))
+            .collect()
+    }
+
+    pub fn cleanup_status(&self) -> Result<Vec<CleanupStatusEntry>, DatabaseError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, path, kind, last_error FROM cleanup_queue ORDER BY created_at, id",
+        )?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter()
+            .map(|(id, path, kind, error)| Ok((parse_uuid(&id)?, PathBuf::from(path), kind, error)))
+            .collect()
+    }
+
+    pub fn complete_cleanup(&mut self, id: Uuid) -> Result<(), DatabaseError> {
+        self.conn
+            .execute("DELETE FROM cleanup_queue WHERE id = ?1", [id.to_string()])?;
+        Ok(())
+    }
+
+    pub fn fail_cleanup(&mut self, id: Uuid, error: &str) -> Result<(), DatabaseError> {
+        self.conn.execute(
+            "UPDATE cleanup_queue SET last_error = ?2 WHERE id = ?1",
+            params![id.to_string(), error],
+        )?;
         Ok(())
     }
 
@@ -1807,6 +2569,7 @@ struct ProfileRow {
     parser: String,
     definition_path: Option<String>,
     runtime_state_path: String,
+    game_install_path: Option<String>,
     initial_scan_done: bool,
 }
 
@@ -1873,6 +2636,21 @@ fn path_string(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+fn enqueue_cleanup(tx: &Transaction<'_>, path: &Path, kind: &str) -> Result<(), DatabaseError> {
+    tx.execute(
+        "INSERT INTO cleanup_queue (id, path, kind, created_at, last_error)
+         VALUES (?1, ?2, ?3, ?4, NULL)
+         ON CONFLICT(path) DO NOTHING",
+        params![
+            Uuid::new_v4().to_string(),
+            path_string(path),
+            kind,
+            Utc::now().to_rfc3339(),
+        ],
+    )?;
+    Ok(())
+}
+
 fn truncate_error(value: &str) -> String {
     value.chars().take(512).collect()
 }
@@ -1890,7 +2668,7 @@ fn digest_bytes(value: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::{AchievementMetadata, CatalogSource};
+    use crate::catalog::{AchievementAssetRef, AchievementMetadata, CatalogSource};
     use crate::models::{AchievementParserKind, ProcessMatcher};
 
     fn profile() -> GameProfile {
@@ -1924,6 +2702,18 @@ mod tests {
         }
     }
 
+    fn catalog_with_asset(app_id: &str, key: &str, path: &Path, hash: &str) -> AchievementCatalog {
+        let mut value = catalog(key, Utc::now());
+        value.app_id = app_id.to_owned();
+        value.achievements[0].unlocked_asset = Some(AchievementAssetRef {
+            sha256: Some(hash.to_owned()),
+            mime_type: Some("image/png".to_owned()),
+            source_url: None,
+            local_path: Some(path.to_path_buf()),
+        });
+        value
+    }
+
     #[test]
     fn migrations_create_schema_and_round_trip_profiles() {
         let mut db = Database::open_in_memory().unwrap();
@@ -1943,7 +2733,7 @@ mod tests {
     }
 
     #[test]
-    fn version_one_data_survives_catalog_migration() {
+    fn version_one_database_is_rejected_by_clean_start_build() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("state.sqlite3");
         let conn = Connection::open(&path).unwrap();
@@ -1971,81 +2761,19 @@ mod tests {
         .unwrap();
         drop(conn);
 
-        let db = Database::open(&path).unwrap();
-        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
-        let name: String = db
-            .raw_connection()
-            .query_row(
-                "SELECT display_name FROM profiles WHERE app_id = '480'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(name, "Spacewar");
-        let table: String = db
-            .raw_connection()
-            .query_row(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name='achievement_catalogs'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(table, "achievement_catalogs");
+        let error = Database::open(&path).unwrap_err();
+        assert!(error.to_string().contains("clean-start build"));
     }
 
     #[test]
-    fn version_three_data_backfills_and_missing_queue_rows_can_be_acknowledged() {
+    fn version_three_database_is_rejected_instead_of_migrated() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("state.sqlite3");
-        let now = Utc::now();
-        let mut db = Database::open(&path).unwrap();
-        db.upsert_achievement_catalog(&catalog("LEGACY", now))
-            .unwrap();
-        let asset_hash = "a".repeat(64);
-        db.raw_connection()
-            .execute(
-                "INSERT INTO achievement_assets
-                   (sha256, mime_type, byte_length, local_path, source_url, created_at)
-                 VALUES (?1, 'image/png', 4, '/tmp/legacy.png', NULL, ?2)",
-                params![asset_hash, now.to_rfc3339()],
-            )
-            .unwrap();
-        db.raw_connection()
-            .execute("DELETE FROM krollect_catalog_sync", [])
-            .unwrap();
-        db.raw_connection()
-            .execute("DELETE FROM krollect_asset_sync", [])
-            .unwrap();
-        db.raw_connection()
-            .pragma_update(None, "user_version", 3)
-            .unwrap();
-        drop(db);
-
-        let mut db = Database::open(&path).unwrap();
-        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
-        assert_eq!(db.krollect_pending_counts().unwrap(), (1, 1));
-        let pending_catalog = db.pending_krollect_catalogs(now).unwrap().remove(0);
-        let pending_asset = db.pending_krollect_assets(now).unwrap().remove(0);
-
-        // A missing queue row is still recoverable if a future migration or
-        // manual database repair leaves durable content without queue state.
-        db.raw_connection()
-            .execute("DELETE FROM krollect_catalog_sync", [])
-            .unwrap();
-        db.raw_connection()
-            .execute("DELETE FROM krollect_asset_sync", [])
-            .unwrap();
-        db.mark_krollect_catalog_succeeded(
-            &pending_catalog.app_id,
-            &pending_catalog.language,
-            &pending_catalog.digest,
-        )
-        .unwrap();
-        db.mark_krollect_asset_succeeded(&pending_asset.sha256)
-            .unwrap();
-        assert_eq!(db.krollect_pending_counts().unwrap(), (0, 0));
-        assert!(db.pending_krollect_catalogs(now).unwrap().is_empty());
-        assert!(db.pending_krollect_assets(now).unwrap().is_empty());
+        let conn = Connection::open(&path).unwrap();
+        conn.pragma_update(None, "user_version", 3).unwrap();
+        drop(conn);
+        let error = Database::open(&path).unwrap_err();
+        assert!(error.to_string().contains("clean-start build"));
     }
 
     #[test]
@@ -2107,33 +2835,6 @@ mod tests {
             keys,
             std::collections::HashSet::from(["BASE", "FIRST", "SECOND"])
         );
-    }
-
-    #[test]
-    fn records_local_generation_history_separately_from_sync() {
-        let mut db = Database::open_in_memory().unwrap();
-        let id = db
-            .record_achievement_generation(
-                "480",
-                "goldberg",
-                Path::new("/games/spacewar/steam_settings"),
-                Some(Path::new(
-                    "/games/spacewar/steam_settings/.krotrek-backups/one",
-                )),
-                r#"{"installed":true}"#,
-            )
-            .unwrap();
-        let stored: (String, String) = db
-            .raw_connection()
-            .query_row(
-                "SELECT emulator_family, report_json
-                   FROM achievement_generation_history WHERE id = ?1",
-                [id.to_string()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!(stored.0, "goldberg");
-        assert_eq!(stored.1, r#"{"installed":true}"#);
     }
 
     #[test]
@@ -2301,6 +3002,127 @@ mod tests {
         )
         .unwrap();
         assert!(db.upsert_profile(&duplicate_app).is_err());
+    }
+
+    #[test]
+    fn discovered_sources_merge_without_overwriting_user_profile_fields() {
+        let mut db = Database::open_in_memory().unwrap();
+        let mut profile = profile();
+        profile.display_name = "My Spacewar".to_owned();
+        profile.enabled = false;
+        db.upsert_profile(&profile).unwrap();
+        db.mark_initial_scan_done(profile.id).unwrap();
+        let location = Uuid::new_v4();
+        let (id, created) = db
+            .merge_discovered_source(
+                "480",
+                AchievementParserKind::GbeForkJson,
+                Path::new("/prefix/GSE Saves/480/achievements.json"),
+                None,
+                location,
+                Some(Path::new("/prefix")),
+                "GSE Saves",
+                true,
+            )
+            .unwrap();
+        assert_eq!(id, profile.id);
+        assert!(!created);
+        let stored = db.profile(profile.id).unwrap().unwrap();
+        assert_eq!(stored.profile.display_name, "My Spacewar");
+        assert!(!stored.profile.enabled);
+        assert_eq!(stored.profile.effective_sources().len(), 2);
+        assert!(!stored.initial_scan_done);
+        db.mark_location_sources_unreadable(location, "permission denied")
+            .unwrap();
+        let detail = db.library_detail(profile.id).unwrap().unwrap();
+        let discovered = detail
+            .sources
+            .iter()
+            .find(|source| source.location_id == Some(location))
+            .unwrap();
+        assert_eq!(discovered.health, SourceHealth::Unreadable);
+        assert_eq!(discovered.last_error.as_deref(), Some("permission denied"));
+        db.mark_location_sources_missing(location).unwrap();
+        let detail = db.library_detail(profile.id).unwrap().unwrap();
+        let discovered = detail
+            .sources
+            .iter()
+            .find(|source| source.location_id == Some(location))
+            .unwrap();
+        assert_eq!(discovered.health, SourceHealth::Missing);
+    }
+
+    #[test]
+    fn remove_game_deletes_local_rows_and_queues_only_owned_data() {
+        let root = tempfile::tempdir().unwrap();
+        let game_dir = root.path().join("games/480");
+        fs::create_dir_all(&game_dir).unwrap();
+        fs::write(game_dir.join("catalog.json"), b"{}").unwrap();
+        let external = root.path().join("prefix/achievements.json");
+        fs::create_dir_all(external.parent().unwrap()).unwrap();
+        fs::write(&external, b"{}").unwrap();
+
+        let mut db = Database::open_in_memory().unwrap();
+        let mut profile = profile();
+        profile.runtime_state_path = external.clone();
+        profile.sources.clear();
+        db.upsert_profile(&profile).unwrap();
+        db.request_metadata_refresh("480").unwrap();
+        db.upsert_achievement_catalog(&catalog("ACH_ONE", Utc::now()))
+            .unwrap();
+
+        assert!(db.remove_game(profile.id, &game_dir).unwrap());
+        assert!(db.list_profiles().unwrap().is_empty());
+        assert!(db.achievement_catalog("480", "english").unwrap().is_none());
+        assert!(db.request_metadata_refresh("480").is_err());
+        assert_eq!(db.pending_cleanup_paths().unwrap()[0].1, game_dir);
+        assert!(
+            external.exists(),
+            "database removal must not touch prefix files"
+        );
+    }
+
+    #[test]
+    fn shared_assets_are_queued_only_after_the_final_game_reference_is_removed() {
+        let root = tempfile::tempdir().unwrap();
+        let asset_path = root.path().join("achievement-assets/shared.png");
+        fs::create_dir_all(asset_path.parent().unwrap()).unwrap();
+        fs::write(&asset_path, b"shared icon").unwrap();
+        let hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let mut db = Database::open_in_memory().unwrap();
+
+        let first = profile();
+        let second = GameProfile::new(
+            "481",
+            "Second",
+            AchievementParserKind::GbeForkJson,
+            "/prefix/481/achievements.json",
+        )
+        .unwrap();
+        db.upsert_profile(&first).unwrap();
+        db.upsert_profile(&second).unwrap();
+        db.upsert_achievement_catalog(&catalog_with_asset("480", "ONE", &asset_path, hash))
+            .unwrap();
+        db.upsert_achievement_catalog(&catalog_with_asset("481", "TWO", &asset_path, hash))
+            .unwrap();
+
+        db.remove_game(first.id, &root.path().join("games/480"))
+            .unwrap();
+        assert!(db
+            .pending_cleanup_paths()
+            .unwrap()
+            .iter()
+            .all(|(_, path)| path != &asset_path));
+        assert!(db.known_asset_paths().unwrap().contains(&asset_path));
+
+        db.remove_game(second.id, &root.path().join("games/481"))
+            .unwrap();
+        assert!(db
+            .pending_cleanup_paths()
+            .unwrap()
+            .iter()
+            .any(|(_, path)| path == &asset_path));
+        assert!(!db.known_asset_paths().unwrap().contains(&asset_path));
     }
 
     #[test]

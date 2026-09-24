@@ -1281,7 +1281,7 @@ dependencies = [
 
 [[package]]
 name = "krotrek-core"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1302,7 +1302,7 @@ dependencies = [
 
 [[package]]
 name = "krotrek-ui"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "cxx",
  "cxx-build",
@@ -1310,21 +1310,18 @@ dependencies = [
  "cxx-qt",
  "cxx-qt-build",
  "cxx-qt-lib",
- "futures-util",
  "keyring",
  "krotrek-core",
  "serde",
  "serde_json",
- "tempfile",
  "thiserror 2.0.20",
- "tokio",
  "tracing",
  "zbus 5.19.0",
 ]
 
 [[package]]
 name = "krotrekd"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1333,6 +1330,7 @@ dependencies = [
  "notify",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",

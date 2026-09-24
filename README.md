@@ -1,15 +1,23 @@
 # Krotrek
 
 Krotrek is a small Linux client for [Krollect](https://github.com/budsft/krollect).
-It tracks playtime and offline achievement unlocks; it is not a launcher or a
-game library. `krotrekd` is the only resident process. The `krotrek` Qt 6 /
-Kirigami window starts on demand for setup and diagnostics.
+It maintains a local game Library, tracks playtime and offline achievement
+unlocks, and is not a launcher. `krotrekd` is the only resident process. The
+`krotrek` Qt 6 / Kirigami window opens the Library, settings, and diagnostics.
 
 ## Design
 
-The daemon watches only profiles the user has confirmed. It observes the
-same-user process table, joins matching process lifetimes into one monotonic
-session, and reads achievement snapshots from the game’s containing directory.
+The daemon scans only Wine prefixes or prefix containers explicitly added by
+the user. Automatic locations are scanned at startup and at a configurable
+global interval (60 seconds by default, valid range 15 seconds to 24 hours);
+manual locations are scanned only on request. Scans are bounded, do not follow
+directory symlinks, and stop descending after recognizing a prefix. Discovered
+GSE/Goldberg, CODEX, and RUNE AppIDs are merged into the durable Library even
+before a runtime achievement file exists.
+
+For playtime, the daemon observes the same-user process table and joins matching
+process lifetimes into one monotonic session. Achievement tracking does not
+require an active process: the daemon reads the discovered runtime snapshots.
 Goldberg/GBE JSON and CODEX/RUNE INI snapshots are normalized into the shared
 core model. Atomic file replacement, partial writes, inotify overflow, daemon
 restarts, and offline sync are handled without relocking a previously observed
@@ -23,10 +31,20 @@ service `io.github.budsft.Krotrek1` at
 | --- | --- | --- |
 | `GetStatus` | — | status JSON |
 | `ListProfiles` | — | confirmed profile JSON array |
+| `ListLibrary` / `GetLibraryGame` | — / profile UUID | Library summary/detail JSON |
+| `GetDiscoverySettings` | — | locations, interval, scan and cleanup status JSON |
+| `UpsertDiscoveryLocation` | location JSON | saved location JSON |
+| `RemoveDiscoveryLocation` | location UUID | boolean |
+| `SetAutoScanInterval` | seconds | — |
+| `ScanDiscoveryLocation` | location UUID | queued acknowledgement JSON |
+| `RestoreIgnoredGame` | location UUID, AppID | boolean |
 | `ListCandidates` | — | running-process candidate JSON array |
 | `Discover` | selected absolute directory | discovery report JSON |
 | `UpsertProfile` | profile JSON | — |
-| `RemoveProfile` | profile UUID | boolean |
+| `BindProfileProcess` | profile UUID, matcher JSON | — |
+| `RemoveAndIgnore` | profile UUID | boolean |
+| `RefreshGameMetadata` | AppID | — |
+| `GetCleanupStatus` | — | pending cleanup JSON |
 | `Rescan` | Steam app ID, or empty for all profiles | queued acknowledgement JSON |
 | `Pause` / `Resume` | — | — |
 | `SyncNow` | — | — |
@@ -38,37 +56,39 @@ Tokens are never D-Bus arguments. The UI stores the explicit fallback token at
 Secret Service/KWallet and reads that file only when the secret backend is not
 available. Configuration and SQLite state follow the normal XDG locations.
 
-## Credential-free achievement setup
+## Automatic achievement metadata and emulator inspection
 
-The settings window's **Achievement Setup** page can fetch an achievement
-catalog from Steam's public keyless `GetGameAchievements` endpoint, with
-SteamHunters and SteamCommunity fallbacks. It never accepts a Steam API key,
-account cookie, username, or password. An existing local Goldberg-compatible
-`achievements.json` can be imported when public sources and the cache are
-unavailable.
+Public title/artwork and achievement metadata are fetched automatically after
+discovery. Metadata is normalized by Steam AppID, language, source, and stable
+achievement API name. Validated achievement icons are stored by SHA-256 below
+`$XDG_DATA_HOME/krotrek/achievement-assets`; each game's cover, catalog export,
+and Goldberg-compatible notification definition are retained below
+`$XDG_DATA_HOME/krotrek/games/<AppID>`. SQLite retains definitions and asset
+references for tracking and notifications.
 
-Metadata is normalized by Steam AppID, language, source, and stable achievement
-API name. Validated icons are stored by SHA-256 below
-`$XDG_DATA_HOME/krotrek/achievement-assets`; catalog revisions and the
-Goldberg-compatible definition used by notifications are retained below
-`$XDG_DATA_HOME/krotrek/achievement-catalogs`. SQLite keeps the same normalized
-definitions, asset hashes, and generation history, so a saved catalog can be
-regenerated while offline.
+Krotrek detects emulator DLL and schema evidence in selected game folders.
+Inspection is read-only: Krotrek never writes schemas or emulator DLLs into games.
 
-Krotrek detects Goldberg/GBE Fork, CODEX, RUNE, SmartSteamEmu, ALI213, CPY,
-TENOKE, EMPRESS, and Online-Fix layouts. Native, merge-preserving writers are
-currently enabled only for Goldberg/GBE Fork and CODEX/RUNE. Every write is
-shown in a dry-run preview, bound to that exact selection, checked for
-concurrent edits, and backed up before replacement. Other detected families
-remain catalog-only until their formats have verified fixtures.
+Removing a Library game first records its AppID in every associated discovery
+location's ignore list, then deletes its local Krotrek profile, history,
+metadata, catalog, and per-AppID data. Shared achievement images are retained
+until their final game reference is gone. Cleanup is committed to a retryable
+queue and is restricted to Krotrek's data directory; game installations, Wine
+prefixes, emulator schemas/saves/backups, and remote Krollect data are never
+removed.
+
+This development schema intentionally has no legacy migration path. A database
+with an older nonzero schema version is rejected. To start fresh, stop the
+daemon and manually remove `$XDG_DATA_HOME/krotrek/krotrek.sqlite3` together
+with the Krotrek data you no longer want; Krotrek never performs that reset
+automatically.
 
 Achievement catalogs and content-addressed images are uploaded to Krollect
 through an independent queue. Progress acknowledgements are never blocked by
 catalog or image failures. The normalized AppID/language/API-name identity,
 provenance, source URLs, and content hashes are server-facing fields; machine-
 local paths remain client-only. The SQLite queue discovers pending catalogs on
-daemon startup and the Achievement Setup page wakes a running daemon through
-SyncNow.
+daemon startup.
 
 ## Build from a checkout
 

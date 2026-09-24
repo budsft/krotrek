@@ -1,8 +1,9 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 use thiserror::Error;
 use url::Url;
@@ -10,6 +11,7 @@ use url::Url;
 const APP_DIR: &str = "krotrek";
 const CONFIG_FILE: &str = "config.json";
 const TOKEN_FILE: &str = "api-token";
+const STEAMGRIDDB_KEY_FILE: &str = "steamgriddb-api-key";
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -19,6 +21,12 @@ pub enum ConfigError {
     Json(#[from] serde_json::Error),
     #[error("API URL is invalid: {0}")]
     InvalidApiUrl(String),
+    #[error("automatic discovery interval must be between 15 and 86400 seconds")]
+    InvalidDiscoveryInterval,
+    #[error("discovery location is invalid: {0}")]
+    InvalidDiscoveryLocation(String),
+    #[error("SteamGridDB API key must be 16 to 256 visible ASCII characters")]
+    InvalidSteamGridDbKey,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,15 +85,56 @@ impl AppPaths {
         self.config_dir.join(TOKEN_FILE)
     }
 
+    pub fn steamgriddb_key_file(&self) -> PathBuf {
+        self.config_dir.join(STEAMGRIDDB_KEY_FILE)
+    }
+
     /// Durable, content-addressed achievement artwork retained for offline
-    /// regeneration and future content-hash based synchronization.
+    /// notifications and content-hash based synchronization.
     pub fn achievement_assets_dir(&self) -> PathBuf {
         self.data_dir.join("achievement-assets")
     }
 
     /// Durable per-game catalog exports used for notification metadata.
     pub fn achievement_catalogs_dir(&self) -> PathBuf {
-        self.data_dir.join("achievement-catalogs")
+        self.data_dir.join("games")
+    }
+
+    /// All metadata that belongs exclusively to one Steam application.
+    pub fn game_data_dir(&self, app_id: &str) -> PathBuf {
+        self.data_dir.join("games").join(app_id)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscoveryMode {
+    #[default]
+    Auto,
+    Manual,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DiscoveryLocation {
+    pub id: uuid::Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub path: PathBuf,
+    #[serde(default)]
+    pub mode: DiscoveryMode,
+    #[serde(default)]
+    pub ignored_app_ids: BTreeSet<String>,
+}
+
+impl DiscoveryLocation {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4(),
+            label: None,
+            path: path.into(),
+            mode: DiscoveryMode::Auto,
+            ignored_app_ids: BTreeSet::new(),
+        }
     }
 }
 
@@ -103,7 +152,8 @@ pub struct AppConfig {
     pub onboarding_complete: bool,
     pub paused: bool,
     pub notifications_enabled: bool,
-    pub discovery_roots: Vec<PathBuf>,
+    pub discovery_locations: Vec<DiscoveryLocation>,
+    pub auto_scan_interval_seconds: u64,
 }
 
 impl Default for AppConfig {
@@ -114,7 +164,8 @@ impl Default for AppConfig {
             onboarding_complete: false,
             paused: false,
             notifications_enabled: true,
-            discovery_roots: Vec::new(),
+            discovery_locations: Vec::new(),
+            auto_scan_interval_seconds: 60,
         }
     }
 }
@@ -122,6 +173,31 @@ impl Default for AppConfig {
 impl AppConfig {
     pub fn validate_api_url(&self) -> Result<Url, ConfigError> {
         validate_api_url(&self.server_url, self.allow_insecure_http)
+    }
+
+    pub fn validate_discovery(&self) -> Result<(), ConfigError> {
+        if !(15..=86_400).contains(&self.auto_scan_interval_seconds) {
+            return Err(ConfigError::InvalidDiscoveryInterval);
+        }
+        let mut ids = BTreeSet::new();
+        for location in &self.discovery_locations {
+            if location.path.as_os_str().is_empty() || !location.path.is_absolute() {
+                return Err(ConfigError::InvalidDiscoveryLocation(
+                    "paths must be absolute and nonempty".to_owned(),
+                ));
+            }
+            if !ids.insert(location.id) {
+                return Err(ConfigError::InvalidDiscoveryLocation(format!(
+                    "duplicate location id {}",
+                    location.id
+                )));
+            }
+            for app_id in &location.ignored_app_ids {
+                crate::models::canonical_steam_app_id(app_id)
+                    .map_err(|error| ConfigError::InvalidDiscoveryLocation(error.to_string()))?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -219,6 +295,54 @@ impl ConfigStore {
         Ok(())
     }
 
+    pub fn load_steamgriddb_key(&self) -> Result<Option<String>, ConfigError> {
+        let path = self.paths.steamgriddb_key_file();
+        match fs::symlink_metadata(&path) {
+            Ok(metadata)
+                if metadata.file_type().is_symlink()
+                    || !metadata.is_file()
+                    || metadata.permissions().mode() & 0o077 != 0 =>
+            {
+                return Err(ConfigError::Io(io::Error::new(
+                    ErrorKind::PermissionDenied,
+                    "SteamGridDB key path must be a regular file",
+                )));
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+            _ => {}
+        }
+        let key = fs::read_to_string(path)?.trim().to_owned();
+        Ok((!key.is_empty()).then_some(key))
+    }
+
+    pub fn save_steamgriddb_key(&self, key: &str) -> Result<(), ConfigError> {
+        if !(16..=256).contains(&key.len()) || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
+            return Err(ConfigError::InvalidSteamGridDbKey);
+        }
+        fs::create_dir_all(&self.paths.config_dir)?;
+        let path = self.paths.steamgriddb_key_file();
+        let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+        let mut file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&temp)?;
+        std::io::Write::write_all(&mut file, key.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(temp, path)?;
+        Ok(())
+    }
+
+    pub fn remove_steamgriddb_key(&self) -> Result<(), ConfigError> {
+        match fs::remove_file(self.paths.steamgriddb_key_file()) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     pub fn load_fallback_token(&self) -> Result<Option<String>, ConfigError> {
         match fs::read_to_string(self.paths.fallback_token_file()) {
             Ok(value) => {
@@ -283,8 +407,35 @@ mod tests {
         );
         assert_eq!(
             paths.achievement_catalogs_dir(),
-            PathBuf::from("/tmp/krotrek-test/data/achievement-catalogs")
+            PathBuf::from("/tmp/krotrek-test/data/games")
         );
+        assert_eq!(
+            paths.game_data_dir("480"),
+            PathBuf::from("/tmp/krotrek-test/data/games/480")
+        );
+    }
+
+    #[test]
+    fn steamgriddb_key_is_owner_only_and_removable() {
+        let root = tempdir().unwrap();
+        let store = ConfigStore::new(AppPaths::with_root(root.path()));
+        assert_eq!(store.load_steamgriddb_key().unwrap(), None);
+        assert!(store.save_steamgriddb_key("too short").is_err());
+        store
+            .save_steamgriddb_key("0123456789abcdef0123456789abcdef")
+            .unwrap();
+        assert_eq!(
+            store.load_steamgriddb_key().unwrap().as_deref(),
+            Some("0123456789abcdef0123456789abcdef")
+        );
+        let mode = fs::metadata(store.paths().steamgriddb_key_file())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+        store.remove_steamgriddb_key().unwrap();
+        assert_eq!(store.load_steamgriddb_key().unwrap(), None);
     }
 
     #[test]
@@ -324,5 +475,17 @@ mod tests {
         let encoded = serde_json::to_value(config).unwrap();
         assert_eq!(encoded["server_url"], "https://krollect.example");
         assert!(encoded.get("api_url").is_none());
+    }
+
+    #[test]
+    fn discovery_defaults_and_interval_are_validated() {
+        let mut config = AppConfig::default();
+        assert_eq!(config.auto_scan_interval_seconds, 60);
+        assert!(config.validate_discovery().is_ok());
+        config.auto_scan_interval_seconds = 14;
+        assert!(matches!(
+            config.validate_discovery(),
+            Err(ConfigError::InvalidDiscoveryInterval)
+        ));
     }
 }

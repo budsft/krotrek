@@ -2,7 +2,7 @@
 set -eu
 
 project_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-version=0.1.2
+version=0.1.3
 architecture=$(dpkg --print-architecture)
 package_root="$project_root/target/debian-package/krotrek_${version}_${architecture}"
 output_dir="$project_root/dist"
@@ -30,7 +30,7 @@ Maintainer: budsft <maintainers@krotrek.invalid>
 Section: utils
 Priority: optional
 Installed-Size: $installed_size
-Depends: libc6, libgcc-s1, libstdc++6, libqt6core6t64, libqt6gui6, libqt6qml6, libqt6quick6, libqt6quickcontrols2-6, qml6-module-org-kde-kirigami, qml6-module-qtquick-controls, qml6-module-qtquick-dialogs, qml6-module-qtquick-layouts
+Depends: libc6, libgcc-s1, libstdc++6, libqt6core6t64, libqt6gui6, libqt6qml6, libqt6quick6, libqt6quickcontrols2-6, qml6-module-org-kde-kirigami, qml6-module-qtquick-controls, qml6-module-qtquick-dialogs, qml6-module-qtquick-layouts, systemd
 Description: lightweight offline game playtime and achievement tracker
  Krotrek records playtime and offline achievement unlocks and synchronizes
  them with a Krollect server. Its Qt/Kirigami settings UI runs on demand while

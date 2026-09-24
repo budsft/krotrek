@@ -26,6 +26,7 @@ use url::Url;
 pub const MAX_CATALOG_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum size accepted for one achievement image.
 pub const MAX_ACHIEVEMENT_ASSET_BYTES: usize = 512 * 1024;
+pub const MAX_GAME_ARTWORK_BYTES: usize = 2 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
 const MAX_ACHIEVEMENTS: usize = 10_000;
 const HOST_BACKOFF: StdDuration = StdDuration::from_millis(100);
@@ -44,6 +45,7 @@ const COMMUNITY_ENDPOINT: &str = "https://steamcommunity.com/stats/{app_id}/achi
 /// request into an arbitrary URL fetch.
 const ALLOWED_HOSTS: &[&str] = &[
     "api.steampowered.com",
+    "store.steampowered.com",
     "steamhunters.com",
     "steamcommunity.com",
     "cdn.cloudflare.steamstatic.com",
@@ -118,7 +120,7 @@ impl CatalogSource {
     }
 }
 
-/// A coarse status used by UI and installers.  Missing icons are represented
+/// A coarse status used by metadata consumers. Missing icons are represented
 /// as `Partial`; a locally generated grayscale icon is represented as
 /// `Degraded`.  `PreviewOnly` is never installable because it has no trusted
 /// API-name mapping.
@@ -145,6 +147,15 @@ pub struct AchievementAssetRef {
     pub source_url: Option<Url>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_path: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameMetadata {
+    pub app_id: SteamAppId,
+    pub title: String,
+    pub cover_url: Option<Url>,
+    pub cover: Option<FetchedAchievementAsset>,
+    pub poster: Option<FetchedAchievementAsset>,
 }
 
 /// Metadata for an image whose bytes have been persisted in the durable data
@@ -280,7 +291,7 @@ impl AchievementCatalog {
 
     /// Render the metadata portion in the format consumed by Goldberg and GBE
     /// Fork.  Runtime state (`earned`, timestamps, and progress) is never
-    /// included, so an installer can merge this object without resetting a
+    /// included, so Krotrek's cached definitions cannot reset a
     /// user's progress.
     pub fn to_goldberg_json(&self) -> Value {
         let mut achievements = Map::new();
@@ -585,6 +596,211 @@ impl CatalogFetcher {
         Err(CatalogError::SourcesUnavailable(failures.join("; ")))
     }
 
+    /// Fetch public Store metadata and a validated header image.  Failure to
+    /// download artwork does not discard the title.
+    pub async fn fetch_game_metadata(
+        &self,
+        app_id: impl AsRef<str>,
+        language: impl AsRef<str>,
+    ) -> Result<GameMetadata, CatalogError> {
+        let app_id = validate_app_id(app_id.as_ref())?;
+        let language = validate_language(language.as_ref())?;
+        let mut url = Url::parse("https://store.steampowered.com/api/appdetails")?;
+        url.query_pairs_mut()
+            .append_pair("appids", &app_id)
+            .append_pair("l", &language);
+        let root: Value = serde_json::from_str(&self.fetch_text(url).await?)?;
+        let entry = root
+            .get(&app_id)
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                CatalogError::InvalidShape("Store response has no app entry".to_owned())
+            })?;
+        if entry.get("success").and_then(Value::as_bool) != Some(true) {
+            return Err(CatalogError::InvalidShape(
+                "Store metadata is unavailable".to_owned(),
+            ));
+        }
+        let data = entry
+            .get("data")
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                CatalogError::InvalidShape("Store response has no data object".to_owned())
+            })?;
+        let title = data
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                CatalogError::InvalidShape("Store response has no game title".to_owned())
+            })?
+            .to_owned();
+        let cover_url = data
+            .get("header_image")
+            .and_then(Value::as_str)
+            .and_then(|value| Url::parse(value).ok())
+            .filter(is_allowed_https_url);
+        let cover = if let Some(url) = &cover_url {
+            match self.fetch_bytes(url.clone(), MAX_GAME_ARTWORK_BYTES).await {
+                Ok((headers, bytes)) => validated_image(&headers, &bytes).ok().map(|mime_type| {
+                    FetchedAchievementAsset {
+                        sha256: hex_digest(&bytes),
+                        mime_type,
+                        size: bytes.len() as u64,
+                        source_url: url.clone(),
+                        bytes,
+                    }
+                }),
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+        let poster = self.fetch_library_capsule(&app_id).await;
+        Ok(GameMetadata {
+            app_id,
+            title,
+            cover_url,
+            cover,
+            poster,
+        })
+    }
+
+    async fn fetch_library_capsule(&self, app_id: &str) -> Option<FetchedAchievementAsset> {
+        for url in steam_library_capsule_urls(app_id) {
+            let Ok((headers, bytes)) = self.fetch_bytes(url.clone(), MAX_GAME_ARTWORK_BYTES).await
+            else {
+                continue;
+            };
+            let Ok(mime_type) = validated_image(&headers, &bytes) else {
+                continue;
+            };
+            if !image_dimensions(&mime_type, &bytes).is_some_and(|(width, height)| height > width) {
+                continue;
+            }
+            return Some(FetchedAchievementAsset {
+                sha256: hex_digest(&bytes),
+                mime_type,
+                size: bytes.len() as u64,
+                source_url: url,
+                bytes,
+            });
+        }
+        None
+    }
+
+    /// Fetch one static community poster or icon for a Steam AppID.
+    /// The key is sent only to the fixed SteamGridDB API origin.
+    pub async fn fetch_steamgriddb_artwork(
+        &self,
+        app_id: impl AsRef<str>,
+        key: &str,
+        icon: bool,
+    ) -> Result<Option<FetchedAchievementAsset>, CatalogError> {
+        let app_id = validate_app_id(app_id.as_ref())?;
+        let kind = if icon { "icons" } else { "grids" };
+        let mut url = Url::parse(&format!(
+            "https://www.steamgriddb.com/api/v2/{kind}/steam/{app_id}"
+        ))?;
+        {
+            let mut query = url.query_pairs_mut();
+            query.append_pair("types", "static");
+            query.append_pair("nsfw", "false");
+            query.append_pair("humor", "false");
+            query.append_pair("epilepsy", "false");
+            if !icon {
+                query.append_pair("dimensions", "600x900");
+            }
+        }
+        let api_client = reqwest::Client::builder()
+            .connect_timeout(StdDuration::from_secs(10))
+            .timeout(StdDuration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent(concat!("krotrek/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|error| CatalogError::Transport {
+                url: "SteamGridDB API".to_owned(),
+                message: error.to_string(),
+            })?;
+        self.wait_for_host(&url).await;
+        let response = api_client
+            .get(url.clone())
+            .bearer_auth(key)
+            .send()
+            .await
+            .map_err(|error| CatalogError::Transport {
+                url: url.to_string(),
+                message: error.to_string(),
+            })?;
+        if response.status().as_u16() == 404 {
+            return Ok(None);
+        }
+        if !response.status().is_success() {
+            return Err(CatalogError::HttpStatus {
+                url: url.to_string(),
+                status: response.status().as_u16(),
+            });
+        }
+        if response
+            .content_length()
+            .is_some_and(|size| size > 512 * 1024)
+        {
+            return Err(CatalogError::ResponseTooLarge {
+                url: url.to_string(),
+                limit: 512 * 1024,
+            });
+        }
+        let mut body = Vec::new();
+        let mut stream = response.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|error| CatalogError::Transport {
+                url: url.to_string(),
+                message: error.to_string(),
+            })?;
+            if body.len().saturating_add(chunk.len()) > 512 * 1024 {
+                return Err(CatalogError::ResponseTooLarge {
+                    url: url.to_string(),
+                    limit: 512 * 1024,
+                });
+            }
+            body.extend_from_slice(&chunk);
+        }
+        let root: Value = serde_json::from_slice(&body)?;
+        let image_url = root
+            .get("data")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item.get("url").and_then(Value::as_str))
+            .filter_map(|value| Url::parse(value).ok())
+            .find(is_allowed_steamgriddb_image_url);
+        let Some(image_url) = image_url else {
+            return Ok(None);
+        };
+        let (headers, bytes) = self
+            .fetch_bytes(image_url.clone(), MAX_GAME_ARTWORK_BYTES)
+            .await?;
+        let mime_type = validated_image(&headers, &bytes)?;
+        if !image_dimensions(&mime_type, &bytes).is_some_and(|(width, height)| {
+            width > 0
+                && if icon {
+                    width == height
+                } else {
+                    height > width
+                }
+        }) {
+            return Ok(None);
+        }
+        Ok(Some(FetchedAchievementAsset {
+            sha256: hex_digest(&bytes),
+            mime_type,
+            size: bytes.len() as u64,
+            source_url: image_url,
+            bytes,
+        }))
+    }
+
     /// Fetch metadata, falling back to a previously exported compatible local
     /// `achievements.json` when all network providers fail.
     pub async fn fetch_with_local_fallback(
@@ -806,6 +1022,20 @@ pub fn steam_icon_urls(app_id: &str, icon_identifier: &str) -> Vec<Url> {
     .collect()
 }
 
+fn steam_library_capsule_urls(app_id: &str) -> Vec<Url> {
+    if canonical_steam_app_id(app_id).is_err() {
+        return Vec::new();
+    }
+    [
+        "https://cdn.cloudflare.steamstatic.com/steam/apps/",
+        "https://shared.akamai.steamstatic.com/steam/apps/",
+        "https://steamcdn-a.akamaihd.net/steam/apps/",
+    ]
+    .iter()
+    .filter_map(|prefix| Url::parse(&format!("{prefix}{app_id}/library_600x900.jpg")).ok())
+    .collect()
+}
+
 fn is_icon_hash(value: &str) -> bool {
     (8..=128).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
@@ -836,7 +1066,26 @@ fn is_allowed_https_url(url: &Url) -> bool {
             ALLOWED_HOSTS
                 .iter()
                 .any(|allowed| host.eq_ignore_ascii_case(allowed))
+                || is_allowed_steamgriddb_image_url(url)
         })
+}
+fn is_allowed_steamgriddb_image_url(url: &Url) -> bool {
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    match url.host_str() {
+        Some("cdn2.steamgriddb.com" | "cdn.steamgriddb.com") => ["/grid/", "/icon/", "/thumb/"]
+            .iter()
+            .any(|prefix| url.path().starts_with(prefix)),
+        Some("s3.amazonaws.com") => [
+            "/steamgriddb/grid/",
+            "/steamgriddb/icon/",
+            "/steamgriddb/thumb/",
+        ]
+        .iter()
+        .any(|prefix| url.path().starts_with(prefix)),
+        _ => false,
+    }
 }
 
 /// Exposed for tests and callers that construct source URLs themselves.
@@ -2347,6 +2596,18 @@ mod tests {
         ));
         assert!(!url_is_allowed(
             &Url::parse("https://user:pass@api.steampowered.com/x").unwrap()
+        ));
+        assert!(url_is_allowed(
+            &Url::parse("https://cdn2.steamgriddb.com/grid/asset.png").unwrap()
+        ));
+        assert!(url_is_allowed(
+            &Url::parse("https://s3.amazonaws.com/steamgriddb/icon/asset.png").unwrap()
+        ));
+        assert!(!url_is_allowed(
+            &Url::parse("https://s3.amazonaws.com/other-bucket/icon/asset.png").unwrap()
+        ));
+        assert!(!url_is_allowed(
+            &Url::parse("https://cdn2.steamgriddb.com/private/asset.png").unwrap()
         ));
     }
 

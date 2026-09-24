@@ -5,7 +5,6 @@
 //! status.  It has no process watcher, achievement parser, or polling loop of
 //! its own beyond the visible window's inexpensive status refresh.
 
-mod achievement_setup;
 mod client;
 mod credentials;
 
@@ -29,6 +28,9 @@ mod ffi {
         #[qproperty(QString, profiles_json)]
         #[qproperty(QString, candidates_json)]
         #[qproperty(QString, discovery_json)]
+        #[qproperty(QString, library_json)]
+        #[qproperty(QString, discovery_settings_json)]
+        #[qproperty(QString, selected_game_json)]
         #[qproperty(QString, error_message)]
         #[qproperty(QString, server_url)]
         #[qproperty(QString, last_sync_error)]
@@ -37,14 +39,12 @@ mod ffi {
         #[qproperty(bool, allow_insecure_http)]
         #[qproperty(bool, notifications_enabled)]
         #[qproperty(bool, token_configured)]
+        #[qproperty(bool, steamgriddb_key_configured)]
         #[qproperty(i32, pending_sessions)]
         #[qproperty(i32, pending_achievements)]
         #[qproperty(i32, pending_catalogs)]
         #[qproperty(i32, pending_assets)]
-        #[qproperty(bool, setup_busy)]
-        #[qproperty(QString, setup_result_json)]
-        #[qproperty(QString, setup_progress)]
-        #[qproperty(QString, setup_inspection_json)]
+        #[qproperty(QString, emulator_inspection_json)]
         type KrotrekClient = super::ClientRust;
 
         #[qinvokable]
@@ -57,6 +57,38 @@ mod ffi {
         fn update_profile(self: Pin<&mut KrotrekClient>, profile_json: QString);
         #[qinvokable]
         fn remove_profile(self: Pin<&mut KrotrekClient>, app_id: QString);
+        #[qinvokable]
+        fn load_library_game(self: Pin<&mut KrotrekClient>, profile_id: QString);
+        #[qinvokable]
+        fn save_game_install_path(
+            self: Pin<&mut KrotrekClient>,
+            profile_id: QString,
+            path: QString,
+        );
+        #[qinvokable]
+        fn upsert_discovery_location(self: Pin<&mut KrotrekClient>, location_json: QString);
+        #[qinvokable]
+        fn remove_discovery_location(self: Pin<&mut KrotrekClient>, location_id: QString);
+        #[qinvokable]
+        fn scan_discovery_location(self: Pin<&mut KrotrekClient>, location_id: QString);
+        #[qinvokable]
+        fn scan_all_discovery_locations(self: Pin<&mut KrotrekClient>);
+        #[qinvokable]
+        fn save_scan_interval(self: Pin<&mut KrotrekClient>, seconds: i32);
+        #[qinvokable]
+        fn restore_ignored_game(
+            self: Pin<&mut KrotrekClient>,
+            location_id: QString,
+            app_id: QString,
+        );
+        #[qinvokable]
+        fn refresh_game_metadata(self: Pin<&mut KrotrekClient>, app_id: QString);
+        #[qinvokable]
+        fn bind_profile_process(
+            self: Pin<&mut KrotrekClient>,
+            profile_id: QString,
+            matcher_json: QString,
+        );
         #[qinvokable]
         fn rescan(self: Pin<&mut KrotrekClient>, app_id: QString);
         #[qinvokable]
@@ -75,28 +107,11 @@ mod ffi {
         #[qinvokable]
         fn enable_service(self: Pin<&mut KrotrekClient>) -> bool;
         #[qinvokable]
-        fn inspect_achievement_target(self: Pin<&mut KrotrekClient>, path: QString);
+        fn save_steamgriddb_key(self: Pin<&mut KrotrekClient>, key: QString) -> bool;
         #[qinvokable]
-        fn fetch_achievement_catalog(
-            self: Pin<&mut KrotrekClient>,
-            app_id: QString,
-            language: QString,
-            path: QString,
-            emulator: QString,
-            attach_profile: bool,
-        );
+        fn remove_steamgriddb_key(self: Pin<&mut KrotrekClient>) -> bool;
         #[qinvokable]
-        fn install_achievement_catalog(
-            self: Pin<&mut KrotrekClient>,
-            app_id: QString,
-            language: QString,
-            path: QString,
-            emulator: QString,
-        );
-        #[qinvokable]
-        fn poll_achievement_setup(self: Pin<&mut KrotrekClient>);
-        #[qinvokable]
-        fn invalidate_achievement_setup(self: Pin<&mut KrotrekClient>);
+        fn inspect_game_folder(self: Pin<&mut KrotrekClient>, path: QString);
     }
 }
 
@@ -129,6 +144,10 @@ impl ffi::KrotrekClient {
                     .set_status_json(qstring(&snapshot.status_json));
                 this.as_mut()
                     .set_profiles_json(qstring(&snapshot.profiles_json));
+                this.as_mut()
+                    .set_library_json(qstring(&snapshot.library_json));
+                this.as_mut()
+                    .set_discovery_settings_json(qstring(&snapshot.discovery_settings_json));
                 this.as_mut()
                     .set_candidates_json(qstring(&snapshot.candidates_json));
                 this.as_mut().set_connected(snapshot.connected);
@@ -196,6 +215,118 @@ impl ffi::KrotrekClient {
     fn remove_profile(mut self: Pin<&mut Self>, app_id: QString) {
         let result = self.as_mut().rust_mut().remove_profile(&string(&app_id));
         match result {
+            Ok(()) => self.as_mut().refresh(),
+            Err(message) => self.as_mut().set_error(message),
+        }
+    }
+
+    fn load_library_game(mut self: Pin<&mut Self>, profile_id: QString) {
+        match self
+            .as_mut()
+            .rust_mut()
+            .load_library_game(&string(&profile_id))
+        {
+            Ok(json) => {
+                self.as_mut().set_selected_game_json(qstring(&json));
+                self.as_mut().clear_error();
+            }
+            Err(message) => self.as_mut().set_error(message),
+        }
+    }
+
+    fn save_game_install_path(mut self: Pin<&mut Self>, profile_id: QString, path: QString) {
+        match self
+            .as_mut()
+            .rust_mut()
+            .save_game_install_path(&string(&profile_id), &string(&path))
+        {
+            Ok(json) => {
+                self.as_mut().set_selected_game_json(qstring(&json));
+                self.as_mut().clear_error();
+                self.as_mut().refresh();
+            }
+            Err(message) => self.as_mut().set_error(message),
+        }
+    }
+
+    fn upsert_discovery_location(mut self: Pin<&mut Self>, location_json: QString) {
+        match self
+            .as_mut()
+            .rust_mut()
+            .upsert_discovery_location(&string(&location_json))
+        {
+            Ok(_) => self.as_mut().refresh(),
+            Err(message) => self.as_mut().set_error(message),
+        }
+    }
+
+    fn remove_discovery_location(mut self: Pin<&mut Self>, location_id: QString) {
+        match self
+            .as_mut()
+            .rust_mut()
+            .remove_discovery_location(&string(&location_id))
+        {
+            Ok(()) => self.as_mut().refresh(),
+            Err(message) => self.as_mut().set_error(message),
+        }
+    }
+
+    fn scan_discovery_location(mut self: Pin<&mut Self>, location_id: QString) {
+        match self
+            .as_mut()
+            .rust_mut()
+            .scan_discovery_location(&string(&location_id))
+        {
+            Ok(()) => self.as_mut().refresh(),
+            Err(message) => self.as_mut().set_error(message),
+        }
+    }
+
+    fn scan_all_discovery_locations(mut self: Pin<&mut Self>) {
+        match self.as_mut().rust_mut().scan_all_discovery_locations() {
+            Ok(()) => self.as_mut().refresh(),
+            Err(message) => self.as_mut().set_error(message),
+        }
+    }
+
+    fn save_scan_interval(mut self: Pin<&mut Self>, seconds: i32) {
+        let result = u64::try_from(seconds)
+            .map_err(|_| "scan interval cannot be negative".to_owned())
+            .and_then(|seconds| self.as_mut().rust_mut().save_scan_interval(seconds));
+        match result {
+            Ok(()) => self.as_mut().refresh(),
+            Err(message) => self.as_mut().set_error(message),
+        }
+    }
+
+    fn restore_ignored_game(mut self: Pin<&mut Self>, location_id: QString, app_id: QString) {
+        match self
+            .as_mut()
+            .rust_mut()
+            .restore_ignored_game(&string(&location_id), &string(&app_id))
+        {
+            Ok(()) => self.as_mut().refresh(),
+            Err(message) => self.as_mut().set_error(message),
+        }
+    }
+
+    fn refresh_game_metadata(mut self: Pin<&mut Self>, app_id: QString) {
+        match self
+            .as_mut()
+            .rust_mut()
+            .refresh_game_metadata(&string(&app_id))
+        {
+            Ok(()) => self.as_mut().refresh(),
+            Err(message) => self.as_mut().set_error(message),
+        }
+    }
+
+    fn bind_profile_process(mut self: Pin<&mut Self>, profile_id: QString, matcher_json: QString) {
+        match self
+            .as_mut()
+            .rust_mut()
+            .bind_profile_process(&string(&profile_id), &string(&matcher_json))
+        {
             Ok(()) => self.as_mut().refresh(),
             Err(message) => self.as_mut().set_error(message),
         }
@@ -280,6 +411,34 @@ impl ffi::KrotrekClient {
         }
     }
 
+    fn save_steamgriddb_key(mut self: Pin<&mut Self>, key: QString) -> bool {
+        match self.as_mut().rust_mut().save_steamgriddb_key(&string(&key)) {
+            Ok(()) => {
+                self.as_mut().set_steamgriddb_key_configured(true);
+                self.as_mut().clear_error();
+                true
+            }
+            Err(message) => {
+                self.as_mut().set_error(message);
+                false
+            }
+        }
+    }
+
+    fn remove_steamgriddb_key(mut self: Pin<&mut Self>) -> bool {
+        match self.as_mut().rust_mut().remove_steamgriddb_key() {
+            Ok(()) => {
+                self.as_mut().set_steamgriddb_key_configured(false);
+                self.as_mut().clear_error();
+                true
+            }
+            Err(message) => {
+                self.as_mut().set_error(message);
+                false
+            }
+        }
+    }
+
     fn enable_service(mut self: Pin<&mut Self>) -> bool {
         match self.as_mut().rust_mut().enable_service() {
             Ok(()) => {
@@ -293,137 +452,22 @@ impl ffi::KrotrekClient {
         }
     }
 
-    fn inspect_achievement_target(mut self: Pin<&mut Self>, path: QString) {
-        match self
-            .as_mut()
-            .rust_mut()
-            .inspect_achievement_target(&string(&path))
-        {
+    fn inspect_game_folder(mut self: Pin<&mut Self>, path: QString) {
+        match self.as_mut().rust_mut().inspect_game_folder(&string(&path)) {
             Ok(json) => {
-                self.as_mut().set_setup_inspection_json(qstring(&json));
+                self.as_mut().set_emulator_inspection_json(qstring(&json));
                 self.as_mut().clear_error();
             }
             Err(message) => self.as_mut().set_error(message),
         }
-    }
-
-    fn fetch_achievement_catalog(
-        mut self: Pin<&mut Self>,
-        app_id: QString,
-        language: QString,
-        path: QString,
-        emulator: QString,
-        attach_profile: bool,
-    ) {
-        let result = self.as_mut().rust_mut().start_achievement_fetch(
-            &string(&app_id),
-            &string(&language),
-            &string(&path),
-            &string(&emulator),
-            attach_profile,
-        );
-        match result {
-            Ok(()) => {
-                self.as_mut().set_setup_busy(true);
-                self.as_mut()
-                    .set_setup_progress(qstring("Fetching public achievement metadata and icons…"));
-                self.as_mut().set_setup_result_json(qstring("{}"));
-                self.as_mut().clear_error();
-            }
-            Err(message) => self.as_mut().set_error(message),
-        }
-    }
-
-    fn install_achievement_catalog(
-        mut self: Pin<&mut Self>,
-        app_id: QString,
-        language: QString,
-        path: QString,
-        emulator: QString,
-    ) {
-        let result = self.as_mut().rust_mut().start_achievement_install(
-            &string(&app_id),
-            &string(&language),
-            &string(&path),
-            &string(&emulator),
-        );
-        match result {
-            Ok(()) => {
-                self.as_mut().set_setup_busy(true);
-                self.as_mut()
-                    .set_setup_progress(qstring("Backing up and installing achievement metadata…"));
-                self.as_mut().clear_error();
-            }
-            Err(message) => self.as_mut().set_error(message),
-        }
-    }
-
-    fn poll_achievement_setup(mut self: Pin<&mut Self>) {
-        let completion = self.as_mut().rust_mut().poll_achievement_setup();
-        let Some(completion) = completion else {
-            return;
-        };
-        self.as_mut().set_setup_busy(false);
-        self.as_mut().set_setup_progress(qstring(""));
-        match completion {
-            achievement_setup::SetupCompletion::Catalog {
-                result_json,
-                definition_path,
-                ..
-            } => {
-                let app_id = serde_json::from_str::<serde_json::Value>(&result_json)
-                    .ok()
-                    .and_then(|value| {
-                        value
-                            .get("catalog")?
-                            .get("app_id")?
-                            .as_str()
-                            .map(str::to_owned)
-                    });
-                let (attach_profile, connected) = {
-                    let rust = self.as_mut().rust_mut();
-                    (rust.setup_attach_profile, rust.connected)
-                };
-                if attach_profile && connected {
-                    if let Some(app_id) = app_id {
-                        let definition = definition_path.to_string_lossy().into_owned();
-                        if let Err(message) = self
-                            .as_mut()
-                            .rust_mut()
-                            .attach_definition_catalog(&app_id, &definition)
-                        {
-                            self.as_mut().set_error(message);
-                        } else {
-                            self.as_mut().clear_error();
-                        }
-                    }
-                } else {
-                    self.as_mut().clear_error();
-                }
-                self.as_mut().set_setup_result_json(qstring(&result_json));
-            }
-            achievement_setup::SetupCompletion::Installed { result_json } => {
-                self.as_mut().set_setup_result_json(qstring(&result_json));
-                self.as_mut().clear_error();
-            }
-            achievement_setup::SetupCompletion::Failed {
-                result_json,
-                message,
-            } => {
-                self.as_mut().set_setup_result_json(qstring(&result_json));
-                self.as_mut().set_error(message);
-            }
-        }
-    }
-
-    fn invalidate_achievement_setup(mut self: Pin<&mut Self>) {
-        self.as_mut().rust_mut().invalidate_achievement_setup();
-        self.as_mut().set_setup_result_json(qstring("{}"));
     }
 }
 
 fn main() {
     let mut app = QGuiApplication::new();
+    app.pin_mut().set_organization_name(&qstring("budsft"));
+    app.pin_mut().set_organization_domain(&qstring("github.io"));
+    app.pin_mut().set_application_name(&qstring("Krotrek"));
     let mut engine = QQmlApplicationEngine::new();
     engine.pin_mut().load(&QUrl::from(
         "qrc:/qt/qml/io/github/budsft/krotrek/qml/Main.qml",

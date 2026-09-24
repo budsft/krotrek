@@ -13,7 +13,7 @@ use krotrek_core::tracking::{
     AchievementObservation as ParsedAchievementObservation, AchievementParser, ParseError,
     ProcScanner, SessionEvent, SessionTracker,
 };
-use krotrek_core::{AchievementObservation, AchievementParserKind, StoredProfile};
+use krotrek_core::{AchievementObservation, AchievementParserKind, SourceHealth, StoredProfile};
 use notify::{Config, RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -383,6 +383,12 @@ impl Observer {
                             &fingerprint,
                             None,
                         );
+                        let _ = database.set_source_health(
+                            profile.id,
+                            &source.state_path,
+                            SourceHealth::Healthy,
+                            None,
+                        );
                     }
                 }
                 Err(error) => {
@@ -396,6 +402,23 @@ impl Observer {
                             profile.id,
                             &source.state_path,
                             "",
+                            Some(&error.to_string()),
+                        );
+                        let health = if source_is_missing(&error) {
+                            if source.state_path.parent().is_some_and(Path::is_dir) {
+                                SourceHealth::Waiting
+                            } else {
+                                SourceHealth::Missing
+                            }
+                        } else if matches!(&error, ParseError::Io(_)) {
+                            SourceHealth::Unreadable
+                        } else {
+                            SourceHealth::ParseError
+                        };
+                        let _ = database.set_source_health(
+                            profile.id,
+                            &source.state_path,
+                            health,
                             Some(&error.to_string()),
                         );
                     }

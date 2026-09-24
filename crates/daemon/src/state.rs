@@ -9,7 +9,7 @@ use krotrek_core::{
     GameProfile, SyncClient, SyncError, SyncState, SyncStatus,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -53,17 +53,22 @@ impl Default for DaemonStatus {
 
 pub struct DaemonState {
     pub(crate) db: Arc<Mutex<Database>>,
-    paths: AppPaths,
-    config_store: ConfigStore,
-    config: RwLock<AppConfig>,
+    pub(crate) paths: AppPaths,
+    pub(crate) config_store: ConfigStore,
+    pub(crate) config: RwLock<AppConfig>,
     notifier: Notifier,
-    catalog_fetcher: CatalogFetcher,
+    pub(crate) catalog_fetcher: CatalogFetcher,
     sync_client: RwLock<Option<SyncClient>>,
     paused: AtomicBool,
     last_error: RwLock<Option<String>>,
     pending_rescans: Mutex<HashSet<String>>,
     sync_gate: AsyncMutex<()>,
     sync_wakeup: Notify,
+    pub(crate) pending_discovery_scans: Mutex<HashSet<Uuid>>,
+    pub(crate) discovery_wakeup: Notify,
+    pub(crate) discovery_gate: AsyncMutex<()>,
+    metadata_gates: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
+    pub(crate) metadata_fetch_gate: AsyncMutex<()>,
 }
 
 impl DaemonState {
@@ -73,6 +78,7 @@ impl DaemonState {
         database: Database,
         session_connection: Connection,
     ) -> Result<Arc<Self>> {
+        config.validate_discovery()?;
         let config_store = ConfigStore::new(paths.clone());
         let sync_client = make_sync_client(&config_store, &config);
         let catalog_fetcher = CatalogFetcher::new()?;
@@ -89,6 +95,11 @@ impl DaemonState {
             pending_rescans: Mutex::new(HashSet::new()),
             sync_gate: AsyncMutex::new(()),
             sync_wakeup: Notify::new(),
+            discovery_gate: AsyncMutex::new(()),
+            pending_discovery_scans: Mutex::new(HashSet::new()),
+            discovery_wakeup: Notify::new(),
+            metadata_gates: Mutex::new(HashMap::new()),
+            metadata_fetch_gate: AsyncMutex::new(()),
         }))
     }
 
@@ -178,13 +189,46 @@ impl DaemonState {
         Ok(())
     }
 
-    pub fn remove_profile(&self, profile_id: &str) -> Result<bool> {
+    pub fn set_game_install_path(&self, profile_id: &str, path: &str) -> Result<()> {
         let profile_id = Uuid::parse_str(profile_id)?;
-        Ok(self
+        let path = (!path.trim().is_empty()).then(|| Path::new(path));
+        self.db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?
+            .set_game_install_path(profile_id, path)?;
+        Ok(())
+    }
+
+    pub fn bind_profile_process_json(&self, profile_id: &str, matcher_json: &str) -> Result<()> {
+        let profile_id = Uuid::parse_str(profile_id)?;
+        let matcher: krotrek_core::ProcessMatcher = serde_json::from_str(matcher_json)?;
+        let mut stored = self
             .db
             .lock()
             .map_err(|_| anyhow!("database lock is poisoned"))?
-            .remove_profile(profile_id)?)
+            .profile(profile_id)?
+            .ok_or_else(|| anyhow!("library game does not exist"))?;
+        stored.profile.matchers = vec![matcher];
+        self.db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?
+            .upsert_profile(&stored.profile)?;
+        Ok(())
+    }
+
+    pub async fn remove_profile(&self, profile_id: &str) -> Result<bool> {
+        self.remove_and_ignore(profile_id).await
+    }
+
+    pub(crate) fn metadata_gate(&self, app_id: &str) -> Result<Arc<AsyncMutex<()>>> {
+        let mut gates = self
+            .metadata_gates
+            .lock()
+            .map_err(|_| anyhow!("metadata gate lock is poisoned"))?;
+        Ok(gates
+            .entry(app_id.to_owned())
+            .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+            .clone())
     }
 
     pub fn set_paused(&self, paused: bool) -> Result<()> {
@@ -462,7 +506,7 @@ impl DaemonState {
 
         // Catalog definitions can retain a public source URL even if the
         // local content-addressed file has been removed. Fetch through the
-        // same bounded, signature-validating Steam client used by setup and
+        // bounded, signature-validating Steam metadata client and
         // put the recovered bytes back in Krotrek's durable cache.
         let identifier = url::Url::parse(&source_url)
             .ok()?
