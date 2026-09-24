@@ -101,6 +101,17 @@ Kirigami.ScrollablePage {
             font.family: "monospace"
             Accessible.name: qsTr("Raw daemon status JSON")
         }
+        Kirigami.Heading { text: qsTr("Discovery diagnostics"); level: 2 }
+        Controls.TextArea {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 220
+            readOnly: true
+            selectByMouse: true
+            wrapMode: TextEdit.WrapAnywhere
+            text: page.client ? page.client.discovery_settings_json : ""
+            font.family: "monospace"
+            Accessible.name: qsTr("Discovery settings and scan diagnostics JSON")
+        }
         Controls.Label {
             Layout.fillWidth: true
             wrapMode: Text.WordWrap

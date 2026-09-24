@@ -41,6 +41,9 @@ pub struct DiscoveredSource {
     /// file has not been created yet. The observer can still watch the parent.
     #[serde(default = "default_true")]
     pub runtime_exists: bool,
+    /// The Wine/Proton prefix that produced this runtime source when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix_path: Option<PathBuf>,
 }
 
 fn default_true() -> bool {
@@ -63,9 +66,32 @@ pub struct DiscoveryReport {
     /// related Wine/Proton prefixes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub searched_roots: Vec<PathBuf>,
+    #[serde(default)]
+    pub directories_examined: usize,
+    #[serde(default)]
+    pub truncated: bool,
 }
 
 const MAX_DISCOVERY_DEPTH: usize = 16;
+const MAX_DISCOVERY_ENTRIES: usize = 20_000;
+
+#[derive(Default)]
+struct WalkBudget {
+    entries: usize,
+    directories: usize,
+    truncated: bool,
+}
+
+impl WalkBudget {
+    fn visit_entry(&mut self) -> bool {
+        if self.entries >= MAX_DISCOVERY_ENTRIES {
+            self.truncated = true;
+            return false;
+        }
+        self.entries += 1;
+        true
+    }
+}
 
 /// Scan one selected root.
 pub fn discover_selected_root(root: &Path) -> io::Result<Vec<DiscoveredSource>> {
@@ -77,8 +103,7 @@ pub fn discover_selected_root(root: &Path) -> io::Result<Vec<DiscoveredSource>> 
         ));
     }
 
-    let mut found = Vec::new();
-    walk_selected_root(&root, 0, &mut found);
+    let (mut found, _) = discover_canonical_root(&root);
     found.sort_by(|left, right| {
         left.app_id
             .cmp(&right.app_id)
@@ -90,14 +115,32 @@ pub fn discover_selected_root(root: &Path) -> io::Result<Vec<DiscoveredSource>> 
     Ok(found)
 }
 
+fn discover_canonical_root(root: &Path) -> (Vec<DiscoveredSource>, WalkBudget) {
+    let mut found = Vec::new();
+    let mut budget = WalkBudget::default();
+    walk_selected_root(root, 0, &mut found, &mut budget);
+    (found, budget)
+}
+
 /// Scan multiple selected roots.  A failed root is reported rather than
 /// aborting discovery for all other roots.
 pub fn discover_selected_roots(roots: &[PathBuf]) -> DiscoveryReport {
     let mut report = DiscoveryReport::default();
     let mut seen_paths = BTreeSet::new();
     for root in roots {
-        match discover_selected_root(root) {
-            Ok(sources) => {
+        match fs::canonicalize(root) {
+            Ok(canonical) if canonical.is_dir() => {
+                if let Err(error) = fs::read_dir(&canonical) {
+                    report.issues.push(DiscoveryIssue {
+                        root: root.clone(),
+                        error: error.to_string(),
+                    });
+                    continue;
+                }
+                let (sources, budget) = discover_canonical_root(&canonical);
+                report.searched_roots.push(canonical);
+                report.directories_examined += budget.directories;
+                report.truncated |= budget.truncated;
                 for source in sources {
                     let key = source.source.runtime_path.to_string_lossy().into_owned();
                     if seen_paths.insert(key) {
@@ -105,6 +148,10 @@ pub fn discover_selected_roots(roots: &[PathBuf]) -> DiscoveryReport {
                     }
                 }
             }
+            Ok(_) => report.issues.push(DiscoveryIssue {
+                root: root.clone(),
+                error: "selected discovery root is not a directory".to_owned(),
+            }),
             Err(error) => report.issues.push(DiscoveryIssue {
                 root: root.clone(),
                 error: error.to_string(),
@@ -182,15 +229,16 @@ fn discover_selected_context_with_home(
     for root in roots {
         report.searched_roots.push(root.clone());
         if looks_like_wine_prefix(&root) {
-            report.sources.extend(discover_wine_prefix(&root));
+            let mut budget = WalkBudget::default();
+            let sources = discover_wine_prefix_bounded(&root, &mut budget);
+            report.directories_examined += budget.directories;
+            report.truncated |= budget.truncated;
+            report.sources.extend(sources);
         } else {
-            match discover_selected_root(&root) {
-                Ok(sources) => report.sources.extend(sources),
-                Err(error) => report.issues.push(DiscoveryIssue {
-                    root,
-                    error: error.to_string(),
-                }),
-            }
+            let (sources, budget) = discover_canonical_root(&root);
+            report.directories_examined += budget.directories;
+            report.truncated |= budget.truncated;
+            report.sources.extend(sources);
         }
     }
     report.sources.sort_by(|left, right| {
@@ -266,19 +314,51 @@ fn faugus_prefixes_for_selection(home: &Path, selected: &Path) -> Vec<PathBuf> {
     prefixes
 }
 
+fn safe_prefix_dir(prefix: &Path, path: &Path) -> bool {
+    let Ok(relative) = path.strip_prefix(prefix) else {
+        return false;
+    };
+    let mut current = prefix.to_path_buf();
+    for component in relative.components() {
+        current.push(component);
+        let Ok(metadata) = fs::symlink_metadata(&current) else {
+            return false;
+        };
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(test)]
 fn discover_wine_prefix(prefix: &Path) -> Vec<DiscoveredSource> {
+    let mut budget = WalkBudget::default();
+    discover_wine_prefix_bounded(prefix, &mut budget)
+}
+
+fn discover_wine_prefix_bounded(prefix: &Path, budget: &mut WalkBudget) -> Vec<DiscoveredSource> {
     let users = prefix.join("drive_c/users");
+    if !safe_prefix_dir(prefix, &users) {
+        return Vec::new();
+    }
     let Ok(entries) = fs::read_dir(users) else {
         return Vec::new();
     };
+    budget.directories += 1;
     let mut found = Vec::new();
     for entry in entries.flatten() {
+        if !budget.visit_entry() {
+            break;
+        }
         if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             continue;
         }
         let user = entry.path();
         for base in [user.join("AppData/Roaming"), user.join("AppData/Local")] {
-            found.extend(scan_custom_json_layouts(&base));
+            if safe_prefix_dir(prefix, &base) {
+                found.extend(scan_custom_json_layouts(&base, budget));
+            }
         }
         for layout in [
             user.join("AppData/Roaming/Goldberg SteamEmu Saves"),
@@ -288,21 +368,37 @@ fn discover_wine_prefix(prefix: &Path) -> Vec<DiscoveredSource> {
             user.join("Documents/Steam/CODEX"),
             user.join("Documents/Steam/RUNE"),
         ] {
+            if !safe_prefix_dir(prefix, &layout) {
+                continue;
+            }
             let Some((parser, runtime_name, detection)) = known_layout(&layout) else {
                 continue;
             };
-            found.extend(scan_known_layout(&layout, parser, runtime_name, detection));
+            found.extend(scan_known_layout(
+                &layout,
+                parser,
+                runtime_name,
+                detection,
+                budget,
+            ));
         }
+    }
+    for source in &mut found {
+        source.prefix_path = Some(prefix.to_path_buf());
     }
     found
 }
 
-fn scan_custom_json_layouts(base: &Path) -> Vec<DiscoveredSource> {
+fn scan_custom_json_layouts(base: &Path, budget: &mut WalkBudget) -> Vec<DiscoveredSource> {
     let Ok(roots) = fs::read_dir(base) else {
         return Vec::new();
     };
+    budget.directories += 1;
     let mut sources = Vec::new();
     for root in roots.flatten() {
+        if !budget.visit_entry() {
+            break;
+        }
         if !root.file_type().is_ok_and(|kind| kind.is_dir()) {
             continue;
         }
@@ -313,7 +409,11 @@ fn scan_custom_json_layouts(base: &Path) -> Vec<DiscoveredSource> {
         let Ok(apps) = fs::read_dir(&root) else {
             continue;
         };
+        budget.directories += 1;
         for app in apps.flatten() {
+            if !budget.visit_entry() {
+                break;
+            }
             if !app.file_type().is_ok_and(|kind| kind.is_dir()) {
                 continue;
             }
@@ -333,19 +433,38 @@ fn scan_custom_json_layouts(base: &Path) -> Vec<DiscoveredSource> {
                 },
                 detection: "custom GBE-compatible save root".to_owned(),
                 runtime_exists: true,
+                prefix_path: None,
             });
         }
     }
     sources
 }
 
-fn walk_selected_root(dir: &Path, depth: usize, found: &mut Vec<DiscoveredSource>) {
-    if depth > MAX_DISCOVERY_DEPTH {
+fn walk_selected_root(
+    dir: &Path,
+    depth: usize,
+    found: &mut Vec<DiscoveredSource>,
+    budget: &mut WalkBudget,
+) {
+    if depth > MAX_DISCOVERY_DEPTH || budget.entries >= MAX_DISCOVERY_ENTRIES {
+        budget.truncated = true;
+        return;
+    }
+    budget.directories += 1;
+
+    if looks_like_wine_prefix(dir) {
+        found.extend(discover_wine_prefix_bounded(dir, budget));
         return;
     }
 
     if let Some((parser, runtime_name, detection)) = known_layout(dir) {
-        found.extend(scan_known_layout(dir, parser, runtime_name, detection));
+        found.extend(scan_known_layout(
+            dir,
+            parser,
+            runtime_name,
+            detection,
+            budget,
+        ));
         // Do not recurse into a known layout's app folders: their contents can
         // be large and no nested layout is meaningful there.
         return;
@@ -354,7 +473,7 @@ fn walk_selected_root(dir: &Path, depth: usize, found: &mut Vec<DiscoveredSource
     // A selected root can itself be the app-id directory.  This is useful
     // when a user picks a single save folder in a file chooser.
     if depth == 0 {
-        if let Some(candidate) = direct_app_directory(dir) {
+        if let Some(candidate) = direct_app_directory(dir, budget) {
             found.extend(candidate);
         }
     }
@@ -363,13 +482,16 @@ fn walk_selected_root(dir: &Path, depth: usize, found: &mut Vec<DiscoveredSource
         return;
     };
     for entry in entries.flatten() {
+        if !budget.visit_entry() {
+            break;
+        }
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
         // Do not follow symlinked directories.  The selected-root boundary is
         // an important safety and predictability guarantee.
         if file_type.is_dir() {
-            walk_selected_root(&entry.path(), depth + 1, found);
+            walk_selected_root(&entry.path(), depth + 1, found, budget);
         }
     }
 }
@@ -415,12 +537,17 @@ fn scan_known_layout(
     parser: AchievementParser,
     runtime_name: &str,
     detection: &str,
+    budget: &mut WalkBudget,
 ) -> Vec<DiscoveredSource> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
+    budget.directories += 1;
     let mut sources = Vec::new();
     for entry in entries.flatten() {
+        if !budget.visit_entry() {
+            break;
+        }
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
@@ -441,31 +568,38 @@ fn scan_known_layout(
             },
             detection: detection.to_string(),
             runtime_exists: is_regular_file(&runtime_path),
+            prefix_path: None,
         });
     }
     sources
 }
 
-fn direct_app_directory(dir: &Path) -> Option<Vec<DiscoveredSource>> {
+fn direct_app_directory(dir: &Path, budget: &mut WalkBudget) -> Option<Vec<DiscoveredSource>> {
     let app_id = canonical_app_id(dir.file_name()?.to_string_lossy().as_ref())?;
-    let file_name = dir.read_dir().ok()?.flatten().find_map(|entry| {
+    let mut file_name = None;
+    for entry in dir.read_dir().ok()?.flatten() {
+        if !budget.visit_entry() {
+            break;
+        }
         let name = entry.file_name();
         if name
             .to_string_lossy()
             .eq_ignore_ascii_case("achievements.json")
             && is_regular_file(&entry.path())
         {
-            Some((AchievementParser::GoldbergJson, entry.path()))
-        } else if name
+            file_name = Some((AchievementParser::GoldbergJson, entry.path()));
+            break;
+        }
+        if name
             .to_string_lossy()
             .eq_ignore_ascii_case("achievements.ini")
             && is_regular_file(&entry.path())
         {
-            Some((AchievementParser::CodexIni, entry.path()))
-        } else {
-            None
+            file_name = Some((AchievementParser::CodexIni, entry.path()));
+            break;
         }
-    })?;
+    }
+    let file_name = file_name?;
     Some(vec![DiscoveredSource {
         app_id,
         source: AchievementSource {
@@ -475,11 +609,12 @@ fn direct_app_directory(dir: &Path) -> Option<Vec<DiscoveredSource>> {
         },
         detection: "selected app directory".to_string(),
         runtime_exists: true,
+        prefix_path: None,
     }])
 }
 
 fn is_regular_file(path: &Path) -> bool {
-    fs::metadata(path)
+    fs::symlink_metadata(path)
         .map(|metadata| metadata.is_file())
         .unwrap_or(false)
 }
@@ -587,6 +722,68 @@ mod tests {
             .source
             .runtime_path
             .ends_with("GSE Saves/588650/achievements.json"));
+        fs::remove_dir_all(prefix).unwrap();
+    }
+
+    #[test]
+    fn discovers_risk_of_rain_returns_from_gse_runtime_without_game_schema() {
+        let container = temp_root();
+        let prefix = container.join("risk-of-rain-returns");
+        touch(&prefix.join("system.reg"));
+        touch(
+            &prefix.join(
+                "drive_c/users/steamuser/AppData/Roaming/GSE Saves/1337520/achievements.json",
+            ),
+        );
+
+        let report = discover_selected_roots(std::slice::from_ref(&container));
+        assert!(report.issues.is_empty());
+        assert!(!report.truncated);
+        let source = report
+            .sources
+            .iter()
+            .find(|source| source.app_id == "1337520")
+            .unwrap();
+        assert_eq!(source.source.parser, AchievementParser::GbeForkJson);
+        assert_eq!(source.prefix_path.as_deref(), Some(prefix.as_path()));
+        assert!(source.runtime_exists);
+        fs::remove_dir_all(container).unwrap();
+    }
+
+    #[test]
+    fn prefix_scan_does_not_follow_a_symlinked_save_root() {
+        let prefix = temp_root();
+        let outside = temp_root();
+        touch(&prefix.join("system.reg"));
+        fs::create_dir_all(prefix.join("drive_c/users/steamuser/AppData")).unwrap();
+        touch(&outside.join("GSE Saves/480/achievements.json"));
+        std::os::unix::fs::symlink(
+            &outside,
+            prefix.join("drive_c/users/steamuser/AppData/Roaming"),
+        )
+        .unwrap();
+
+        let report = discover_selected_roots(std::slice::from_ref(&prefix));
+        assert!(report.sources.is_empty());
+        fs::remove_dir_all(prefix).unwrap();
+        fs::remove_dir_all(outside).unwrap();
+    }
+
+    #[test]
+    fn prefix_appid_enumeration_respects_the_shared_entry_budget() {
+        let prefix = temp_root();
+        touch(&prefix.join("system.reg"));
+        touch(
+            &prefix.join("drive_c/users/steamuser/AppData/Roaming/GSE Saves/480/achievements.json"),
+        );
+        let mut budget = WalkBudget {
+            entries: MAX_DISCOVERY_ENTRIES - 1,
+            ..WalkBudget::default()
+        };
+        let found = discover_wine_prefix_bounded(&prefix, &mut budget);
+        assert!(found.is_empty());
+        assert!(budget.truncated);
+        assert_eq!(budget.entries, MAX_DISCOVERY_ENTRIES);
         fs::remove_dir_all(prefix).unwrap();
     }
 

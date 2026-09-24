@@ -7,12 +7,12 @@
 pub mod catalog;
 pub mod config;
 pub mod db;
-pub mod installer;
+pub mod emulator_inspection;
 pub mod models;
 pub mod sync;
 pub mod tracking;
 
-pub use config::{AppConfig, AppPaths, ConfigError, ConfigStore};
+pub use config::{AppConfig, AppPaths, ConfigError, ConfigStore, DiscoveryLocation, DiscoveryMode};
 pub use db::{Database, DatabaseError, PendingAsset, PendingBatch, PendingCatalog, StoredProfile};
 pub use models::*;
 pub use sync::{SyncClient, SyncError, SyncOutcome};

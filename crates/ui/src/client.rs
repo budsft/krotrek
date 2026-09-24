@@ -7,9 +7,10 @@
 //! HTTP client behind.
 
 use cxx_qt_lib::QString;
-use krotrek_core::{AppConfig, AppPaths, ConfigStore, GameProfile};
+use krotrek_core::emulator_inspection::inspect_target;
+use krotrek_core::{AppConfig, AppPaths, ConfigStore};
 use serde::Deserialize;
-use std::path::PathBuf;
+use std::path::Path;
 use std::process::Command;
 use std::sync::OnceLock;
 use zbus::blocking::{Connection, Proxy};
@@ -78,6 +79,9 @@ pub struct ClientRust {
     pub(crate) profiles_json: QString,
     pub(crate) candidates_json: QString,
     pub(crate) discovery_json: QString,
+    pub(crate) library_json: QString,
+    pub(crate) discovery_settings_json: QString,
+    pub(crate) selected_game_json: QString,
     pub(crate) error_message: QString,
     pub(crate) server_url: QString,
     pub(crate) last_sync_error: QString,
@@ -86,22 +90,20 @@ pub struct ClientRust {
     pub(crate) allow_insecure_http: bool,
     pub(crate) notifications_enabled: bool,
     pub(crate) token_configured: bool,
+    pub(crate) steamgriddb_key_configured: bool,
     pub(crate) pending_sessions: i32,
     pub(crate) pending_achievements: i32,
     pub(crate) pending_catalogs: i32,
     pub(crate) pending_assets: i32,
-    pub(crate) setup_busy: bool,
-    pub(crate) setup_result_json: QString,
-    pub(crate) setup_progress: QString,
-    pub(crate) setup_inspection_json: QString,
-    pub(crate) setup_worker: crate::achievement_setup::SetupWorker,
-    pub(crate) setup_attach_profile: bool,
+    pub(crate) emulator_inspection_json: QString,
 }
 
 #[derive(Debug, Default)]
 pub struct RefreshSnapshot {
     pub status_json: String,
     pub profiles_json: String,
+    pub library_json: String,
+    pub discovery_settings_json: String,
     pub candidates_json: String,
     pub connected: bool,
     pub paused: bool,
@@ -130,6 +132,11 @@ impl Default for ClientRust {
             profiles_json: QString::from("[]"),
             candidates_json: QString::from("[]"),
             discovery_json: QString::from("[]"),
+            library_json: QString::from("[]"),
+            discovery_settings_json: QString::from(
+                "{\"locations\":[],\"auto_scan_interval_seconds\":60,\"scans\":[]}",
+            ),
+            selected_game_json: QString::from("{}"),
             error_message: QString::from(""),
             server_url: QString::from(""),
             last_sync_error: QString::from(""),
@@ -138,16 +145,12 @@ impl Default for ClientRust {
             allow_insecure_http,
             notifications_enabled: true,
             token_configured: false,
+            steamgriddb_key_configured: store.load_steamgriddb_key().ok().flatten().is_some(),
             pending_sessions: 0,
             pending_achievements: 0,
             pending_catalogs: 0,
             pending_assets: 0,
-            setup_busy: false,
-            setup_result_json: QString::from("{}"),
-            setup_progress: QString::from(""),
-            setup_inspection_json: QString::from("{}"),
-            setup_worker: crate::achievement_setup::SetupWorker::default(),
-            setup_attach_profile: false,
+            emulator_inspection_json: QString::from("{}"),
         }
     }
 }
@@ -219,6 +222,37 @@ impl ClientRust {
             .map_err(|error: zbus::Error| ClientError::Daemon(error.to_string()))
     }
 
+    fn unit_method_u64(&mut self, method: &str, argument: u64) -> Result<(), ClientError> {
+        let proxy = self.proxy()?;
+        proxy
+            .call::<_, _, ()>(method, &argument)
+            .map_err(|error: zbus::Error| ClientError::Daemon(error.to_string()))
+    }
+
+    fn bool_method_two_strings(
+        &mut self,
+        method: &str,
+        first: &str,
+        second: &str,
+    ) -> Result<bool, ClientError> {
+        let proxy = self.proxy()?;
+        proxy
+            .call(method, &(first.to_owned(), second.to_owned()))
+            .map_err(|error: zbus::Error| ClientError::Daemon(error.to_string()))
+    }
+
+    fn unit_method_two_strings(
+        &mut self,
+        method: &str,
+        first: &str,
+        second: &str,
+    ) -> Result<(), ClientError> {
+        let proxy = self.proxy()?;
+        proxy
+            .call::<_, _, ()>(method, &(first.to_owned(), second.to_owned()))
+            .map_err(|error: zbus::Error| ClientError::Daemon(error.to_string()))
+    }
+
     fn bool_method_arg(&mut self, method: &str, argument: &str) -> Result<bool, ClientError> {
         let proxy = self.proxy()?;
         proxy
@@ -232,6 +266,14 @@ impl ClientRust {
 
     fn daemon_profiles(&mut self) -> Result<String, ClientError> {
         self.json_method("ListProfiles")
+    }
+
+    fn daemon_library(&mut self) -> Result<String, ClientError> {
+        self.json_method("ListLibrary")
+    }
+
+    fn daemon_discovery_settings(&mut self) -> Result<String, ClientError> {
+        self.json_method("GetDiscoverySettings")
     }
 
     fn daemon_candidates(&mut self) -> Result<String, ClientError> {
@@ -280,23 +322,18 @@ impl ClientRust {
     }
 
     pub fn save_config(&mut self, next: AppConfig, token: Option<&str>) -> Result<(), ClientError> {
-        // The token is written to KDE Secret Service/KWallet when available,
-        // with the owner-only fallback file used only if that backend cannot
-        // be reached. It is never sent through Krotrek's D-Bus interface.
-        self.store()
-            .save(&next)
-            .map_err(|error| ClientError::Config(error.to_string()))?;
+        // The daemon owns the complete configuration so a UI process with a
+        // stale snapshot cannot overwrite discovery locations. Credentials
+        // remain a direct Secret Service/fallback-file operation and are
+        // never D-Bus arguments.
         if let Some(token) = token.filter(|value| !value.is_empty()) {
             crate::credentials::save_token(&self.store(), token).map_err(ClientError::Config)?;
         }
+        let endpoint = next.server_url.clone();
+        let allow_insecure_http = next.allow_insecure_http;
+        self.daemon_set_endpoint(&endpoint, allow_insecure_http)?;
         self.config = next;
-        // Copy these values before borrowing `self` mutably for the D-Bus
-        // call.  Keeping the config update and daemon endpoint update in this
-        // order means a failed daemon call leaves the durable local config in
-        // place for the next launch.
-        let endpoint = self.config.server_url.clone();
-        let allow_insecure_http = self.config.allow_insecure_http;
-        self.daemon_set_endpoint(&endpoint, allow_insecure_http)
+        Ok(())
     }
 
     pub fn config(&self) -> &AppConfig {
@@ -307,6 +344,18 @@ impl ClientRust {
         crate::credentials::token_configured(&self.store())
     }
 
+    pub fn save_steamgriddb_key(&self, key: &str) -> Result<(), String> {
+        self.store()
+            .save_steamgriddb_key(key)
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn remove_steamgriddb_key(&self) -> Result<(), String> {
+        self.store()
+            .remove_steamgriddb_key()
+            .map_err(|error| error.to_string())
+    }
+
     pub fn refresh_all(&mut self) -> Result<RefreshSnapshot, String> {
         let status_json = self
             .daemon_status()
@@ -315,12 +364,20 @@ impl ClientRust {
         let profiles_json = self
             .daemon_profiles()
             .map_err(|error| redact_error(&user_error(&error)))?;
+        let library_json = self
+            .daemon_library()
+            .map_err(|error| redact_error(&user_error(&error)))?;
+        let discovery_settings_json = self
+            .daemon_discovery_settings()
+            .map_err(|error| redact_error(&user_error(&error)))?;
         let candidates_json = self
             .daemon_candidates()
             .map_err(|error| redact_error(&user_error(&error)))?;
         Ok(RefreshSnapshot {
             status_json,
             profiles_json,
+            library_json,
+            discovery_settings_json,
             candidates_json,
             connected: true,
             paused: values.paused,
@@ -351,94 +408,80 @@ impl ClientRust {
             .map_err(|error| redact_error(&user_error(&error)))
     }
 
-    /// Attach a durable generated catalog to every achievement source on the
-    /// matching profile. Loaded profiles normally have explicit `sources`, so
-    /// changing only the legacy top-level definition path would have no effect.
-    pub fn attach_definition_catalog(
-        &mut self,
-        app_id: &str,
-        definition_path: &str,
-    ) -> Result<bool, String> {
-        let profiles_json = self
-            .daemon_profiles()
-            .map_err(|error| redact_error(&user_error(&error)))?;
-        let mut profiles: Vec<GameProfile> = serde_json::from_str(&profiles_json)
-            .map_err(|error| format!("the daemon profile list is invalid: {error}"))?;
-        let Some(profile) = profiles.iter_mut().find(|profile| profile.app_id == app_id) else {
-            return Ok(false);
-        };
-        let path = PathBuf::from(definition_path);
-        profile.definition_path = Some(path.clone());
-        for source in &mut profile.sources {
-            source.definition_path = Some(path.clone());
-        }
-        let json = serde_json::to_string(profile)
-            .map_err(|error| format!("could not serialize the updated profile: {error}"))?;
-        self.daemon_update_profile(&json)
-            .map_err(|error| redact_error(&user_error(&error)))?;
-        Ok(true)
-    }
-
-    pub fn inspect_achievement_target(&mut self, path: &str) -> Result<String, String> {
-        crate::achievement_setup::inspection_json(PathBuf::from(path).as_path())
-    }
-
-    pub fn start_achievement_fetch(
-        &mut self,
-        app_id: &str,
-        language: &str,
-        path: &str,
-        emulator: &str,
-        attach_profile: bool,
-    ) -> Result<(), String> {
-        self.setup_attach_profile = attach_profile;
-        self.setup_worker.begin_fetch(
-            self.paths.clone(),
-            app_id.trim().to_owned(),
-            language.trim().to_owned(),
-            PathBuf::from(path),
-            emulator.to_owned(),
-        )
-    }
-
-    pub fn start_achievement_install(
-        &mut self,
-        app_id: &str,
-        language: &str,
-        path: &str,
-        emulator: &str,
-    ) -> Result<(), String> {
-        self.setup_worker.begin_install(
-            self.paths.clone(),
-            app_id.trim().to_owned(),
-            language.trim().to_owned(),
-            PathBuf::from(path),
-            emulator.to_owned(),
-        )
-    }
-
-    pub(crate) fn poll_achievement_setup(
-        &mut self,
-    ) -> Option<crate::achievement_setup::SetupCompletion> {
-        let completion = self.setup_worker.poll();
-        if matches!(
-            completion,
-            Some(crate::achievement_setup::SetupCompletion::Catalog { .. })
-        ) {
-            // The catalog worker persists its queue state through SQLite. A
-            // best-effort D-Bus wake-up lets a running daemon upload it
-            // immediately; startup discovery covers a stopped daemon.
-            let _ = self.daemon_sync_now();
-        }
-        completion
-    }
-
-    pub(crate) fn invalidate_achievement_setup(&mut self) {
-        self.setup_worker.clear_review();
+    pub fn inspect_game_folder(&mut self, path: &str) -> Result<String, String> {
+        let inspection = inspect_target(Path::new(path)).map_err(|error| error.to_string())?;
+        serde_json::to_string(&inspection).map_err(|error| error.to_string())
     }
 
     pub fn remove_profile(&mut self, app_id: &str) -> Result<(), String> {
         self.daemon_remove_profile(app_id)
+            .map_err(|error| redact_error(&user_error(&error)))
+    }
+
+    pub fn load_library_game(&mut self, profile_id: &str) -> Result<String, String> {
+        self.json_method_arg("GetLibraryGame", profile_id)
+            .map_err(|error| redact_error(&user_error(&error)))
+    }
+
+    pub fn save_game_install_path(
+        &mut self,
+        profile_id: &str,
+        path: &str,
+    ) -> Result<String, String> {
+        self.unit_method_two_strings("SetGameInstallPath", profile_id, path)
+            .map_err(|error| redact_error(&user_error(&error)))?;
+        self.load_library_game(profile_id)
+    }
+
+    pub fn upsert_discovery_location(&mut self, json: &str) -> Result<String, String> {
+        self.json_method_arg("UpsertDiscoveryLocation", json)
+            .map_err(|error| redact_error(&user_error(&error)))
+    }
+
+    pub fn remove_discovery_location(&mut self, id: &str) -> Result<(), String> {
+        self.bool_method_arg("RemoveDiscoveryLocation", id)
+            .map(|_| ())
+            .map_err(|error| redact_error(&user_error(&error)))
+    }
+
+    pub fn scan_discovery_location(&mut self, id: &str) -> Result<(), String> {
+        self.json_method_arg("ScanDiscoveryLocation", id)
+            .map(|_| ())
+            .map_err(|error| redact_error(&user_error(&error)))
+    }
+
+    pub fn scan_all_discovery_locations(&mut self) -> Result<(), String> {
+        let proxy = self
+            .proxy()
+            .map_err(|error| redact_error(&user_error(&error)))?;
+        proxy
+            .call::<_, _, u32>("ScanAllDiscoveryLocations", &())
+            .map(|_| ())
+            .map_err(|error| redact_error(&user_error(&ClientError::Daemon(error.to_string()))))
+    }
+
+    pub fn save_scan_interval(&mut self, seconds: u64) -> Result<(), String> {
+        self.unit_method_u64("SetAutoScanInterval", seconds)
+            .map_err(|error| redact_error(&user_error(&error)))
+    }
+
+    pub fn restore_ignored_game(&mut self, location_id: &str, app_id: &str) -> Result<(), String> {
+        self.bool_method_two_strings("RestoreIgnoredGame", location_id, app_id)
+            .map(|_| ())
+            .map_err(|error| redact_error(&user_error(&error)))
+    }
+
+    pub fn refresh_game_metadata(&mut self, app_id: &str) -> Result<(), String> {
+        self.unit_method_arg("RefreshGameMetadata", app_id)
+            .map_err(|error| redact_error(&user_error(&error)))
+    }
+
+    pub fn bind_profile_process(
+        &mut self,
+        profile_id: &str,
+        matcher_json: &str,
+    ) -> Result<(), String> {
+        self.unit_method_two_strings("BindProfileProcess", profile_id, matcher_json)
             .map_err(|error| redact_error(&user_error(&error)))
     }
 
@@ -452,9 +495,6 @@ impl ClientRust {
             .map_err(|error| redact_error(&user_error(&error)))?;
         let mut next = self.config.clone();
         next.paused = paused;
-        self.store()
-            .save(&next)
-            .map_err(|error| redact_error(&error.to_string()))?;
         self.config = next;
         Ok(())
     }
@@ -483,9 +523,6 @@ impl ClientRust {
     pub fn save_notifications(&mut self, enabled: bool) -> Result<(), String> {
         let mut next = self.config.clone();
         next.notifications_enabled = enabled;
-        self.store()
-            .save(&next)
-            .map_err(|error| redact_error(&error.to_string()))?;
         self.daemon_set_notifications(enabled)
             .map_err(|error| redact_error(&user_error(&error)))?;
         self.config = next;

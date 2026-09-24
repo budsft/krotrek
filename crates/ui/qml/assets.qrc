@@ -1,0 +1,5 @@
+<RCC>
+  <qresource prefix="/qt/qml/io/github/budsft/krotrek">
+    <file alias="assets/krotrek.svg">../../../packaging/krotrek.svg</file>
+  </qresource>
+</RCC>

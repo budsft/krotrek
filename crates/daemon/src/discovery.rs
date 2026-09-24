@@ -1,0 +1,880 @@
+//! Persistent prefix discovery, automatic metadata acquisition, and cleanup.
+
+use crate::DaemonState;
+use anyhow::{anyhow, Result};
+use chrono::{Duration as ChronoDuration, Utc};
+use krotrek_core::catalog::{persist_asset, save_catalog, CatalogError};
+use krotrek_core::tracking::discover_selected_roots;
+use krotrek_core::{DiscoveryLocation, DiscoveryMode, DiscoveryScanStatus, LibraryGameDetail};
+use serde::Serialize;
+use serde_json::json;
+use std::collections::{BTreeSet, HashSet};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::task::JoinSet;
+use tracing::{debug, info, warn};
+use uuid::Uuid;
+
+#[derive(Serialize)]
+struct DiscoverySettingsView {
+    locations: Vec<DiscoveryLocation>,
+    auto_scan_interval_seconds: u64,
+    scans: Vec<DiscoveryScanStatus>,
+    cleanup: Vec<serde_json::Value>,
+}
+
+impl DaemonState {
+    pub fn discovery_settings_json(&self) -> Result<String> {
+        let config = self
+            .config
+            .read()
+            .map_err(|_| anyhow!("configuration lock is poisoned"))?;
+        let scans = self
+            .db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?
+            .discovery_scan_statuses()?;
+        let cleanup = self
+            .db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?
+            .cleanup_status()?
+            .into_iter()
+            .map(|(id, path, kind, last_error)| {
+                json!({"id": id, "path": path, "kind": kind, "last_error": last_error})
+            })
+            .collect();
+        Ok(serde_json::to_string(&DiscoverySettingsView {
+            locations: config.discovery_locations.clone(),
+            auto_scan_interval_seconds: config.auto_scan_interval_seconds,
+            scans,
+            cleanup,
+        })?)
+    }
+
+    pub fn upsert_discovery_location_json(&self, json: &str) -> Result<String> {
+        let mut location: DiscoveryLocation = serde_json::from_str(json)?;
+        if location.id.is_nil() {
+            location.id = Uuid::new_v4();
+        }
+        if !location.path.is_absolute() || location.path.as_os_str().is_empty() {
+            return Err(anyhow!("discovery location must be an absolute path"));
+        }
+        if location
+            .label
+            .as_ref()
+            .is_some_and(|label| label.len() > 128)
+        {
+            return Err(anyhow!("discovery location label is too long"));
+        }
+        let should_scan = {
+            let mut config = self
+                .config
+                .write()
+                .map_err(|_| anyhow!("configuration lock is poisoned"))?;
+            let mut next = config.clone();
+            let existing = next
+                .discovery_locations
+                .iter()
+                .position(|entry| entry.id == location.id);
+            let should_scan = existing
+                .map(|index| {
+                    let old = &next.discovery_locations[index];
+                    old.path != location.path || old.mode != location.mode
+                })
+                .unwrap_or(true);
+            if let Some(index) = existing {
+                location.ignored_app_ids.extend(
+                    next.discovery_locations[index]
+                        .ignored_app_ids
+                        .iter()
+                        .cloned(),
+                );
+                next.discovery_locations[index] = location.clone();
+            } else {
+                next.discovery_locations.push(location.clone());
+            }
+            next.validate_discovery()?;
+            self.config_store.save(&next)?;
+            *config = next;
+            should_scan
+        };
+        if should_scan && location.mode == DiscoveryMode::Auto {
+            self.queue_discovery_scan(location.id)?;
+        }
+        Ok(serde_json::to_string(&location)?)
+    }
+
+    pub fn remove_discovery_location(&self, location_id: &str) -> Result<bool> {
+        let location_id = Uuid::parse_str(location_id)?;
+        let removed = {
+            let mut config = self
+                .config
+                .write()
+                .map_err(|_| anyhow!("configuration lock is poisoned"))?;
+            let before = config.discovery_locations.len();
+            config
+                .discovery_locations
+                .retain(|entry| entry.id != location_id);
+            let removed = before != config.discovery_locations.len();
+            if removed {
+                self.config_store.save(&config)?;
+            }
+            removed
+        };
+        self.discovery_wakeup.notify_one();
+        Ok(removed)
+    }
+
+    pub fn set_auto_scan_interval(&self, seconds: u64) -> Result<()> {
+        let mut config = self
+            .config
+            .write()
+            .map_err(|_| anyhow!("configuration lock is poisoned"))?;
+        let mut next = config.clone();
+        next.auto_scan_interval_seconds = seconds;
+        next.validate_discovery()?;
+        self.config_store.save(&next)?;
+        *config = next;
+        drop(config);
+        // Wake only to reschedule; no location is queued by an interval edit.
+        self.discovery_wakeup.notify_one();
+        Ok(())
+    }
+
+    pub fn queue_discovery_scan(&self, location_id: Uuid) -> Result<()> {
+        let exists = self
+            .config
+            .read()
+            .map_err(|_| anyhow!("configuration lock is poisoned"))?
+            .discovery_locations
+            .iter()
+            .any(|entry| entry.id == location_id);
+        if !exists {
+            return Err(anyhow!("unknown discovery location {location_id}"));
+        }
+        self.pending_discovery_scans
+            .lock()
+            .map_err(|_| anyhow!("discovery queue lock is poisoned"))?
+            .insert(location_id);
+        self.discovery_wakeup.notify_one();
+        Ok(())
+    }
+
+    pub fn queue_all_discovery_scans(&self) -> Result<usize> {
+        let location_ids = self
+            .config
+            .read()
+            .map_err(|_| anyhow!("configuration lock is poisoned"))?
+            .discovery_locations
+            .iter()
+            .map(|location| location.id)
+            .collect::<Vec<_>>();
+        if !location_ids.is_empty() {
+            self.pending_discovery_scans
+                .lock()
+                .map_err(|_| anyhow!("discovery queue lock is poisoned"))?
+                .extend(location_ids.iter().copied());
+            self.discovery_wakeup.notify_one();
+        }
+        Ok(location_ids.len())
+    }
+
+    pub fn restore_ignored_app(&self, location_id: &str, app_id: &str) -> Result<bool> {
+        krotrek_core::canonical_steam_app_id(app_id)?;
+        let location_id = Uuid::parse_str(location_id)?;
+        let restored = {
+            let mut config = self
+                .config
+                .write()
+                .map_err(|_| anyhow!("configuration lock is poisoned"))?;
+            let location = config
+                .discovery_locations
+                .iter_mut()
+                .find(|entry| entry.id == location_id)
+                .ok_or_else(|| anyhow!("unknown discovery location {location_id}"))?;
+            let restored = location.ignored_app_ids.remove(app_id);
+            if restored {
+                self.config_store.save(&config)?;
+            }
+            restored
+        };
+        if restored {
+            self.queue_discovery_scan(location_id)?;
+        }
+        Ok(restored)
+    }
+
+    pub fn library_json(&self) -> Result<String> {
+        let mut library = self
+            .db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?
+            .library_summaries()?;
+        for summary in &mut library {
+            summary.poster_path =
+                self.library_artwork_path(&summary.app_id, &["sgdb_600x900", "library_600x900"]);
+            summary.icon_path = self.library_artwork_path(&summary.app_id, &["sgdb_icon"]);
+        }
+        Ok(serde_json::to_string(&library)?)
+    }
+
+    pub fn library_game_json(&self, profile_id: &str) -> Result<String> {
+        let profile_id = Uuid::parse_str(profile_id)?;
+        let mut detail = self
+            .db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?
+            .library_detail(profile_id)?
+            .ok_or_else(|| anyhow!("library game does not exist"))?;
+        detail.summary.poster_path =
+            self.library_artwork_path(&detail.summary.app_id, &["sgdb_600x900", "library_600x900"]);
+        detail.summary.icon_path =
+            self.library_artwork_path(&detail.summary.app_id, &["sgdb_icon"]);
+        Ok(serde_json::to_string(&detail)?)
+    }
+
+    fn library_artwork_path(&self, app_id: &str, names: &[&str]) -> Option<PathBuf> {
+        let artwork_dir = self.paths.game_data_dir(app_id).join("artwork");
+        for name in names {
+            for extension in ["jpg", "png", "webp", "gif"] {
+                let path = artwork_dir.join(format!("{name}.{extension}"));
+                if let Ok(metadata) = fs::symlink_metadata(&path) {
+                    if metadata.file_type().is_file() {
+                        return Some(path);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pub fn refresh_game_metadata(&self, app_id: &str) -> Result<()> {
+        krotrek_core::canonical_steam_app_id(app_id)?;
+        self.db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?
+            .request_metadata_refresh(app_id)?;
+        self.discovery_wakeup.notify_one();
+        Ok(())
+    }
+
+    pub fn cleanup_status_json(&self) -> Result<String> {
+        let pending = self
+            .db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?
+            .cleanup_status()?;
+        Ok(serde_json::to_string(
+            &pending
+                .into_iter()
+                .map(|(id, path, kind, last_error)| {
+                    json!({
+                        "id": id,
+                        "path": path,
+                        "kind": kind,
+                        "last_error": last_error,
+                    })
+                })
+                .collect::<Vec<_>>(),
+        )?)
+    }
+
+    pub async fn remove_and_ignore(&self, profile_id: &str) -> Result<bool> {
+        let profile_id = Uuid::parse_str(profile_id)?;
+        let _scan_guard = self.discovery_gate.lock().await;
+        let detail: LibraryGameDetail = self
+            .db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?
+            .library_detail(profile_id)?
+            .ok_or_else(|| anyhow!("library game does not exist"))?;
+        let gate = self.metadata_gate(&detail.summary.app_id)?;
+        let _metadata_guard = gate.lock().await;
+        let location_ids = detail
+            .sources
+            .iter()
+            .filter_map(|source| source.location_id)
+            .collect::<BTreeSet<_>>();
+        {
+            let mut config = self
+                .config
+                .write()
+                .map_err(|_| anyhow!("configuration lock is poisoned"))?;
+            for location in &mut config.discovery_locations {
+                if location_ids.contains(&location.id) {
+                    location
+                        .ignored_app_ids
+                        .insert(detail.summary.app_id.clone());
+                }
+            }
+            self.config_store.save(&config)?;
+        }
+        let removed = self
+            .db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?
+            .remove_game(
+                profile_id,
+                &self.paths.game_data_dir(&detail.summary.app_id),
+            )?;
+        self.process_cleanup_queue()?;
+        Ok(removed)
+    }
+
+    pub async fn run_discovery_scheduler(self: Arc<Self>) -> Result<()> {
+        self.process_cleanup_queue()?;
+        self.sweep_orphans()?;
+        self.scan_locations(None).await;
+        self.queue_metadata_fetch();
+        loop {
+            let interval = self
+                .config
+                .read()
+                .map_err(|_| anyhow!("configuration lock is poisoned"))?
+                .auto_scan_interval_seconds;
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(interval)) => {
+                    self.scan_locations(None).await;
+                }
+                _ = self.discovery_wakeup.notified() => {
+                    let queued = self.take_discovery_scans()?;
+                    if !queued.is_empty() {
+                        self.scan_locations(Some(queued)).await;
+                    }
+                }
+            }
+            self.queue_metadata_fetch();
+            self.process_cleanup_queue()?;
+        }
+    }
+
+    fn take_discovery_scans(&self) -> Result<HashSet<Uuid>> {
+        let mut scans = self
+            .pending_discovery_scans
+            .lock()
+            .map_err(|_| anyhow!("discovery queue lock is poisoned"))?;
+        Ok(std::mem::take(&mut *scans))
+    }
+
+    async fn scan_locations(&self, selected: Option<HashSet<Uuid>>) {
+        let _scan_guard = self.discovery_gate.lock().await;
+        let locations = match self.config.read() {
+            Ok(config) => config
+                .discovery_locations
+                .iter()
+                .filter(|location| {
+                    selected
+                        .as_ref()
+                        .map(|ids| ids.contains(&location.id))
+                        .unwrap_or(location.mode == DiscoveryMode::Auto)
+                })
+                .cloned()
+                .collect::<Vec<_>>(),
+            Err(_) => return,
+        };
+        for location in locations {
+            let started_at = Utc::now();
+            let started = Instant::now();
+            if let Ok(mut database) = self.db.lock() {
+                let _ = database.record_discovery_scan(&DiscoveryScanStatus {
+                    location_id: location.id,
+                    state: "scanning".to_owned(),
+                    started_at: Some(started_at),
+                    completed_at: None,
+                    duration_ms: None,
+                    directories_examined: 0,
+                    results_found: 0,
+                    truncated: false,
+                    error: None,
+                });
+            }
+            let mut roots = self
+                .db
+                .lock()
+                .ok()
+                .and_then(|database| database.known_prefix_roots(location.id).ok())
+                .unwrap_or_default();
+            roots.retain(|root| root != &location.path);
+            roots.push(location.path.clone());
+            let report = tokio::task::spawn_blocking(move || discover_selected_roots(&roots)).await;
+            let report = match report {
+                Ok(report) => report,
+                Err(error) => {
+                    self.record_scan_failure(location.id, started_at, started, error.to_string());
+                    continue;
+                }
+            };
+            let mut imported = 0u64;
+            let mut new_app_ids = Vec::new();
+            let error = report
+                .issues
+                .iter()
+                .map(|issue| format!("{}: {}", issue.root.display(), issue.error))
+                .collect::<Vec<_>>()
+                .join("; ");
+            if let Ok(mut database) = self.db.lock() {
+                let location_missing = fs::symlink_metadata(&location.path)
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+                if (report.issues.is_empty() && !report.truncated) || location_missing {
+                    let _ = database.mark_location_sources_missing(location.id);
+                } else {
+                    let reason = if error.is_empty() {
+                        "discovery scan was truncated"
+                    } else {
+                        &error
+                    };
+                    let _ = database.mark_location_sources_unreadable(location.id, reason);
+                }
+                for source in &report.sources {
+                    if location.ignored_app_ids.contains(&source.app_id) {
+                        continue;
+                    }
+                    if let Ok((_, created)) = database.merge_discovered_source(
+                        &source.app_id,
+                        parser_kind(source.source.parser),
+                        &source.source.runtime_path,
+                        source.source.definition_path.as_deref(),
+                        location.id,
+                        source.prefix_path.as_deref(),
+                        &source.detection,
+                        source.runtime_exists,
+                    ) {
+                        imported += 1;
+                        if created {
+                            new_app_ids.push(source.app_id.clone());
+                        }
+                    }
+                }
+                let status = DiscoveryScanStatus {
+                    location_id: location.id,
+                    state: if error.is_empty() && !report.truncated {
+                        "complete"
+                    } else {
+                        "partial"
+                    }
+                    .to_owned(),
+                    started_at: Some(started_at),
+                    completed_at: Some(Utc::now()),
+                    duration_ms: Some(
+                        started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64
+                    ),
+                    directories_examined: report.directories_examined as u64,
+                    results_found: imported,
+                    truncated: report.truncated,
+                    error: (!error.is_empty()).then_some(error),
+                };
+                let _ = database.record_discovery_scan(&status);
+            }
+            for app_id in new_app_ids {
+                let _ = self.request_rescan(&app_id);
+            }
+            info!(location = %location.path.display(), imported, "discovery scan completed");
+        }
+    }
+
+    fn record_scan_failure(
+        &self,
+        location_id: Uuid,
+        started_at: chrono::DateTime<Utc>,
+        started: Instant,
+        error: String,
+    ) {
+        if let Ok(mut database) = self.db.lock() {
+            let _ = database.record_discovery_scan(&DiscoveryScanStatus {
+                location_id,
+                state: "error".to_owned(),
+                started_at: Some(started_at),
+                completed_at: Some(Utc::now()),
+                duration_ms: Some(started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64),
+                directories_examined: 0,
+                results_found: 0,
+                truncated: false,
+                error: Some(error),
+            });
+        }
+    }
+
+    fn queue_metadata_fetch(self: &Arc<Self>) {
+        let state = Arc::clone(self);
+        let _worker = tokio::spawn(async move {
+            state.fetch_due_metadata().await;
+        });
+    }
+
+    async fn fetch_due_metadata(self: &Arc<Self>) {
+        let _fetch_guard = self.metadata_fetch_gate.lock().await;
+        let app_ids = match self.db.lock() {
+            Ok(database) => database
+                .metadata_due_app_ids(Utc::now(), 16)
+                .unwrap_or_default(),
+            Err(_) => return,
+        };
+        let mut jobs = JoinSet::new();
+        for app_id in app_ids {
+            while jobs.len() >= 2 {
+                let _ = jobs.join_next().await;
+            }
+            let state = self.clone();
+            jobs.spawn(async move {
+                if let Err(error) = state.fetch_metadata_for_game(&app_id).await {
+                    state.defer_metadata(&app_id, &error.to_string());
+                }
+            });
+        }
+        while jobs.join_next().await.is_some() {}
+    }
+
+    async fn fetch_metadata_for_game(&self, app_id: &str) -> Result<()> {
+        let gate = self.metadata_gate(app_id)?;
+        let _metadata_guard = gate.lock().await;
+        if !self
+            .db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?
+            .known_game_ids()?
+            .contains(app_id)
+        {
+            return Ok(());
+        }
+        let metadata = self
+            .catalog_fetcher
+            .fetch_game_metadata(app_id, "english")
+            .await?;
+        let game_dir = self.paths.game_data_dir(app_id);
+        let cover_path = metadata.cover.as_ref().and_then(|cover| {
+            persist_asset(game_dir.join("artwork"), cover)
+                .map(|asset| asset.local_path)
+                .map_err(|error| warn!(%error, app_id, "could not persist game artwork"))
+                .ok()
+        });
+        if let Some(poster) = &metadata.poster {
+            let extension = match poster.mime_type.as_str() {
+                "image/png" => "png",
+                "image/webp" => "webp",
+                "image/gif" => "gif",
+                _ => "jpg",
+            };
+            let poster_path = game_dir
+                .join("artwork")
+                .join(format!("library_600x900.{extension}"));
+            if let Err(error) = atomic_write(&poster_path, &poster.bytes) {
+                warn!(%error, app_id, "could not persist game poster artwork");
+            }
+        }
+        if let Ok(Some(key)) = self.config_store.load_steamgriddb_key() {
+            for (name, icon) in [("sgdb_600x900", false), ("sgdb_icon", true)] {
+                match self
+                    .catalog_fetcher
+                    .fetch_steamgriddb_artwork(app_id, &key, icon)
+                    .await
+                {
+                    Ok(Some(asset)) => {
+                        let extension = match asset.mime_type.as_str() {
+                            "image/png" => "png",
+                            "image/webp" => "webp",
+                            "image/gif" => "gif",
+                            _ => "jpg",
+                        };
+                        let artwork_dir = game_dir.join("artwork");
+                        let path = artwork_dir.join(format!("{name}.{extension}"));
+                        if let Err(error) = atomic_write(&path, &asset.bytes) {
+                            warn!(%error, app_id, "could not persist SteamGridDB artwork");
+                        } else {
+                            for old_extension in ["jpg", "png", "webp", "gif"] {
+                                if old_extension != extension {
+                                    let _ = fs::remove_file(
+                                        artwork_dir.join(format!("{name}.{old_extension}")),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => warn!(%error, app_id, "SteamGridDB artwork unavailable"),
+                }
+            }
+        }
+        let mut catalog_error = None;
+        match self.catalog_fetcher.fetch(app_id, "english").await {
+            Ok(mut catalog) => {
+                self.persist_catalog_icons(&mut catalog).await;
+                let language_dir = game_dir.join("english");
+                fs::create_dir_all(&language_dir)?;
+                save_catalog(language_dir.join("catalog.json"), &catalog)?;
+                let definition_path = language_dir.join("achievements.json");
+                atomic_write(&definition_path, &catalog.to_goldberg_json_bytes()?)?;
+                let mut database = self
+                    .db
+                    .lock()
+                    .map_err(|_| anyhow!("database lock is poisoned"))?;
+                database.upsert_achievement_catalog(&catalog)?;
+                database.attach_definition_to_app(app_id, &definition_path)?;
+            }
+            Err(CatalogError::NoAchievements | CatalogError::NoApiNames) => {}
+            Err(error) => catalog_error = Some(error.to_string()),
+        }
+        {
+            let mut database = self
+                .db
+                .lock()
+                .map_err(|_| anyhow!("database lock is poisoned"))?;
+            database.record_game_metadata_success(
+                app_id,
+                Some(&metadata.title),
+                metadata.cover_url.as_ref().map(url::Url::as_str),
+                cover_path.as_deref(),
+            )?;
+        }
+        if let Some(error) = catalog_error {
+            return Err(anyhow!(error));
+        }
+        Ok(())
+    }
+
+    async fn persist_catalog_icons(&self, catalog: &mut krotrek_core::catalog::AchievementCatalog) {
+        for achievement in &mut catalog.achievements {
+            for asset in [
+                &mut achievement.unlocked_asset,
+                &mut achievement.locked_asset,
+            ] {
+                let Some(reference) = asset.as_mut() else {
+                    continue;
+                };
+                if reference
+                    .local_path
+                    .as_ref()
+                    .is_some_and(|path| path.is_file())
+                {
+                    continue;
+                }
+                let Some(identifier) = reference
+                    .source_url
+                    .as_ref()
+                    .and_then(|url| url.path_segments()?.next_back())
+                    .map(str::to_owned)
+                else {
+                    continue;
+                };
+                match self
+                    .catalog_fetcher
+                    .fetch_asset(&catalog.app_id, identifier)
+                    .await
+                    .and_then(|fetched| {
+                        persist_asset(self.paths.achievement_assets_dir(), &fetched)
+                    }) {
+                    Ok(stored) => *reference = stored.as_ref(),
+                    Err(error) => {
+                        debug!(%error, app_id = %catalog.app_id, "achievement image unavailable")
+                    }
+                }
+            }
+        }
+    }
+
+    fn defer_metadata(&self, app_id: &str, error: &str) {
+        if let Ok(mut database) = self.db.lock() {
+            let attempts = database.metadata_attempts(app_id).unwrap_or(0);
+            let exponent = attempts.min(7);
+            let seconds = (60u64.saturating_mul(1u64 << exponent)).min(86_400);
+            let _ = database.record_game_metadata_retry(
+                app_id,
+                error,
+                Utc::now() + ChronoDuration::seconds(seconds as i64),
+            );
+        }
+        warn!(app_id, error, "automatic game metadata fetch deferred");
+    }
+
+    pub(crate) fn process_cleanup_queue(&self) -> Result<()> {
+        let pending = self
+            .db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?
+            .pending_cleanup_paths()?;
+        for (id, path) in pending {
+            match remove_owned_path(&self.paths.data_dir, &path) {
+                Ok(()) => self
+                    .db
+                    .lock()
+                    .map_err(|_| anyhow!("database lock is poisoned"))?
+                    .complete_cleanup(id)?,
+                Err(error) => self
+                    .db
+                    .lock()
+                    .map_err(|_| anyhow!("database lock is poisoned"))?
+                    .fail_cleanup(id, &error.to_string())?,
+            }
+        }
+        Ok(())
+    }
+
+    fn sweep_orphans(&self) -> Result<()> {
+        let (game_ids, asset_paths) = {
+            let database = self
+                .db
+                .lock()
+                .map_err(|_| anyhow!("database lock is poisoned"))?;
+            (database.known_game_ids()?, database.known_asset_paths()?)
+        };
+        sweep_child_directories(
+            &self.paths.data_dir,
+            &self.paths.achievement_catalogs_dir(),
+            &game_ids,
+        )?;
+        sweep_unreferenced_files(
+            &self.paths.data_dir,
+            &self.paths.achievement_assets_dir(),
+            &asset_paths,
+        )?;
+        Ok(())
+    }
+}
+
+fn parser_kind(
+    value: krotrek_core::tracking::AchievementParser,
+) -> krotrek_core::AchievementParserKind {
+    match value {
+        krotrek_core::tracking::AchievementParser::GoldbergJson => {
+            krotrek_core::AchievementParserKind::GoldbergJson
+        }
+        krotrek_core::tracking::AchievementParser::GbeForkJson => {
+            krotrek_core::AchievementParserKind::GbeForkJson
+        }
+        krotrek_core::tracking::AchievementParser::CodexIni => {
+            krotrek_core::AchievementParserKind::CodexIni
+        }
+        krotrek_core::tracking::AchievementParser::RuneIni => {
+            krotrek_core::AchievementParserKind::RuneIni
+        }
+    }
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| anyhow!("output path has no parent"))?;
+    fs::create_dir_all(parent)?;
+    let temp = path.with_extension("tmp");
+    let mut file = OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .open(&temp)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(temp, path)?;
+    Ok(())
+}
+
+fn normalized_owned_path(root: &Path, path: &Path) -> Result<PathBuf> {
+    if !path.is_absolute() || !root.is_absolute() {
+        return Err(anyhow!("cleanup paths must be absolute"));
+    }
+    if path
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err(anyhow!("cleanup path contains a parent component"));
+    }
+    if path == root || !path.starts_with(root) {
+        return Err(anyhow!("cleanup path is outside Krotrek's data directory"));
+    }
+    // A lexical prefix is insufficient when an intermediate directory has
+    // been replaced by a symlink since the queue entry was committed.
+    let mut parent = path.parent();
+    while let Some(directory) = parent {
+        if directory == root {
+            break;
+        }
+        match fs::symlink_metadata(directory) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(anyhow!("cleanup path crosses a symlink"));
+            }
+            Ok(metadata) if !metadata.is_dir() => {
+                return Err(anyhow!("cleanup parent is not a directory"));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        parent = directory.parent();
+    }
+    Ok(path.to_path_buf())
+}
+
+fn remove_owned_path(root: &Path, path: &Path) -> Result<()> {
+    let path = normalized_owned_path(root, path)?;
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    if metadata.file_type().is_symlink() || metadata.is_file() {
+        fs::remove_file(path)?;
+    } else if metadata.is_dir() {
+        fs::remove_dir_all(path)?;
+    } else {
+        return Err(anyhow!("cleanup target is not a regular file or directory"));
+    }
+    Ok(())
+}
+
+fn sweep_child_directories(root: &Path, directory: &Path, keep: &HashSet<String>) -> Result<()> {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if krotrek_core::canonical_steam_app_id(&name).is_ok() && !keep.contains(&name) {
+            remove_owned_path(root, &entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+fn sweep_unreferenced_files(root: &Path, directory: &Path, keep: &HashSet<PathBuf>) -> Result<()> {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
+        if entry.file_type().is_ok_and(|kind| kind.is_file()) && !keep.contains(&entry.path()) {
+            remove_owned_path(root, &entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn cleanup_is_confined_to_data_root_and_does_not_follow_symlinks() {
+        let root = tempdir().unwrap();
+        let outside = tempdir().unwrap();
+        let owned = root.path().join("games/480");
+        fs::create_dir_all(&owned).unwrap();
+        fs::write(owned.join("catalog.json"), b"{}").unwrap();
+        assert!(remove_owned_path(root.path(), root.path()).is_err());
+        assert!(remove_owned_path(root.path(), outside.path()).is_err());
+        remove_owned_path(root.path(), &owned).unwrap();
+        assert!(!owned.exists());
+
+        let outside_game = outside.path().join("480");
+        fs::create_dir_all(&outside_game).unwrap();
+        fs::write(outside_game.join("save.json"), b"keep").unwrap();
+        fs::remove_dir(root.path().join("games")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.path().join("games")).unwrap();
+        assert!(remove_owned_path(root.path(), &root.path().join("games/480")).is_err());
+        assert!(outside_game.join("save.json").exists());
+    }
+}

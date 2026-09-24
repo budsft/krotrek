@@ -1,24 +1,48 @@
 import QtQuick
 import QtQuick.Controls as Controls
 import QtQuick.Layouts
+import QtCore
 import org.kde.kirigami as Kirigami
 import io.github.budsft.krotrek 1.0
 
-Kirigami.ApplicationWindow {
+Controls.ApplicationWindow {
     id: window
 
-    width: 1_050
-    height: 700
+    width: 750
+    height: 550
+    minimumWidth: 680
+    minimumHeight: 460
     visible: true
+    flags: Qt.Window | Qt.FramelessWindowHint
+    color: "transparent"
     title: qsTr("Krotrek")
+    background: Item {}
+    property int selectedNavigationIndex: 0
+    property alias libraryViewMode: uiPreferences.libraryViewMode
+
+    Settings {
+        id: uiPreferences
+        category: "Library"
+        property string libraryViewMode: "poster"
+    }
+
+    function showPage(index) {
+        contentStack.currentIndex = index
+        selectedNavigationIndex = index
+    }
+
+    function openGame(profileId) {
+        libraryGameDetailPage.prepare(profileId)
+        contentStack.currentIndex = 6
+        selectedNavigationIndex = 0
+    }
 
     KrotrekClient {
         id: daemonClient
     }
 
-    // The UI is intentionally pull-based.  The daemon owns all watches and
-    // emits desktop notifications; this timer only keeps an open settings
-    // window current and stops when the window is hidden.
+    // The UI is intentionally pull-based. The daemon owns all watches and
+    // emits desktop notifications; this timer keeps the open window current.
     Timer {
         id: refreshTimer
         interval: 5_000
@@ -27,90 +51,290 @@ Kirigami.ApplicationWindow {
         onTriggered: daemonClient.refresh()
     }
 
-    globalDrawer: Kirigami.GlobalDrawer {
-        title: qsTr("Krotrek")
-        titleIcon: "games-config-custom"
+    Rectangle {
+        id: windowSurface
+        anchors.fill: parent
+        radius: 12
+        color: Kirigami.Theme.backgroundColor
+        border.width: 1
+        border.color: Kirigami.Theme.alternateBackgroundColor
+        clip: true
 
-        actions: [
-            Kirigami.Action {
-                text: qsTr("Connection")
-                icon.name: "network-connect"
-                onTriggered: window.pageStack.replace(connectionPage)
-            },
-            Kirigami.Action {
-                text: qsTr("Tracked Games")
-                icon.name: "games-config-custom"
-                onTriggered: window.pageStack.replace(trackedGamesPage)
-            },
-            Kirigami.Action {
-                text: qsTr("Achievement Setup")
-                icon.name: "applications-games"
-                onTriggered: window.pageStack.replace(achievementSetupPage)
-            },
-            Kirigami.Action {
-                text: qsTr("Notifications")
-                icon.name: "preferences-desktop-notification"
-                onTriggered: window.pageStack.replace(notificationsPage)
-            },
-            Kirigami.Action {
-                text: qsTr("Status & Diagnostics")
-                icon.name: "dialog-information"
-                onTriggered: window.pageStack.replace(diagnosticsPage)
-            }
-        ]
-    }
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: 1
+            spacing: 0
 
-    pageStack.initialPage: connectionPage
-
-    ConnectionPage {
-        id: connectionPage
-        client: daemonClient
-        visible: false
-    }
-    TrackedGamesPage {
-        id: trackedGamesPage
-        client: daemonClient
-        visible: false
-    }
-    AchievementSetupPage {
-        id: achievementSetupPage
-        client: daemonClient
-        visible: false
-    }
-    NotificationsPage {
-        id: notificationsPage
-        client: daemonClient
-        visible: false
-    }
-    DiagnosticsPage {
-        id: diagnosticsPage
-        client: daemonClient
-        visible: false
-    }
-
-    footer: Controls.ToolBar {
-        contentItem: RowLayout {
-            Controls.Label {
+            Rectangle {
+                id: titleBar
                 Layout.fillWidth: true
-                Layout.leftMargin: Kirigami.Units.largeSpacing
-                text: daemonClient.connected
-                    ? (daemonClient.paused
-                        ? qsTr("Tracking paused")
-                        : qsTr("Tracking active"))
-                    : qsTr("Daemon unavailable")
-                color: daemonClient.connected
-                    ? Kirigami.Theme.textColor
-                    : Kirigami.Theme.disabledTextColor
+                Layout.preferredHeight: 44
+                radius: 12
+                color: Kirigami.Theme.alternateBackgroundColor
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: 12
+                    color: titleBar.color
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    acceptedButtons: Qt.LeftButton
+                    onPressed: window.startSystemMove()
+                }
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: Kirigami.Units.largeSpacing
+                    anchors.rightMargin: Kirigami.Units.smallSpacing
+
+                    Image {
+                        Layout.preferredWidth: 28
+                        Layout.preferredHeight: 28
+                        source: "qrc:/qt/qml/io/github/budsft/krotrek/assets/krotrek.svg"
+                        fillMode: Image.PreserveAspectFit
+                        Accessible.name: qsTr("Krotrek icon")
+                    }
+                    Controls.Label {
+                        text: qsTr("Krotrek")
+                        font.bold: true
+                        font.pixelSize: 16
+                        color: Kirigami.Theme.textColor
+                    }
+                    Item { Layout.fillWidth: true }
+                    Controls.ToolButton {
+                        text: "−"
+                        Accessible.name: qsTr("Minimize")
+                        font.pixelSize: 22
+                        onClicked: window.showMinimized()
+                    }
+                    Controls.ToolButton {
+                        id: closeButton
+                        Accessible.name: qsTr("Close")
+                        Layout.preferredWidth: 32
+                        Layout.preferredHeight: 32
+                        onClicked: window.close()
+                        contentItem: Controls.Label {
+                            text: "×"
+                            font.pixelSize: 22
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                            color: closeButton.hovered ? "#ff6b76" : "#e55362"
+                        }
+                        background: Rectangle {
+                            radius: 6
+                            color: closeButton.hovered ? "#35e55362" : "transparent"
+                        }
+                    }
+                }
             }
-            Controls.Label {
-                text: daemonClient.pending_sessions + daemonClient.pending_achievements
-                    + daemonClient.pending_catalogs + daemonClient.pending_assets > 0
-                    ? qsTr("%1 item(s) waiting to sync").arg(
-                        daemonClient.pending_sessions + daemonClient.pending_achievements
-                        + daemonClient.pending_catalogs + daemonClient.pending_assets)
-                    : qsTr("Up to date")
-                Layout.rightMargin: Kirigami.Units.largeSpacing
-                color: Kirigami.Theme.neutralTextColor
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                spacing: 0
+
+                Rectangle {
+                    Layout.preferredWidth: 106
+                    Layout.fillHeight: true
+                    color: Kirigami.Theme.alternateBackgroundColor
+
+                    ColumnLayout {
+                        anchors.fill: parent
+                        anchors.margins: 7
+                        spacing: 4
+
+                        Repeater {
+                            model: [
+                                {label: qsTr("Library"), iconName: "folder-games-symbolic", pageIndex: 0},
+                                {label: qsTr("Discovery"), iconName: "map-flat-symbolic", pageIndex: 1},
+                                {label: qsTr("Connect"), iconName: "network-connect", pageIndex: 2},
+                                {label: qsTr("Notify"), iconName: "notifications-symbolic", pageIndex: 3},
+                                {label: qsTr("Status"), iconName: "dialog-information", pageIndex: 4}
+                            ]
+                            delegate: Controls.Button {
+                                id: navigationButton
+                                required property var modelData
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 62
+                                padding: 2
+                                checkable: true
+                                hoverEnabled: true
+                                checked: window.selectedNavigationIndex === modelData.pageIndex
+                                Accessible.name: modelData.label
+                                onClicked: window.showPage(modelData.pageIndex)
+                                background: Rectangle {
+                                    radius: Kirigami.Units.smallSpacing
+                                    color: navigationButton.hovered
+                                        ? Qt.lighter(navigationButton.checked
+                                            ? Kirigami.Theme.backgroundColor
+                                            : Kirigami.Theme.alternateBackgroundColor, 1.28)
+                                        : (navigationButton.checked ? Kirigami.Theme.backgroundColor : "transparent")
+                                    border.width: navigationButton.checked || navigationButton.hovered ? 1 : 0
+                                    border.color: Kirigami.Theme.highlightColor
+                                }
+                                contentItem: ColumnLayout {
+                                    spacing: 1
+                                    Kirigami.Icon {
+                                        source: navigationButton.modelData.iconName
+                                        isMask: true
+                                        Layout.preferredWidth: 30
+                                        Layout.preferredHeight: 30
+                                        Layout.alignment: Qt.AlignHCenter
+                                        color: navigationButton.checked || navigationButton.hovered
+                                            ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
+                                    }
+                                    Controls.Label {
+                                        text: navigationButton.modelData.label
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: 19
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                        font.pixelSize: 13
+                                        color: "white"
+                                    }
+                                }
+                            }
+                        }
+
+                        Item { Layout.fillHeight: true }
+                        Kirigami.Separator { Layout.fillWidth: true }
+
+                        Controls.Button {
+                            id: settingsNavigationButton
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 62
+                            padding: 2
+                            checkable: true
+                            hoverEnabled: true
+                            checked: window.selectedNavigationIndex === 5
+                            Accessible.name: qsTr("Settings")
+                            onClicked: window.showPage(5)
+                            background: Rectangle {
+                                radius: Kirigami.Units.smallSpacing
+                                color: settingsNavigationButton.hovered
+                                    ? Qt.lighter(settingsNavigationButton.checked
+                                        ? Kirigami.Theme.backgroundColor
+                                        : Kirigami.Theme.alternateBackgroundColor, 1.28)
+                                    : (settingsNavigationButton.checked ? Kirigami.Theme.backgroundColor : "transparent")
+                                border.width: settingsNavigationButton.checked || settingsNavigationButton.hovered ? 1 : 0
+                                border.color: Kirigami.Theme.highlightColor
+                            }
+                            contentItem: ColumnLayout {
+                                spacing: 1
+                                Kirigami.Icon {
+                                    source: "settings-configure"
+                                    isMask: true
+                                    Layout.preferredWidth: 30
+                                    Layout.preferredHeight: 30
+                                    Layout.alignment: Qt.AlignHCenter
+                                    color: settingsNavigationButton.checked || settingsNavigationButton.hovered
+                                        ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
+                                }
+                                Controls.Label {
+                                    text: qsTr("Settings")
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 19
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                    font.pixelSize: 13
+                                    color: "white"
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    Layout.preferredWidth: 1
+                    Layout.fillHeight: true
+                    color: Kirigami.Theme.alternateBackgroundColor
+                }
+
+                StackLayout {
+                    id: contentStack
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    currentIndex: 0
+
+                    LibraryPage {
+                        id: trackedGamesPage
+                        client: daemonClient
+                        viewMode: window.libraryViewMode
+                        onOpenGame: function(profileId) { window.openGame(profileId) }
+                    }
+                    DiscoveryPage {
+                        id: discoveryPage
+                        client: daemonClient
+                    }
+                    ConnectionPage {
+                        id: connectionPage
+                        client: daemonClient
+                    }
+                    NotificationsPage {
+                        id: notificationsPage
+                        client: daemonClient
+                    }
+                    DiagnosticsPage {
+                        id: diagnosticsPage
+                        client: daemonClient
+                    }
+                    SettingsPage {
+                        id: settingsPage
+                        client: daemonClient
+                        libraryViewMode: window.libraryViewMode
+                        onLibraryViewModeRequested: function(mode) { window.libraryViewMode = mode }
+                    }
+                    LibraryGameDetailPage {
+                        id: libraryGameDetailPage
+                        client: daemonClient
+                        onBackToLibrary: window.showPage(0)
+                    }
+                }
+            }
+
+            Rectangle {
+                id: statusBar
+                Layout.fillWidth: true
+                Layout.preferredHeight: 34
+                radius: 12
+                color: Kirigami.Theme.alternateBackgroundColor
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    height: 12
+                    color: statusBar.color
+                }
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: Kirigami.Units.largeSpacing
+                    anchors.rightMargin: Kirigami.Units.largeSpacing
+
+                    Controls.Label {
+                        Layout.fillWidth: true
+                        text: daemonClient.connected
+                            ? (daemonClient.paused
+                                ? qsTr("Tracking paused")
+                                : qsTr("Tracking active"))
+                            : qsTr("Daemon unavailable")
+                        color: daemonClient.connected
+                            ? Kirigami.Theme.textColor
+                            : Kirigami.Theme.disabledTextColor
+                    }
+                    Controls.Label {
+                        text: daemonClient.pending_sessions + daemonClient.pending_achievements
+                            + daemonClient.pending_catalogs + daemonClient.pending_assets > 0
+                            ? qsTr("%1 item(s) waiting to sync").arg(
+                                daemonClient.pending_sessions + daemonClient.pending_achievements
+                                + daemonClient.pending_catalogs + daemonClient.pending_assets)
+                            : qsTr("Up to date")
+                        color: Kirigami.Theme.neutralTextColor
+                    }
+                }
             }
         }
     }

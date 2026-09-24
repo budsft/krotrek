@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "On-demand KDE settings client for the Krotrek tracker"
+description = "KDE Library and settings client for the Krotrek tracker"
 build = "build.rs"
 
 [[bin]]
@@ -15,13 +15,11 @@ path = "src/main.rs"
 cxx = "=1.0.176"
 cxx-qt = "0.9"
 cxx-qt-lib = { version = "0.9", features = ["qt_full"] }
-futures-util.workspace = true
 keyring = { version = "3", features = ["crypto-rust", "sync-secret-service", "vendored"] }
 krotrek-core = { path = "../core" }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
 tracing.workspace = true
 zbus = { version = "5", features = ["blocking-api"] }
 
@@ -29,6 +27,3 @@ zbus = { version = "5", features = ["blocking-api"] }
 cxx-build = "=1.0.176"
 cxx-gen = "=0.7.176"
 cxx-qt-build = "0.9"
-
-[dev-dependencies]
-tempfile = "3"
