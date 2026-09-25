@@ -62,6 +62,38 @@ impl Notifier {
         Ok(notification_id)
     }
 
+    /// Report a completed executable binding once its database write succeeds.
+    pub async fn binding_completed(
+        &self,
+        game_name: &str,
+        executable: &str,
+        method: &str,
+    ) -> Result<u32> {
+        let proxy = Proxy::new(
+            &self.connection,
+            NOTIFICATIONS_DESTINATION,
+            NOTIFICATIONS_PATH,
+            NOTIFICATIONS_INTERFACE,
+        )
+        .await?;
+        let notification_id: u32 = proxy
+            .call(
+                "Notify",
+                &(
+                    "Krotrek",
+                    0u32,
+                    "io.github.budsft.krotrek",
+                    format!("{game_name} executable bound"),
+                    format!("{executable}\n{method}"),
+                    Vec::<&str>::new(),
+                    notification_hints(),
+                    5000i32,
+                ),
+            )
+            .await?;
+        Ok(notification_id)
+    }
+
     /// Notify once when process tracking transitions a configured game from
     /// stopped to running. SessionTracker owns de-duplication across helper
     /// processes and multiple instances.

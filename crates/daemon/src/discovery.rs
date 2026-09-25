@@ -410,6 +410,7 @@ impl DaemonState {
             };
             let mut imported = 0u64;
             let mut new_app_ids = Vec::new();
+            let mut seen_profile_ids = HashSet::new();
             let error = report
                 .issues
                 .iter()
@@ -433,7 +434,7 @@ impl DaemonState {
                     if location.ignored_app_ids.contains(&source.app_id) {
                         continue;
                     }
-                    if let Ok((_, created)) = database.merge_discovered_source(
+                    if let Ok((profile_id, created)) = database.merge_discovered_source(
                         &source.app_id,
                         parser_kind(source.source.parser),
                         &source.source.runtime_path,
@@ -444,6 +445,7 @@ impl DaemonState {
                         source.runtime_exists,
                     ) {
                         imported += 1;
+                        seen_profile_ids.insert(profile_id);
                         if created {
                             new_app_ids.push(source.app_id.clone());
                         }
@@ -468,6 +470,12 @@ impl DaemonState {
                     error: (!error.is_empty()).then_some(error),
                 };
                 let _ = database.record_discovery_scan(&status);
+            }
+            if let Err(error) = self.bind_from_launcher_metadata(&seen_profile_ids).await {
+                warn!(error = %error, "could not check launcher executable mappings");
+            }
+            if !new_app_ids.is_empty() {
+                self.binding_wakeup.notify_one();
             }
             for app_id in new_app_ids {
                 let _ = self.request_rescan(&app_id);
@@ -540,30 +548,41 @@ impl DaemonState {
         {
             return Ok(());
         }
-        let metadata = self
+        let metadata_result = self
             .catalog_fetcher
             .fetch_game_metadata(app_id, "english")
-            .await?;
+            .await;
         let game_dir = self.paths.game_data_dir(app_id);
-        let cover_path = metadata.cover.as_ref().and_then(|cover| {
-            persist_asset(game_dir.join("artwork"), cover)
-                .map(|asset| asset.local_path)
-                .map_err(|error| warn!(%error, app_id, "could not persist game artwork"))
-                .ok()
-        });
-        if let Some(poster) = &metadata.poster {
-            let extension = match poster.mime_type.as_str() {
-                "image/png" => "png",
-                "image/webp" => "webp",
-                "image/gif" => "gif",
-                _ => "jpg",
-            };
-            let poster_path = game_dir
-                .join("artwork")
-                .join(format!("library_600x900.{extension}"));
-            if let Err(error) = atomic_write(&poster_path, &poster.bytes) {
-                warn!(%error, app_id, "could not persist game poster artwork");
+        if let Ok(metadata) = &metadata_result {
+            let cover_path = metadata.cover.as_ref().and_then(|cover| {
+                persist_asset(game_dir.join("artwork"), cover)
+                    .map(|asset| asset.local_path)
+                    .map_err(|error| warn!(%error, app_id, "could not persist game artwork"))
+                    .ok()
+            });
+            if let Some(poster) = &metadata.poster {
+                let extension = match poster.mime_type.as_str() {
+                    "image/png" => "png",
+                    "image/webp" => "webp",
+                    "image/gif" => "gif",
+                    _ => "jpg",
+                };
+                let poster_path = game_dir
+                    .join("artwork")
+                    .join(format!("library_600x900.{extension}"));
+                if let Err(error) = atomic_write(&poster_path, &poster.bytes) {
+                    warn!(%error, app_id, "could not persist game poster artwork");
+                }
             }
+            self.db
+                .lock()
+                .map_err(|_| anyhow!("database lock is poisoned"))?
+                .record_game_metadata_success(
+                    app_id,
+                    Some(&metadata.title),
+                    metadata.cover_url.as_ref().map(url::Url::as_str),
+                    cover_path.as_deref(),
+                )?;
         }
         if let Ok(Some(key)) = self.config_store.load_steamgriddb_key() {
             for (name, icon) in [("sgdb_600x900", false), ("sgdb_icon", true)] {
@@ -617,17 +636,8 @@ impl DaemonState {
             Err(CatalogError::NoAchievements | CatalogError::NoApiNames) => {}
             Err(error) => catalog_error = Some(error.to_string()),
         }
-        {
-            let mut database = self
-                .db
-                .lock()
-                .map_err(|_| anyhow!("database lock is poisoned"))?;
-            database.record_game_metadata_success(
-                app_id,
-                Some(&metadata.title),
-                metadata.cover_url.as_ref().map(url::Url::as_str),
-                cover_path.as_deref(),
-            )?;
+        if let Err(error) = metadata_result {
+            return Err(error.into());
         }
         if let Some(error) = catalog_error {
             return Err(anyhow!(error));

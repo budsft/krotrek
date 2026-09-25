@@ -16,7 +16,13 @@ GSE/Goldberg, CODEX, and RUNE AppIDs are merged into the durable Library even
 before a runtime achievement file exists.
 
 For playtime, the daemon observes the same-user process table and joins matching
-process lifetimes into one monotonic session. Achievement tracking does not
+process lifetimes into one monotonic session. Newly discovered games get a
+60-second executable watch, checked every 10 seconds. The watch can use a
+unique game executable in a running launch command when the process's Wine
+prefix is hidden. After the watch, an exact Faugus prefix-to-executable mapping
+can bind the game without another process scan. If still unbound, saving a game
+install folder triggers one bounded, read-only executable search. Ambiguous
+cases remain available for manual selection. Achievement tracking does not
 require an active process: the daemon reads the discovered runtime snapshots.
 Goldberg/GBE JSON and CODEX/RUNE INI snapshots are normalized into the shared
 core model. Atomic file replacement, partial writes, inotify overflow, daemon
@@ -42,6 +48,7 @@ service `io.github.budsft.Krotrek1` at
 | `Discover` | selected absolute directory | discovery report JSON |
 | `UpsertProfile` | profile JSON | — |
 | `BindProfileProcess` | profile UUID, matcher JSON | — |
+| `BindProfileExecutable` | profile UUID, selected .exe path | — |
 | `RemoveAndIgnore` | profile UUID | boolean |
 | `RefreshGameMetadata` | AppID | — |
 | `GetCleanupStatus` | — | pending cleanup JSON |

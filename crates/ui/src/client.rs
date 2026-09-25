@@ -485,6 +485,15 @@ impl ClientRust {
             .map_err(|error| redact_error(&user_error(&error)))
     }
 
+    pub fn bind_profile_executable(
+        &mut self,
+        profile_id: &str,
+        executable_path: &str,
+    ) -> Result<(), String> {
+        self.unit_method_two_strings("BindProfileExecutable", profile_id, executable_path)
+            .map_err(|error| redact_error(&user_error(&error)))
+    }
+
     pub fn rescan(&mut self, app_id: Option<&str>) -> Result<(), String> {
         self.daemon_rescan(app_id)
             .map_err(|error| redact_error(&user_error(&error)))

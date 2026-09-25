@@ -1,6 +1,6 @@
 use crate::catalog::{AchievementCatalog, CatalogCompleteness};
 use crate::models::{
-    AchievementObservation, AchievementParserKind, AchievementUnlock, ActiveSession,
+    AchievementObservation, AchievementParserKind, AchievementUnlock, ActiveSession, BindingMethod,
     CompletedSession, DiscoveryScanStatus, GameProfile, GameProgressSync, LibraryGameDetail,
     LibraryGameSummary, LibrarySourceStatus, SourceHealth, SteamAppId, SyncAchievement,
     SyncSession, SyncState, SyncStatus,
@@ -18,7 +18,7 @@ use std::time::{Duration as StdDuration, Instant};
 use thiserror::Error;
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i32 = 6;
+const SCHEMA_VERSION: i32 = 8;
 
 #[derive(Debug, Error)]
 pub enum DatabaseError {
@@ -125,7 +125,7 @@ impl Database {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version != 0 && version != SCHEMA_VERSION {
+        if version != 0 && version != 6 && version != 7 && version != SCHEMA_VERSION {
             return Err(DatabaseError::Profile(format!(
                 "database schema {version} is incompatible with this clean-start build; move or delete the Krotrek data directory and start again"
             )));
@@ -142,6 +142,7 @@ impl Database {
                    definition_path TEXT,
                    runtime_state_path TEXT NOT NULL,
                    game_install_path TEXT,
+                   binding_method TEXT,
                    initial_scan_done INTEGER NOT NULL DEFAULT 0 CHECK (initial_scan_done IN (0, 1)),
                    created_at TEXT NOT NULL,
                    updated_at TEXT NOT NULL
@@ -346,6 +347,31 @@ impl Database {
                    last_error TEXT
                  );",
             )?;
+        }
+        if version == 0 || version == 6 {
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS binding_watches (
+                   profile_id TEXT PRIMARY KEY NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+                   deadline_at TEXT NOT NULL,
+                   completed INTEGER NOT NULL DEFAULT 0 CHECK (completed IN (0, 1))
+                 );
+                 CREATE TABLE IF NOT EXISTS binding_folder_attempts (
+                   profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+                   folder_path TEXT NOT NULL,
+                   completed_at TEXT NOT NULL,
+                   PRIMARY KEY(profile_id, folder_path)
+                 );",
+            )?;
+        }
+        if version == 6 || version == 7 {
+            let has_method: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('profiles') WHERE name = 'binding_method')",
+                [],
+                |row| row.get(0),
+            )?;
+            if !has_method {
+                tx.execute_batch("ALTER TABLE profiles ADD COLUMN binding_method TEXT;")?;
+            }
         }
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
@@ -1026,6 +1052,9 @@ impl Database {
             ));
         }
         let id = profile.id.to_string();
+        let method_changed = self
+            .profile(profile.id)?
+            .is_none_or(|stored| stored.profile.matchers != profile.matchers);
         let now = Utc::now().to_rfc3339();
         let tx = self.conn.transaction()?;
         tx.execute(
@@ -1063,6 +1092,15 @@ impl Database {
                 now,
             ],
         )?;
+        if method_changed {
+            tx.execute(
+                "UPDATE profiles SET binding_method = ?2 WHERE id = ?1",
+                params![
+                    id,
+                    (!profile.matchers.is_empty()).then_some(BindingMethod::ProfileEditor.as_str())
+                ],
+            )?;
+        }
         tx.execute("DELETE FROM process_matchers WHERE profile_id = ?1", [&id])?;
         for matcher in &profile.matchers {
             if matcher.executable.trim().is_empty() {
@@ -1136,6 +1174,147 @@ impl Database {
                 "library game does not exist".to_owned(),
             ));
         }
+        Ok(())
+    }
+
+    pub fn binding_watches(&self) -> Result<Vec<(Uuid, DateTime<Utc>, bool)>, DatabaseError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT profile_id, deadline_at, completed FROM binding_watches")?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)? != 0,
+            ))
+        })?;
+        rows.map(|row| {
+            let (id, deadline, completed) = row?;
+            let deadline = DateTime::parse_from_rfc3339(&deadline)
+                .map_err(|_| DatabaseError::Timestamp(deadline))?
+                .with_timezone(&Utc);
+            Ok((parse_uuid(&id)?, deadline, completed))
+        })
+        .collect()
+    }
+
+    pub fn complete_binding_watch(&mut self, profile_id: Uuid) -> Result<(), DatabaseError> {
+        self.conn.execute(
+            "UPDATE binding_watches SET completed = 1 WHERE profile_id = ?1",
+            [profile_id.to_string()],
+        )?;
+        Ok(())
+    }
+
+    pub fn folder_binding_attempted(
+        &self,
+        profile_id: Uuid,
+        folder: &Path,
+    ) -> Result<bool, DatabaseError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM binding_folder_attempts
+              WHERE profile_id = ?1 AND folder_path = ?2)",
+            params![profile_id.to_string(), path_string(folder)],
+            |row| row.get::<_, i64>(0),
+        )? != 0)
+    }
+
+    pub fn record_folder_binding_attempt(
+        &mut self,
+        profile_id: Uuid,
+        folder: &Path,
+    ) -> Result<(), DatabaseError> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO binding_folder_attempts
+             (profile_id, folder_path, completed_at) VALUES (?1, ?2, ?3)",
+            params![
+                profile_id.to_string(),
+                path_string(folder),
+                Utc::now().to_rfc3339()
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn bind_profile_if_unbound(
+        &mut self,
+        profile_id: Uuid,
+        matcher: &crate::models::ProcessMatcher,
+        method: BindingMethod,
+    ) -> Result<bool, DatabaseError> {
+        if matcher.executable.trim().is_empty() {
+            return Err(DatabaseError::Profile(
+                "process executable cannot be empty".to_owned(),
+            ));
+        }
+        let tx = self.conn.transaction()?;
+        let changed = tx.execute(
+            "INSERT INTO process_matchers
+             (profile_id, executable, path_prefix, wine_prefix, command_line_suffix)
+             SELECT ?1, ?2, ?3, ?4, ?5
+             WHERE EXISTS(SELECT 1 FROM profiles WHERE id = ?1)
+               AND NOT EXISTS(SELECT 1 FROM process_matchers WHERE profile_id = ?1)",
+            params![
+                profile_id.to_string(),
+                matcher.executable,
+                matcher.path_prefix.as_ref().map(|p| path_string(p)),
+                matcher.wine_prefix.as_ref().map(|p| path_string(p)),
+                matcher.command_line_suffix,
+            ],
+        )?;
+        if changed != 0 {
+            tx.execute(
+                "UPDATE profiles SET binding_method = ?2 WHERE id = ?1",
+                params![profile_id.to_string(), method.as_str()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(changed != 0)
+    }
+
+    pub fn replace_profile_matcher(
+        &mut self,
+        profile_id: Uuid,
+        matcher: &crate::models::ProcessMatcher,
+        method: BindingMethod,
+    ) -> Result<(), DatabaseError> {
+        if matcher.executable.trim().is_empty() {
+            return Err(DatabaseError::Profile(
+                "process executable cannot be empty".to_owned(),
+            ));
+        }
+        let tx = self.conn.transaction()?;
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM profiles WHERE id = ?1)",
+            [profile_id.to_string()],
+            |row| row.get::<_, i64>(0),
+        )? != 0;
+        if !exists {
+            return Err(DatabaseError::Profile(
+                "library game does not exist".to_owned(),
+            ));
+        }
+        tx.execute(
+            "DELETE FROM process_matchers WHERE profile_id = ?1",
+            [profile_id.to_string()],
+        )?;
+        tx.execute(
+            "INSERT INTO process_matchers
+             (profile_id, executable, path_prefix, wine_prefix, command_line_suffix)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                profile_id.to_string(),
+                matcher.executable,
+                matcher.path_prefix.as_ref().map(|p| path_string(p)),
+                matcher.wine_prefix.as_ref().map(|p| path_string(p)),
+                matcher.command_line_suffix,
+            ],
+        )?;
+        tx.execute(
+            "UPDATE profiles SET binding_method = ?2 WHERE id = ?1",
+            params![profile_id.to_string(), method.as_str()],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -1239,6 +1418,16 @@ impl Database {
              VALUES (?1, 'pending', 0) ON CONFLICT(app_id) DO NOTHING",
             [app_id],
         )?;
+        if created && prefix_path.is_some() {
+            tx.execute(
+                "INSERT INTO binding_watches (profile_id, deadline_at)
+                 VALUES (?1, ?2)",
+                params![
+                    profile_id,
+                    (Utc::now() + chrono::Duration::seconds(60)).to_rfc3339(),
+                ],
+            )?;
+        }
         tx.commit()?;
         Ok((parse_uuid(&profile_id)?, created))
     }
@@ -1739,9 +1928,19 @@ impl Database {
             ),
             None => (SyncState::Idle, None, None),
         };
+        let binding_method = self
+            .conn
+            .query_row(
+                "SELECT binding_method FROM profiles WHERE id = ?1",
+                [profile_id.to_string()],
+                |row| row.get::<_, Option<String>>(0),
+            )?
+            .map(|value| value.parse().map_err(DatabaseError::Profile))
+            .transpose()?;
         Ok(Some(LibraryGameDetail {
             summary,
             profile: stored.profile,
+            binding_method,
             sources,
             achievement_keys,
             metadata_error,
@@ -3138,5 +3337,166 @@ mod tests {
             )
             .unwrap_err();
         assert!(error.to_string().to_lowercase().contains("foreign key"));
+    }
+
+    #[test]
+    fn discovery_watch_and_folder_attempt_survive_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let db_path = root.path().join("library.db");
+        let prefix = root.path().join("prefix");
+        let folder = root.path().join("game");
+        let location = Uuid::new_v4();
+        let id = {
+            let mut db = Database::open(&db_path).unwrap();
+            let (id, created) = db
+                .merge_discovered_source(
+                    "480",
+                    AchievementParserKind::GoldbergJson,
+                    &prefix.join("state.json"),
+                    None,
+                    location,
+                    Some(&prefix),
+                    "test",
+                    false,
+                )
+                .unwrap();
+            assert!(created);
+            let deadline = db.binding_watches().unwrap()[0].1;
+            assert!(deadline > Utc::now());
+            let (_, created_again) = db
+                .merge_discovered_source(
+                    "480",
+                    AchievementParserKind::GoldbergJson,
+                    &prefix.join("state.json"),
+                    None,
+                    location,
+                    Some(&prefix),
+                    "test",
+                    false,
+                )
+                .unwrap();
+            assert!(!created_again);
+            assert_eq!(db.binding_watches().unwrap().len(), 1);
+            db.record_folder_binding_attempt(id, &folder).unwrap();
+            id
+        };
+        let mut db = Database::open(&db_path).unwrap();
+        assert_eq!(db.binding_watches().unwrap()[0].0, id);
+        assert!(db.folder_binding_attempted(id, &folder).unwrap());
+        let manual = ProcessMatcher::new("manual.exe");
+        db.replace_profile_matcher(id, &manual, BindingMethod::ChosenProcess)
+            .unwrap();
+        assert_eq!(
+            db.library_detail(id).unwrap().unwrap().binding_method,
+            Some(BindingMethod::ChosenProcess)
+        );
+        assert!(!db
+            .bind_profile_if_unbound(
+                id,
+                &ProcessMatcher::new("auto.exe"),
+                BindingMethod::RunningProcess
+            )
+            .unwrap());
+        assert_eq!(
+            db.profile(id).unwrap().unwrap().profile.matchers,
+            vec![manual]
+        );
+        db.complete_binding_watch(id).unwrap();
+        assert!(db.binding_watches().unwrap()[0].2);
+    }
+
+    #[test]
+    fn binding_method_is_atomic_and_survives_restart_and_profile_edit() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("library.db");
+        let mut game = profile();
+        game.matchers.clear();
+        {
+            let mut db = Database::open(&path).unwrap();
+            db.upsert_profile(&game).unwrap();
+            assert!(db
+                .bind_profile_if_unbound(
+                    game.id,
+                    &ProcessMatcher::new("game.exe"),
+                    BindingMethod::FaugusLauncher
+                )
+                .unwrap());
+            assert!(!db
+                .bind_profile_if_unbound(
+                    game.id,
+                    &ProcessMatcher::new("other.exe"),
+                    BindingMethod::RunningProcess
+                )
+                .unwrap());
+            assert_eq!(
+                db.library_detail(game.id).unwrap().unwrap().binding_method,
+                Some(BindingMethod::FaugusLauncher)
+            );
+        }
+        let mut db = Database::open(&path).unwrap();
+        let mut updated = db.profile(game.id).unwrap().unwrap().profile;
+        updated.enabled = false;
+        db.upsert_profile(&updated).unwrap();
+        assert_eq!(
+            db.library_detail(game.id).unwrap().unwrap().binding_method,
+            Some(BindingMethod::FaugusLauncher)
+        );
+        updated.matchers = vec![ProcessMatcher::new("chosen.exe")];
+        db.upsert_profile(&updated).unwrap();
+        assert_eq!(
+            db.library_detail(game.id).unwrap().unwrap().binding_method,
+            Some(BindingMethod::ProfileEditor)
+        );
+    }
+
+    #[test]
+    fn version_seven_database_migrates_without_losing_profiles() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("library.db");
+        let game = profile();
+        {
+            let mut db = Database::open(&path).unwrap();
+            db.upsert_profile(&game).unwrap();
+            db.raw_connection()
+                .execute_batch(
+                    "ALTER TABLE profiles DROP COLUMN binding_method; PRAGMA user_version = 7;",
+                )
+                .unwrap();
+        }
+        let db = Database::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+        assert_eq!(
+            db.profile(game.id).unwrap().unwrap().profile.matchers,
+            game.matchers
+        );
+        assert_eq!(
+            db.library_detail(game.id).unwrap().unwrap().binding_method,
+            None
+        );
+    }
+
+    #[test]
+    fn version_six_database_migrates_without_losing_profiles() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("library.db");
+        let existing = profile();
+        {
+            let mut db = Database::open(&path).unwrap();
+            db.upsert_profile(&existing).unwrap();
+            db.raw_connection()
+                .execute_batch(
+                    "DROP TABLE binding_folder_attempts;
+                 DROP TABLE binding_watches;
+                 PRAGMA user_version = 6;",
+                )
+                .unwrap();
+        }
+        let db = Database::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+        assert_eq!(
+            db.profile(existing.id).unwrap().unwrap().profile.matchers,
+            existing.matchers
+        );
+        assert!(db.binding_watches().unwrap().is_empty());
     }
 }

@@ -5,8 +5,8 @@ use chrono::{DateTime, Utc};
 use krotrek_core::catalog::{is_valid_persisted_asset, persist_asset, CatalogFetcher};
 use krotrek_core::tracking::AchievementDefinition;
 use krotrek_core::{
-    AchievementObservation, AchievementUnlock, AppConfig, AppPaths, ConfigStore, Database,
-    GameProfile, SyncClient, SyncError, SyncState, SyncStatus,
+    AchievementObservation, AchievementUnlock, AppConfig, AppPaths, BindingMethod, ConfigStore,
+    Database, GameProfile, ProcessMatcher, SyncClient, SyncError, SyncState, SyncStatus,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -66,6 +66,8 @@ pub struct DaemonState {
     sync_wakeup: Notify,
     pub(crate) pending_discovery_scans: Mutex<HashSet<Uuid>>,
     pub(crate) discovery_wakeup: Notify,
+    pub(crate) binding_wakeup: Notify,
+    pub(crate) folder_binding_wakeup: Notify,
     pub(crate) discovery_gate: AsyncMutex<()>,
     metadata_gates: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
     pub(crate) metadata_fetch_gate: AsyncMutex<()>,
@@ -98,6 +100,8 @@ impl DaemonState {
             discovery_gate: AsyncMutex::new(()),
             pending_discovery_scans: Mutex::new(HashSet::new()),
             discovery_wakeup: Notify::new(),
+            binding_wakeup: Notify::new(),
+            folder_binding_wakeup: Notify::new(),
             metadata_gates: Mutex::new(HashMap::new()),
             metadata_fetch_gate: AsyncMutex::new(()),
         }))
@@ -196,24 +200,68 @@ impl DaemonState {
             .lock()
             .map_err(|_| anyhow!("database lock is poisoned"))?
             .set_game_install_path(profile_id, path)?;
+        self.folder_binding_wakeup.notify_one();
         Ok(())
     }
 
-    pub fn bind_profile_process_json(&self, profile_id: &str, matcher_json: &str) -> Result<()> {
+    pub async fn bind_profile_process_json(
+        &self,
+        profile_id: &str,
+        matcher_json: &str,
+    ) -> Result<()> {
         let profile_id = Uuid::parse_str(profile_id)?;
         let matcher: krotrek_core::ProcessMatcher = serde_json::from_str(matcher_json)?;
-        let mut stored = self
-            .db
-            .lock()
-            .map_err(|_| anyhow!("database lock is poisoned"))?
-            .profile(profile_id)?
-            .ok_or_else(|| anyhow!("library game does not exist"))?;
-        stored.profile.matchers = vec![matcher];
-        self.db
-            .lock()
-            .map_err(|_| anyhow!("database lock is poisoned"))?
-            .upsert_profile(&stored.profile)?;
+        let profile = {
+            let mut db = self
+                .db
+                .lock()
+                .map_err(|_| anyhow!("database lock is poisoned"))?;
+            let profile = db
+                .profile(profile_id)?
+                .ok_or_else(|| anyhow!("library game does not exist"))?
+                .profile;
+            db.replace_profile_matcher(profile_id, &matcher, BindingMethod::ChosenProcess)?;
+            profile
+        };
+        self.notify_binding_complete(&profile, &matcher, BindingMethod::ChosenProcess)
+            .await;
         Ok(())
+    }
+
+    pub(crate) async fn notify_binding_complete(
+        &self,
+        profile: &GameProfile,
+        matcher: &ProcessMatcher,
+        method: BindingMethod,
+    ) {
+        let enabled = self
+            .config
+            .read()
+            .ok()
+            .is_some_and(|config| config.notifications_enabled);
+        if !enabled || !profile.notifications_enabled {
+            return;
+        }
+        let method_text = match method {
+            BindingMethod::RunningProcess => "Found by process scan during the discovery watch",
+            BindingMethod::InstallFolder => "Found in the saved game install folder",
+            BindingMethod::FaugusLauncher => "Found using Faugus games.json",
+            BindingMethod::ChosenExecutable => "Chosen from the saved game install folder",
+            BindingMethod::ChosenProcess => "Chosen from the running process list",
+            BindingMethod::ProfileEditor => "Set in the profile editor",
+        };
+        match self
+            .notifier
+            .binding_completed(&profile.display_name, &matcher.executable, method_text)
+            .await
+        {
+            Ok(notification_id) => info!(
+                profile_id = %profile.id, notification_id,
+                "executable-binding notification delivered"
+            ),
+            Err(error) => warn!(profile_id = %profile.id, %error,
+                "executable-binding notification failed"),
+        }
     }
 
     pub async fn remove_profile(&self, profile_id: &str) -> Result<bool> {

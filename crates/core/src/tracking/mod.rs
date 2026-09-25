@@ -16,11 +16,13 @@ pub use achievements::{
     ParseError,
 };
 pub use discovery::{
-    discover_selected_context, discover_selected_root, discover_selected_roots, AchievementSource,
-    DiscoveredSource, DiscoveryIssue, DiscoveryReport, ParserKind,
+    discover_selected_context, discover_selected_root, discover_selected_roots,
+    faugus_executable_for_prefix, AchievementSource, DiscoveredSource, DiscoveryIssue,
+    DiscoveryReport, ParserKind,
 };
 pub use process::{
-    ProcScanner, ProcessCandidate, ProcessIdentity, ProcessMatcher, ProcessScanError,
+    resolve_wine_drive_path, ProcScanner, ProcessCandidate, ProcessIdentity, ProcessMatcher,
+    ProcessScanError,
 };
 pub use session::{
     CompletedSession, OpenSessionCheckpoint, SessionEvent, SessionTracker, SessionTrackerState,

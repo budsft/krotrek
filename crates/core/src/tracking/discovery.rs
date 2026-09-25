@@ -288,15 +288,51 @@ struct FaugusGame {
     prefix: PathBuf,
 }
 
+const FAUGUS_GAME_FILES: &[&str] = &[
+    ".local/share/faugus-launcher/games.json",
+    ".config/faugus-launcher/games.json",
+    ".var/app/io.github.Faugus.faugus-launcher/data/faugus-launcher/games.json",
+    ".var/app/io.github.Faugus.faugus-launcher/config/faugus-launcher/games.json",
+];
+
+/// Return the one launcher-configured executable for an exact Wine prefix.
+/// Conflicting launcher records are ambiguous and cannot be auto-bound.
+pub fn faugus_executable_for_prefix(home: &Path, prefix: &Path) -> Option<PathBuf> {
+    let prefix = fs::canonicalize(prefix).ok()?;
+    let mut selected = None;
+    for relative in FAUGUS_GAME_FILES {
+        let Ok(bytes) = fs::read(home.join(relative)) else {
+            continue;
+        };
+        let Ok(games) = serde_json::from_slice::<Vec<FaugusGame>>(&bytes) else {
+            continue;
+        };
+        for game in games {
+            if fs::canonicalize(&game.prefix).ok().as_deref() != Some(prefix.as_path()) {
+                continue;
+            }
+            let Ok(path) = fs::canonicalize(&game.path) else {
+                continue;
+            };
+            if !path.is_file()
+                || !path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+            {
+                continue;
+            }
+            if selected.as_ref().is_some_and(|existing| existing != &path) {
+                return None;
+            }
+            selected = Some(path);
+        }
+    }
+    selected
+}
+
 fn faugus_prefixes_for_selection(home: &Path, selected: &Path) -> Vec<PathBuf> {
-    let relative_files = [
-        ".local/share/faugus-launcher/games.json",
-        ".config/faugus-launcher/games.json",
-        ".var/app/io.github.Faugus.faugus-launcher/data/faugus-launcher/games.json",
-        ".var/app/io.github.Faugus.faugus-launcher/config/faugus-launcher/games.json",
-    ];
     let mut prefixes = Vec::new();
-    for relative in relative_files {
+    for relative in FAUGUS_GAME_FILES {
         let Ok(bytes) = fs::read(home.join(relative)) else {
             continue;
         };
@@ -820,6 +856,43 @@ mod tests {
         assert!(report
             .searched_roots
             .contains(&fs::canonicalize(&prefix).unwrap()));
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn faugus_mapping_resolves_one_exact_executable_per_prefix() {
+        let home = temp_root();
+        let prefix = home.join("Faugus/deadcells");
+        let game = home.join("Games/Dead Cells/deadcells.exe");
+        touch(&prefix.join("system.reg"));
+        touch(&game);
+        let config = home.join(".config/faugus-launcher/games.json");
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
+        fs::write(
+            &config,
+            serde_json::json!([
+                {"prefix": prefix, "path": game}
+            ])
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            faugus_executable_for_prefix(&home, &prefix),
+            Some(fs::canonicalize(&game).unwrap())
+        );
+        assert!(faugus_executable_for_prefix(&home, &home.join("other")).is_none());
+        let other = home.join("Games/Dead Cells/other.exe");
+        touch(&other);
+        fs::write(
+            &config,
+            serde_json::json!([
+                {"prefix": prefix, "path": game},
+                {"prefix": prefix, "path": other}
+            ])
+            .to_string(),
+        )
+        .unwrap();
+        assert!(faugus_executable_for_prefix(&home, &prefix).is_none());
         fs::remove_dir_all(home).unwrap();
     }
 }

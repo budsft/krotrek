@@ -97,7 +97,16 @@ impl ProcessMatcher {
             reasons.push("path constraint".to_string());
         }
         if let Some(expected_prefix) = &self.path_prefix {
-            if !path_has_prefix(expected_prefix, &candidate.executable_path) {
+            if !path_has_prefix(expected_prefix, &candidate.executable_path)
+                && !wine_drive_path_has_prefix(
+                    expected_prefix,
+                    &candidate.executable_path,
+                    candidate
+                        .wine_prefix
+                        .as_deref()
+                        .or(self.wine_prefix.as_deref()),
+                )
+            {
                 return None;
             }
             reasons.push("path-prefix constraint".to_string());
@@ -113,13 +122,32 @@ impl ProcessMatcher {
             reasons.push("command-line suffix".to_string());
         }
         if let Some(expected_prefix) = &self.wine_prefix {
-            let Some(candidate_prefix) = &candidate.wine_prefix else {
-                return None;
-            };
-            if !path_equal(expected_prefix, candidate_prefix) {
-                return None;
+            if let Some(candidate_prefix) = &candidate.wine_prefix {
+                if !path_equal(expected_prefix, candidate_prefix) {
+                    return None;
+                }
+                reasons.push("Wine prefix".to_string());
+            } else {
+                // Sandboxed launchers can hide /proc/<pid>/environ from the
+                // daemon. Only infer this prefix for the game process itself:
+                // its Windows drive must resolve through this prefix to the
+                // bound install directory, and argv[0] must be that .exe.
+                let direct_game = candidate
+                    .command_line
+                    .first()
+                    .is_some_and(|first| path_equal(Path::new(first), &candidate.executable_path));
+                let mapped_path = self.path_prefix.as_ref().is_some_and(|directory| {
+                    wine_drive_path_has_prefix(
+                        directory,
+                        &candidate.executable_path,
+                        Some(expected_prefix),
+                    )
+                });
+                if !direct_game || !mapped_path {
+                    return None;
+                }
+                reasons.push("Wine drive mapped through configured prefix".to_string());
             }
-            reasons.push("Wine prefix".to_string());
         }
         Some(reasons.join(", "))
     }
@@ -281,7 +309,18 @@ impl ProcScanner {
         let is_wine = wine_executable.is_some() || is_wine_host(&host_executable_name);
         let executable_path = wine_executable
             .as_deref()
-            .map(PathBuf::from)
+            .map(|argument| {
+                let path = PathBuf::from(argument);
+                let bytes = argument.as_bytes();
+                let windows_drive = bytes.len() >= 2 && bytes[1] == b':';
+                if path.is_relative() && !windows_drive {
+                    fs::read_link(process_dir.join("cwd"))
+                        .map(|cwd| cwd.join(&path))
+                        .unwrap_or(path)
+                } else {
+                    path
+                }
+            })
             .unwrap_or_else(|| host_executable_path.clone());
         let executable_name =
             executable_basename(&executable_path).unwrap_or_else(|| host_executable_name.clone());
@@ -465,10 +504,64 @@ fn normalize_command_line(value: &str) -> String {
 }
 
 fn path_equal(left: &Path, right: &Path) -> bool {
-    let left = left.to_string_lossy().replace('\\', "/");
-    let right = right.to_string_lossy().replace('\\', "/");
-    left.trim_end_matches('/')
-        .eq_ignore_ascii_case(right.trim_end_matches('/'))
+    let left_text = left.to_string_lossy().replace('\\', "/");
+    let right_text = right.to_string_lossy().replace('\\', "/");
+    left_text
+        .trim_end_matches('/')
+        .eq_ignore_ascii_case(right_text.trim_end_matches('/'))
+        || fs::canonicalize(left)
+            .ok()
+            .zip(fs::canonicalize(right).ok())
+            .is_some_and(|(left, right)| left == right)
+}
+
+/// Resolve a Wine drive path through a known prefix's dosdevices links.
+/// This works when a sandbox prevents reading the process's WINEPREFIX.
+pub fn resolve_wine_drive_path(value: &Path, wine_prefix: &Path) -> Option<PathBuf> {
+    let path = value.to_string_lossy().replace('\\', "/");
+    let bytes = path.as_bytes();
+    if bytes.len() < 3 || bytes[1] != b':' || bytes[2] != b'/' {
+        return None;
+    }
+    let relative = Path::new(&path[3..]);
+    if relative
+        .components()
+        .any(|component| !matches!(component, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    let drive = bytes[0].to_ascii_lowercase();
+    if !drive.is_ascii_alphabetic() {
+        return None;
+    }
+    let drive_root = fs::canonicalize(
+        wine_prefix
+            .join("dosdevices")
+            .join(format!("{}:", drive as char)),
+    )
+    .ok();
+    let root = match (drive, drive_root) {
+        (_, Some(root)) => root,
+        (b'z', None) => PathBuf::from("/"),
+        (b'c', None) => wine_prefix.join("drive_c"),
+        _ => return None,
+    };
+    Some(root.join(relative))
+}
+
+fn wine_drive_path_has_prefix(prefix: &Path, value: &Path, wine_prefix: Option<&Path>) -> bool {
+    if let Some(wine_prefix) = wine_prefix {
+        return resolve_wine_drive_path(value, wine_prefix)
+            .is_some_and(|path| path_has_prefix(prefix, &path));
+    }
+    // Z: is the standard host-root mapping even when no prefix is available.
+    let path = value.to_string_lossy().replace('\\', "/");
+    path.get(..3)
+        .is_some_and(|head| head.eq_ignore_ascii_case("z:/"))
+        && Path::new(&path[3..])
+            .components()
+            .all(|component| matches!(component, std::path::Component::Normal(_)))
+        && path_has_prefix(prefix, Path::new(&format!("/{}", &path[3..])))
 }
 
 fn path_has_prefix(prefix: &Path, value: &Path) -> bool {
@@ -665,6 +758,127 @@ mod tests {
         assert!(ProcessMatcher::new("deadcells.exe")
             .matches(&candidates[0])
             .is_some());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn file_matcher_handles_common_wine_drive_paths() {
+        let mut candidate = ProcessCandidate {
+            identity: ProcessIdentity {
+                boot_id: "boot".into(),
+                pid: 1,
+                start_ticks: 1,
+            },
+            host_executable_path: PathBuf::from("/usr/bin/wine"),
+            executable_path: PathBuf::from("Z:\\home\\me\\Games\\Game.exe"),
+            executable_name: "Game.exe".into(),
+            command_line: Vec::new(),
+            command_line_suffix: String::new(),
+            wine_prefix: Some(PathBuf::from("/home/me/.wine")),
+            is_wine: true,
+        };
+        let mut matcher = ProcessMatcher::new("Game.exe");
+        matcher.path_prefix = Some(PathBuf::from("/home/me/Games"));
+        matcher.wine_prefix = candidate.wine_prefix.clone();
+        assert!(matcher.matches(&candidate).is_some());
+        candidate.executable_path = PathBuf::from("C:\\Games\\Game.exe");
+        matcher.path_prefix = Some(PathBuf::from("/home/me/.wine/drive_c/Games"));
+        assert!(matcher.matches(&candidate).is_some());
+        matcher.path_prefix = Some(PathBuf::from("/home/me/.wine/drive_c/Other"));
+        assert!(matcher.matches(&candidate).is_none());
+    }
+
+    #[test]
+    fn faugus_drive_mapping_matches_real_game_without_readable_environ() {
+        let root = temp_root();
+        let prefix = root.join("Faugus/deadcells");
+        let game_dir = root.join("Games/Dead Cells");
+        fs::create_dir_all(prefix.join("dosdevices")).unwrap();
+        fs::create_dir_all(&game_dir).unwrap();
+        fs::write(game_dir.join("deadcells.exe"), "").unwrap();
+        symlink(&root, prefix.join("dosdevices/s:")).unwrap();
+        let windows_path = PathBuf::from("S:\\Games\\Dead Cells\\deadcells.exe");
+        let game = ProcessCandidate {
+            identity: ProcessIdentity {
+                boot_id: "boot".into(),
+                pid: 42,
+                start_ticks: 1,
+            },
+            host_executable_path: PathBuf::from("deadcells.exe"),
+            executable_path: windows_path.clone(),
+            executable_name: "deadcells.exe".into(),
+            command_line: vec![windows_path.to_string_lossy().into_owned()],
+            command_line_suffix: String::new(),
+            wine_prefix: None,
+            is_wine: true,
+        };
+        let matcher = ProcessMatcher {
+            executable_name: "deadcells.exe".into(),
+            executable_path: None,
+            path_prefix: Some(game_dir.clone()),
+            command_line_suffix: None,
+            wine_prefix: Some(prefix.clone()),
+        };
+        assert!(matcher.matches(&game).is_some());
+        let wrapper = ProcessCandidate {
+            host_executable_path: PathBuf::from("python3"),
+            command_line: vec![
+                "python3".into(),
+                windows_path.to_string_lossy().into_owned(),
+            ],
+            ..game.clone()
+        };
+        assert!(matcher.matches(&wrapper).is_none());
+        let native_wrapper = ProcessCandidate {
+            executable_path: game_dir.join("deadcells.exe"),
+            command_line: vec![
+                "python3".into(),
+                game_dir
+                    .join("deadcells.exe")
+                    .to_string_lossy()
+                    .into_owned(),
+            ],
+            ..game.clone()
+        };
+        assert!(matcher.matches(&native_wrapper).is_none());
+        let other_prefix = root.join("Faugus/other");
+        fs::create_dir_all(other_prefix.join("dosdevices")).unwrap();
+        symlink(root.join("other-root"), other_prefix.join("dosdevices/s:")).unwrap();
+        let wrong_matcher = ProcessMatcher {
+            wine_prefix: Some(other_prefix),
+            ..matcher
+        };
+        assert!(wrong_matcher.matches(&game).is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn relative_wine_executable_uses_process_working_directory() {
+        let root = scanner_root();
+        let game_dir = root.join("Games/Example");
+        let wine = root.join("usr/bin/wine");
+        fs::create_dir_all(&game_dir).unwrap();
+        fs::create_dir_all(wine.parent().unwrap()).unwrap();
+        fs::write(&wine, "").unwrap();
+        fs::write(game_dir.join("Example.exe"), "").unwrap();
+        fake_process(
+            &root,
+            107,
+            "wine",
+            &wine,
+            &["wine", "Example.exe"],
+            10,
+            Some("/prefix/example"),
+        );
+        symlink(&game_dir, root.join("107/cwd")).unwrap();
+        let scanner =
+            ProcScanner::with_root_and_uid(&root, fs::metadata(".").unwrap().uid()).unwrap();
+        let candidate = scanner.scan_all().unwrap().remove(0);
+        assert_eq!(candidate.executable_path, game_dir.join("Example.exe"));
+        let mut matcher = ProcessMatcher::new("Example.exe");
+        matcher.path_prefix = Some(game_dir);
+        matcher.wine_prefix = Some(PathBuf::from("/prefix/example"));
+        assert!(matcher.matches(&candidate).is_some());
         fs::remove_dir_all(root).unwrap();
     }
 }

@@ -122,6 +122,18 @@ impl DbusApi {
     ) -> zbus::fdo::Result<()> {
         self.state
             .bind_profile_process_json(&profile_id, &matcher_json)
+            .await
+            .map_err(fdo_error)
+    }
+
+    async fn bind_profile_executable(
+        &self,
+        profile_id: String,
+        executable_path: String,
+    ) -> zbus::fdo::Result<()> {
+        self.state
+            .bind_profile_executable(&profile_id, &executable_path)
+            .await
             .map_err(fdo_error)
     }
 

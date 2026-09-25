@@ -90,6 +90,12 @@ mod ffi {
             matcher_json: QString,
         );
         #[qinvokable]
+        fn bind_profile_executable(
+            self: Pin<&mut KrotrekClient>,
+            profile_id: QString,
+            executable_path: QString,
+        );
+        #[qinvokable]
         fn rescan(self: Pin<&mut KrotrekClient>, app_id: QString);
         #[qinvokable]
         fn change_paused(self: Pin<&mut KrotrekClient>, paused: bool);
@@ -328,6 +334,24 @@ impl ffi::KrotrekClient {
             .bind_profile_process(&string(&profile_id), &string(&matcher_json))
         {
             Ok(()) => self.as_mut().refresh(),
+            Err(message) => self.as_mut().set_error(message),
+        }
+    }
+
+    fn bind_profile_executable(
+        mut self: Pin<&mut Self>,
+        profile_id: QString,
+        executable_path: QString,
+    ) {
+        match self
+            .as_mut()
+            .rust_mut()
+            .bind_profile_executable(&string(&profile_id), &string(&executable_path))
+        {
+            Ok(()) => {
+                self.as_mut().refresh();
+                self.as_mut().load_library_game(profile_id);
+            }
             Err(message) => self.as_mut().set_error(message),
         }
     }
