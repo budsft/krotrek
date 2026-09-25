@@ -2,7 +2,7 @@
 set -eu
 
 project_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-version=0.1.4
+version=0.1.5
 architecture=$(dpkg --print-architecture)
 package_root="$project_root/target/debian-package/krotrek_${version}_${architecture}"
 output_dir="$project_root/dist"

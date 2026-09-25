@@ -7,6 +7,7 @@ import org.kde.kirigami as Kirigami
 Kirigami.ScrollablePage {
     id: page
     property var client
+    property var appWindow
     property string profileId: ""
     property var detail: ({})
     property string gamePathDraft: ""
@@ -394,6 +395,11 @@ Kirigami.ScrollablePage {
 
     Controls.Dialog {
         id: removeDialog
+        parent: page.appWindow.contentItem
+        width: Math.min(480, parent.width * 0.8)
+        height: Math.min(implicitHeight, parent.height * 0.8)
+        x: (parent.width - width) / 2
+        y: (parent.height - height) / 2
         title: qsTr("Remove from Library?")
         modal: true
         standardButtons: Controls.Dialog.Cancel | Controls.Dialog.Ok
@@ -402,7 +408,7 @@ Kirigami.ScrollablePage {
             page.backToLibrary()
         }
         Controls.Label {
-            width: 480
+            width: removeDialog.availableWidth
             wrapMode: Text.WordWrap
             text: qsTr("Local playtime, achievement history, metadata, artwork, and cached catalogs will be deleted. The game installation, prefix, runtime saves, and emulator files will not be changed.")
         }

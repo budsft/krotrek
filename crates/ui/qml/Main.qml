@@ -90,12 +90,43 @@ Controls.ApplicationWindow {
                     anchors.leftMargin: Kirigami.Units.largeSpacing
                     anchors.rightMargin: Kirigami.Units.smallSpacing
 
-                    Image {
-                        Layout.preferredWidth: 28
-                        Layout.preferredHeight: 28
-                        source: "qrc:/qt/qml/io/github/budsft/krotrek/assets/krotrek.svg"
-                        fillMode: Image.PreserveAspectFit
-                        Accessible.name: qsTr("Krotrek icon")
+                    Controls.ToolButton {
+                        id: appMenuButton
+                        Layout.preferredWidth: 36
+                        Layout.preferredHeight: 36
+                        padding: 0
+                        Accessible.name: qsTr("Krotrek service menu")
+                        onClicked: serviceMenu.popup()
+                        contentItem: Item {
+                            Image {
+                                anchors.centerIn: parent
+                                width: parent.width * 0.8
+                                height: parent.height * 0.8
+                                source: "qrc:/qt/qml/io/github/budsft/krotrek/assets/krotrek.svg"
+                                fillMode: Image.PreserveAspectFit
+                            }
+                        }
+                        background: Rectangle {
+                            radius: 6
+                            color: appMenuButton.hovered ? "#3b3d3f" : "transparent"
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            acceptedButtons: Qt.RightButton
+                            onClicked: serviceMenu.popup()
+                        }
+                        Controls.Menu {
+                            id: serviceMenu
+                            y: appMenuButton.height
+                            Controls.MenuItem {
+                                text: qsTr("Start krotrekd systemd service")
+                                onTriggered: daemonClient.start_service()
+                            }
+                            Controls.MenuItem {
+                                text: qsTr("Restart krotrekd systemd service")
+                                onTriggered: daemonClient.restart_service()
+                            }
+                        }
                     }
                     Controls.Label {
                         text: qsTr("Krotrek")
@@ -105,16 +136,27 @@ Controls.ApplicationWindow {
                     }
                     Item { Layout.fillWidth: true }
                     Controls.ToolButton {
-                        text: "−"
+                        id: minimizeButton
+                        Layout.preferredWidth: 44
+                        Layout.preferredHeight: titleBar.height
                         Accessible.name: qsTr("Minimize")
-                        font.pixelSize: 22
                         onClicked: window.showMinimized()
+                        contentItem: Controls.Label {
+                            text: "−"
+                            font.pixelSize: 22
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                            color: minimizeButton.hovered ? "#f2f2f3" : Kirigami.Theme.textColor
+                        }
+                        background: Rectangle {
+                            color: minimizeButton.hovered ? "#55585e" : "transparent"
+                        }
                     }
                     Controls.ToolButton {
                         id: closeButton
                         Accessible.name: qsTr("Close")
-                        Layout.preferredWidth: 32
-                        Layout.preferredHeight: 32
+                        Layout.preferredWidth: 44
+                        Layout.preferredHeight: titleBar.height
                         onClicked: window.close()
                         contentItem: Controls.Label {
                             text: "×"
@@ -124,7 +166,6 @@ Controls.ApplicationWindow {
                             color: closeButton.hovered ? "#ff6b76" : "#e55362"
                         }
                         background: Rectangle {
-                            radius: 6
                             color: closeButton.hovered ? "#35e55362" : "transparent"
                         }
                     }
@@ -290,6 +331,7 @@ Controls.ApplicationWindow {
                     LibraryGameDetailPage {
                         id: libraryGameDetailPage
                         client: daemonClient
+                        appWindow: window
                         onBackToLibrary: window.showPage(0)
                     }
                 }

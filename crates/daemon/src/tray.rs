@@ -4,6 +4,8 @@ use anyhow::Result;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::process::Command;
+use tokio::time::{sleep, Duration};
+use tracing::{info, warn};
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Str, Value};
 use zbus::{Connection, Proxy};
 
@@ -23,6 +25,10 @@ const QUIT_ID: i32 = 3;
 type MenuProperties = HashMap<String, OwnedValue>;
 type MenuLayout = (i32, MenuProperties, Vec<OwnedValue>);
 
+fn is_our_tray_item(item: &str, unique_item: Option<&str>) -> bool {
+    item == BUS_NAME || item.strip_prefix(BUS_NAME) == Some(TRAY_PATH) || unique_item == Some(item)
+}
+
 #[derive(Clone)]
 pub struct TrayItem {
     state: Arc<DaemonState>,
@@ -33,7 +39,7 @@ impl TrayItem {
         Self { state }
     }
 
-    pub async fn register(connection: &Connection, state: Arc<DaemonState>) -> Result<()> {
+    pub async fn install(connection: &Connection, state: Arc<DaemonState>) -> Result<()> {
         connection
             .object_server()
             .at(TRAY_PATH, Self::new(state))
@@ -42,6 +48,10 @@ impl TrayItem {
             .object_server()
             .at(MENU_PATH, TrayMenu::new(connection.clone()))
             .await?;
+        Ok(())
+    }
+
+    async fn register_with_watcher(connection: &Connection) -> Result<bool> {
         let watcher = Proxy::new(
             connection,
             WATCHER_DESTINATION,
@@ -49,12 +59,45 @@ impl TrayItem {
             WATCHER_INTERFACE,
         )
         .await?;
-        // Registering a service name makes the watcher look up the standard
-        // /StatusNotifierItem object path on that service.
+        let items: Vec<String> = watcher
+            .get_property("RegisteredStatusNotifierItems")
+            .await?;
+        let unique_item = connection
+            .unique_name()
+            .map(|name| format!("{name}{TRAY_PATH}"));
+        if items
+            .iter()
+            .any(|item| is_our_tray_item(item, unique_item.as_deref()))
+        {
+            return Ok(false);
+        }
+        // The watcher may appear after the user service starts, or restart
+        // during the session. Re-register only when our item is absent.
         let _: () = watcher
             .call("RegisterStatusNotifierItem", &(BUS_NAME.to_owned(),))
             .await?;
-        Ok(())
+        Ok(true)
+    }
+
+    pub async fn maintain_registration(connection: Connection) {
+        let mut watcher_available = true;
+        loop {
+            match Self::register_with_watcher(&connection).await {
+                Ok(registered) => {
+                    if registered {
+                        info!("registered Krotrek tray icon with StatusNotifierWatcher");
+                    }
+                    watcher_available = true;
+                }
+                Err(error) => {
+                    if watcher_available {
+                        warn!(error = %error, "StatusNotifierWatcher unavailable; retrying tray registration");
+                    }
+                    watcher_available = false;
+                }
+            }
+            sleep(Duration::from_secs(5)).await;
+        }
     }
 }
 
@@ -285,6 +328,21 @@ impl TrayMenu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recognizes_our_registered_tray_item() {
+        let unique_item = format!(":1.42{TRAY_PATH}");
+        assert!(is_our_tray_item(&unique_item, Some(&unique_item)));
+        assert!(is_our_tray_item(BUS_NAME, Some(&unique_item)));
+        assert!(is_our_tray_item(
+            &format!("{BUS_NAME}{TRAY_PATH}"),
+            Some(&unique_item)
+        ));
+        assert!(!is_our_tray_item(
+            ":1.43/StatusNotifierItem",
+            Some(&unique_item)
+        ));
+    }
 
     #[test]
     fn menu_has_open_separator_and_quit_in_order() {
