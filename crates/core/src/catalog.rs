@@ -610,12 +610,7 @@ impl CatalogFetcher {
             .append_pair("appids", &app_id)
             .append_pair("l", &language);
         let root: Value = serde_json::from_str(&self.fetch_text(url).await?)?;
-        let entry = root
-            .get(&app_id)
-            .and_then(Value::as_object)
-            .ok_or_else(|| {
-                CatalogError::InvalidShape("Store response has no app entry".to_owned())
-            })?;
+        let entry = store_app_entry(&root, &app_id)?;
         if entry.get("success").and_then(Value::as_bool) != Some(true) {
             return Err(CatalogError::InvalidShape(
                 "Store metadata is unavailable".to_owned(),
@@ -1144,6 +1139,44 @@ pub fn parse_steam_hunters_json(
     let app_id = validate_app_id(app_id.as_ref())?;
     let language = validate_language(language.as_ref())?;
     parse_steam_hunters_json_at(input, &app_id, &language, Utc::now())
+}
+
+fn store_app_entry<'a>(
+    root: &'a Value,
+    app_id: &str,
+) -> Result<&'a Map<String, Value>, CatalogError> {
+    let entries = root
+        .as_object()
+        .ok_or_else(|| CatalogError::InvalidShape("Store response has no app entry".to_owned()))?;
+    let inner_id = |entry: &Map<String, Value>| {
+        entry
+            .get("data")
+            .and_then(Value::as_object)
+            .and_then(|data| data.get("steam_appid"))
+            .and_then(|id| {
+                id.as_u64()
+                    .map(|id| id.to_string())
+                    .or_else(|| id.as_str().map(str::to_owned))
+            })
+    };
+    if let Some(entry) = entries.get(app_id).and_then(Value::as_object) {
+        if inner_id(entry).is_some_and(|id| id != app_id) {
+            return Err(CatalogError::InvalidShape(
+                "Store app entry identifies a different game".to_owned(),
+            ));
+        }
+        return Ok(entry);
+    }
+    let mut matching = entries
+        .values()
+        .filter_map(Value::as_object)
+        .filter(|entry| inner_id(entry).as_deref() == Some(app_id));
+    match (matching.next(), matching.next()) {
+        (Some(entry), None) => Ok(entry),
+        _ => Err(CatalogError::InvalidShape(
+            "Store response has no unique app entry".to_owned(),
+        )),
+    }
 }
 
 fn parse_steam_hunters_json_at(
@@ -2650,5 +2683,23 @@ mod tests {
         assert_eq!(json["appid"], 480);
         assert_eq!(json["achievements"]["ACH_ONE"]["hidden"], "1");
         assert!(json["achievements"]["ACH_ONE"].get("earned").is_none());
+    }
+
+    #[test]
+    fn store_metadata_accepts_validated_inner_app_id_when_outer_key_differs() {
+        let response = serde_json::json!({
+            "2504140": {
+                "success": true,
+                "data": {"steam_appid": 588650, "name": "Dead Cells"}
+            }
+        });
+        let entry = store_app_entry(&response, "588650").unwrap();
+        assert_eq!(entry["data"]["name"], "Dead Cells");
+        assert!(store_app_entry(&response, "2504140").is_err());
+        let ambiguous = serde_json::json!({
+            "one": {"data": {"steam_appid": 588650}},
+            "two": {"data": {"steam_appid": 588650}}
+        });
+        assert!(store_app_entry(&ambiguous, "588650").is_err());
     }
 }

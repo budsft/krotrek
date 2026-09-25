@@ -4,6 +4,7 @@
 //! methods without knowing anything about D-Bus, Qt, or HTTP.  This keeps the
 //! hot path small and gives the UI a stable, versioned control surface.
 
+pub mod binding;
 pub mod credentials;
 pub mod dbus;
 pub mod discovery;

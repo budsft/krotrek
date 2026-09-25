@@ -53,6 +53,17 @@ Kirigami.ScrollablePage {
         if (!folderInspectionError.length)
             folderInspection = parse(client.emulator_inspection_json, ({}))
     }
+    function bindingMethodText(method) {
+        switch (method) {
+        case "running_process": return qsTr("process scan during the discovery watch")
+        case "install_folder": return qsTr("one-time game install folder search")
+        case "faugus_launcher": return qsTr("Faugus Launcher games.json scan")
+        case "chosen_executable": return qsTr("manual executable selection")
+        case "chosen_process": return qsTr("manual process selection")
+        case "profile_editor": return qsTr("profile editor")
+        default: return qsTr("method not recorded for this earlier binding")
+        }
+    }
     function inspectionSummary() {
         if (!gamePathDraft.trim().length) return qsTr("Game folder not set")
         if (inspectedPath !== gamePathDraft.trim()) return qsTr("Game folder has not been checked")
@@ -75,6 +86,17 @@ Kirigami.ScrollablePage {
                 page.folderInspection = page.parse(page.client.emulator_inspection_json, ({}))
         }
         function onCandidates_jsonChanged() { page.candidates = page.parse(page.client.candidates_json, []) }
+        function onLibrary_jsonChanged() {
+            if (!page.profileId || !page.detail.summary) return
+            var games = page.parse(page.client.library_json, [])
+            for (var i = 0; i < games.length; ++i) {
+                if (games[i].profile_id === page.profileId &&
+                    games[i].playtime_configured !== page.detail.summary.playtime_configured) {
+                    page.client.load_library_game(page.profileId)
+                    break
+                }
+            }
+        }
     }
 
     FolderDialog {
@@ -86,6 +108,19 @@ Kirigami.ScrollablePage {
             page.gamePathDraft = selected
             page.client.save_game_install_path(page.profileId, selected)
             page.inspectGameFolder()
+        }
+    }
+
+    FileDialog {
+        id: executableDialog
+        title: qsTr("Choose the game's executable")
+        nameFilters: [qsTr("Windows executables (*.exe *.EXE)")]
+        currentFolder: page.detail.profile && page.detail.profile.game_install_path
+            ? "file://" + encodeURIComponent(page.detail.profile.game_install_path).replace(/%2F/g, "/") : ""
+        onAccepted: {
+            var selected = selectedFile.toString()
+            if (selected.startsWith("file://")) selected = decodeURIComponent(selected.slice(7))
+            page.client.bind_profile_executable(page.profileId, selected)
         }
     }
 
@@ -276,6 +311,23 @@ Kirigami.ScrollablePage {
             }
         }
         Kirigami.Heading { text: qsTr("Executable binding"); level: 3 }
+        Controls.Label {
+            Layout.fillWidth: true
+            wrapMode: Text.WrapAnywhere
+            text: page.detail.profile && page.detail.profile.matchers &&
+                  page.detail.profile.matchers.length > 0
+                ? qsTr("Bound to %1\nBinding completed using %2")
+                    .arg(page.detail.profile.matchers[0].executable)
+                    .arg(page.bindingMethodText(page.detail.binding_method))
+                : qsTr("No executable bound yet. You can choose one from the saved game folder.")
+            color: Kirigami.Theme.neutralTextColor
+        }
+        Controls.Button {
+            text: qsTr("Choose executable")
+            icon.name: "document-open"
+            enabled: !!page.detail.profile && !!page.detail.profile.game_install_path
+            onClicked: executableDialog.open()
+        }
         RowLayout {
             Layout.fillWidth: true
             Controls.ComboBox {

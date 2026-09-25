@@ -201,10 +201,53 @@ pub struct LibraryGameSummary {
     pub cached_catalog: bool,
 }
 
+/// How the current executable matcher was selected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BindingMethod {
+    RunningProcess,
+    InstallFolder,
+    FaugusLauncher,
+    ChosenExecutable,
+    ChosenProcess,
+    ProfileEditor,
+}
+
+impl BindingMethod {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::RunningProcess => "running_process",
+            Self::InstallFolder => "install_folder",
+            Self::FaugusLauncher => "faugus_launcher",
+            Self::ChosenExecutable => "chosen_executable",
+            Self::ChosenProcess => "chosen_process",
+            Self::ProfileEditor => "profile_editor",
+        }
+    }
+}
+
+impl std::str::FromStr for BindingMethod {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "running_process" => Ok(Self::RunningProcess),
+            "install_folder" => Ok(Self::InstallFolder),
+            "faugus_launcher" => Ok(Self::FaugusLauncher),
+            "chosen_executable" => Ok(Self::ChosenExecutable),
+            "chosen_process" => Ok(Self::ChosenProcess),
+            "profile_editor" => Ok(Self::ProfileEditor),
+            _ => Err(format!("unknown binding method: {value}")),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LibraryGameDetail {
     pub summary: LibraryGameSummary,
     pub profile: GameProfile,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding_method: Option<BindingMethod>,
     pub sources: Vec<LibrarySourceStatus>,
     pub achievement_keys: Vec<String>,
     pub metadata_error: Option<String>,
