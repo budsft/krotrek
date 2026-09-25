@@ -7,7 +7,7 @@ use krotrekd::{
     state::DaemonState,
     tray::TrayItem,
 };
-use tracing::{info, warn};
+use tracing::info;
 use zbus::Connection;
 
 #[tokio::main(flavor = "current_thread")]
@@ -40,9 +40,8 @@ async fn main() -> Result<()> {
         .at(OBJECT_PATH, DbusApi::new(state.clone()))
         .await?;
     connection.request_name(BUS_NAME).await?;
-    if let Err(error) = TrayItem::register(&connection, state.clone()).await {
-        warn!(error = %error, "KDE StatusNotifierWatcher unavailable; continuing without tray icon");
-    }
+    TrayItem::install(&connection, state.clone()).await?;
+    tokio::spawn(TrayItem::maintain_registration(connection.clone()));
     info!("krotrekd started");
 
     let observer = Observer::new(state.clone());

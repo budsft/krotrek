@@ -538,6 +538,30 @@ impl ClientRust {
         Ok(())
     }
 
+    fn control_service(&self, action: &str) -> Result<(), String> {
+        let status = Command::new("systemctl")
+            .args(["--user", action, "krotrekd.service"])
+            .status()
+            .map_err(|error| {
+                redact_error(&format!("could not {action} the user service: {error}"))
+            })?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "systemctl --user could not {action} krotrekd.service (exit status {status})"
+            ))
+        }
+    }
+
+    pub fn start_service(&self) -> Result<(), String> {
+        self.control_service("start")
+    }
+
+    pub fn restart_service(&self) -> Result<(), String> {
+        self.control_service("restart")
+    }
+
     pub fn enable_service(&self) -> Result<(), String> {
         let status = Command::new("systemctl")
             .args(["--user", "enable", "--now", "krotrekd.service"])

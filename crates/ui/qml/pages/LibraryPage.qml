@@ -119,10 +119,7 @@ Kirigami.ScrollablePage {
                 background: Rectangle {
                     radius: 9
                     color: artworkCard.hovered
-                        ? Kirigami.Theme.alternateBackgroundColor : Kirigami.Theme.backgroundColor
-                    border.width: artworkCard.hovered ? 2 : 1
-                    border.color: artworkCard.hovered
-                        ? Kirigami.Theme.highlightColor : Kirigami.Theme.alternateBackgroundColor
+                        ? Kirigami.Theme.alternateBackgroundColor : "transparent"
                 }
                 contentItem: ColumnLayout {
                     spacing: 2
@@ -139,12 +136,53 @@ Kirigami.ScrollablePage {
                             clip: true
                             color: Kirigami.Theme.alternateBackgroundColor
                             Image {
+                                id: artworkImage
                                 anchors.fill: parent
                                 source: artworkGrid.iconMode && modelData.icon_path
                                     ? "file://" + modelData.icon_path
                                     : (modelData.poster_path ? "file://" + modelData.poster_path : "")
                                 fillMode: Image.PreserveAspectCrop
                                 visible: source.toString().length > 0
+                            }
+                            Canvas {
+                                anchors.fill: parent
+                                visible: artworkImage.source.toString().length > 0
+                                property color cornerColor: artworkCard.hovered
+                                    ? Kirigami.Theme.alternateBackgroundColor
+                                    : Kirigami.Theme.backgroundColor
+                                onCornerColorChanged: requestPaint()
+                                onPaint: {
+                                    var ctx = getContext("2d")
+                                    var r = artworkFrame.radius
+                                    var w = width
+                                    var h = height
+                                    ctx.clearRect(0, 0, w, h)
+                                    ctx.fillStyle = cornerColor.toString()
+                                    ctx.beginPath()
+                                    ctx.moveTo(0, 0)
+                                    ctx.lineTo(r, 0)
+                                    ctx.arc(r, r, r, -Math.PI / 2, -Math.PI, true)
+                                    ctx.closePath()
+                                    ctx.fill()
+                                    ctx.beginPath()
+                                    ctx.moveTo(w, 0)
+                                    ctx.lineTo(w - r, 0)
+                                    ctx.arc(w - r, r, r, -Math.PI / 2, 0)
+                                    ctx.closePath()
+                                    ctx.fill()
+                                    ctx.beginPath()
+                                    ctx.moveTo(w, h)
+                                    ctx.lineTo(w, h - r)
+                                    ctx.arc(w - r, h - r, r, 0, Math.PI / 2)
+                                    ctx.closePath()
+                                    ctx.fill()
+                                    ctx.beginPath()
+                                    ctx.moveTo(0, h)
+                                    ctx.lineTo(r, h)
+                                    ctx.arc(r, h - r, r, Math.PI / 2, Math.PI)
+                                    ctx.closePath()
+                                    ctx.fill()
+                                }
                             }
                             Kirigami.Icon {
                                 anchors.centerIn: parent
@@ -155,20 +193,27 @@ Kirigami.ScrollablePage {
                             }
                         }
                     }
-                    RowLayout {
+                    Rectangle {
                         Layout.alignment: Qt.AlignHCenter
+                        Layout.preferredWidth: playtimeRow.implicitWidth + 14
                         Layout.preferredHeight: 20
-                        spacing: 3
-                        Kirigami.Icon {
-                            source: "clock"
-                            Layout.preferredWidth: 14
-                            Layout.preferredHeight: 14
-                            color: Kirigami.Theme.neutralTextColor
-                        }
-                        Controls.Label {
-                            text: page.playtime(modelData.total_playtime_seconds)
-                            font.pixelSize: 11
-                            color: Kirigami.Theme.neutralTextColor
+                        radius: height / 2
+                        color: "#315a45"
+                        RowLayout {
+                            id: playtimeRow
+                            anchors.centerIn: parent
+                            spacing: 4
+                            Kirigami.Icon {
+                                source: "clock"
+                                Layout.preferredWidth: 14
+                                Layout.preferredHeight: 14
+                                color: "#e8f6eb"
+                            }
+                            Controls.Label {
+                                text: page.playtime(modelData.total_playtime_seconds)
+                                font.pixelSize: 11
+                                color: "#f1faf2"
+                            }
                         }
                     }
                 }

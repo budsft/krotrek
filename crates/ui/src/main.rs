@@ -113,6 +113,10 @@ mod ffi {
         #[qinvokable]
         fn enable_service(self: Pin<&mut KrotrekClient>) -> bool;
         #[qinvokable]
+        fn start_service(self: Pin<&mut KrotrekClient>) -> bool;
+        #[qinvokable]
+        fn restart_service(self: Pin<&mut KrotrekClient>) -> bool;
+        #[qinvokable]
         fn save_steamgriddb_key(self: Pin<&mut KrotrekClient>, key: QString) -> bool;
         #[qinvokable]
         fn remove_steamgriddb_key(self: Pin<&mut KrotrekClient>) -> bool;
@@ -453,6 +457,32 @@ impl ffi::KrotrekClient {
         match self.as_mut().rust_mut().remove_steamgriddb_key() {
             Ok(()) => {
                 self.as_mut().set_steamgriddb_key_configured(false);
+                self.as_mut().clear_error();
+                true
+            }
+            Err(message) => {
+                self.as_mut().set_error(message);
+                false
+            }
+        }
+    }
+
+    fn start_service(mut self: Pin<&mut Self>) -> bool {
+        match self.as_mut().rust_mut().start_service() {
+            Ok(()) => {
+                self.as_mut().clear_error();
+                true
+            }
+            Err(message) => {
+                self.as_mut().set_error(message);
+                false
+            }
+        }
+    }
+
+    fn restart_service(mut self: Pin<&mut Self>) -> bool {
+        match self.as_mut().rust_mut().restart_service() {
+            Ok(()) => {
                 self.as_mut().clear_error();
                 true
             }

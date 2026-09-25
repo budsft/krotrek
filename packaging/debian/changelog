@@ -1,3 +1,9 @@
+krotrek (0.1.5) unstable; urgency=medium
+
+  * Improve library artwork and controls, and restore the tray icon after session startup.
+
+ -- budsft <maintainers@krotrek.invalid>  Fri, 25 Sep 2026 05:43:34 +0000
+
 krotrek (0.1.4) unstable; urgency=medium
 
   * Automate executable binding and improve discovery metadata recovery.
