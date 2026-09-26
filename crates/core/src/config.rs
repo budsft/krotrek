@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind};
@@ -124,6 +124,8 @@ pub struct DiscoveryLocation {
     pub mode: DiscoveryMode,
     #[serde(default)]
     pub ignored_app_ids: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ignored_game_titles: BTreeMap<String, String>,
 }
 
 impl DiscoveryLocation {
@@ -134,6 +136,7 @@ impl DiscoveryLocation {
             path: path.into(),
             mode: DiscoveryMode::Auto,
             ignored_app_ids: BTreeSet::new(),
+            ignored_game_titles: BTreeMap::new(),
         }
     }
 }
@@ -475,6 +478,32 @@ mod tests {
         let encoded = serde_json::to_value(config).unwrap();
         assert_eq!(encoded["server_url"], "https://krollect.example");
         assert!(encoded.get("api_url").is_none());
+    }
+
+    #[test]
+    fn ignored_game_titles_survive_config_reload_and_legacy_locations() {
+        let root = tempdir().unwrap();
+        let store = ConfigStore::new(AppPaths::with_root(root.path()));
+        let mut location = DiscoveryLocation::new("/games");
+        location.ignored_app_ids.insert("480".into());
+        location
+            .ignored_game_titles
+            .insert("480".into(), "Spacewar".into());
+        let config = AppConfig {
+            discovery_locations: vec![location.clone()],
+            ..AppConfig::default()
+        };
+        store.save(&config).unwrap();
+        assert_eq!(store.load().unwrap(), config);
+
+        let mut legacy = serde_json::to_value(location).unwrap();
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("ignored_game_titles");
+        let decoded: DiscoveryLocation = serde_json::from_value(legacy).unwrap();
+        assert!(decoded.ignored_game_titles.is_empty());
+        assert!(decoded.ignored_app_ids.contains("480"));
     }
 
     #[test]
