@@ -77,7 +77,7 @@ Krotrek detects emulator DLL and schema evidence in selected game folders.
 Inspection is read-only: Krotrek never writes schemas or emulator DLLs into games.
 
 Removing a Library game first records its AppID in every associated discovery
-location's ignore list, then deletes its local Krotrek profile, history,
+location's ignore list with its last known title, then deletes its local Krotrek profile, history,
 metadata, catalog, and per-AppID data. Shared achievement images are retained
 until their final game reference is gone. Cleanup is committed to a retryable
 queue and is restricted to Krotrek's data directory; game installations, Wine
@@ -96,6 +96,20 @@ catalog or image failures. The normalized AppID/language/API-name identity,
 provenance, source URLs, and content hashes are server-facing fields; machine-
 local paths remain client-only. The SQLite queue discovers pending catalogs on
 daemon startup.
+
+## Adjusting the window and Library sizes
+
+In `crates/ui/qml/Main.qml`, change the application's `width` and `height`
+(currently 790 × 570). In `crates/ui/qml/pages/LibraryPage.qml`, the properties
+near the top control `posterColumns` (4), `posterWidth` (137 px base maximum),
+`posterAspectRatio` (base height / width, 1.5), `posterRowHeight` (226 px,
+including the playtime pill and spacing), and `posterExtraWidth` (5 px).
+The base poster shrinks to fit its row; `posterExtraWidth` adds horizontal
+width without changing its height. For another horizontal-only increase,
+raise `posterExtraWidth` and increase the window width by approximately four
+times the added width. To increase poster height as well, raise the base
+`posterWidth` and `posterRowHeight`, then increase the window height by twice
+the added row height to retain a 4 × 2 view. Rebuild the UI after changing QML.
 
 ## Build from a checkout
 

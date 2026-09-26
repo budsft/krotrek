@@ -1,3 +1,10 @@
+krotrek (0.1.6) unstable; urgency=medium
+
+  * Refine Library poster sizing, window controls, and Discovery profiles and dialogs.
+  * Show ignored game names and prevent duplicate runtime sources after discovery changes.
+
+ -- budsft <maintainers@krotrek.invalid>  Sat, 26 Sep 2026 11:29:38 +0000
+
 krotrek (0.1.5) unstable; urgency=medium
 
   * Improve library artwork and controls, and restore the tray icon after session startup.

@@ -77,10 +77,17 @@ impl DaemonState {
     pub fn new(
         paths: AppPaths,
         config: AppConfig,
-        database: Database,
+        mut database: Database,
         session_connection: Connection,
     ) -> Result<Arc<Self>> {
         config.validate_discovery()?;
+        database.retain_discovery_locations(
+            &config
+                .discovery_locations
+                .iter()
+                .map(|location| location.id)
+                .collect::<Vec<_>>(),
+        )?;
         let config_store = ConfigStore::new(paths.clone());
         let sync_client = make_sync_client(&config_store, &config);
         let catalog_fetcher = CatalogFetcher::new()?;

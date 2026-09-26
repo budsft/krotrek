@@ -66,7 +66,8 @@ mod ffi {
             path: QString,
         );
         #[qinvokable]
-        fn upsert_discovery_location(self: Pin<&mut KrotrekClient>, location_json: QString);
+        fn upsert_discovery_location(self: Pin<&mut KrotrekClient>, location_json: QString)
+            -> bool;
         #[qinvokable]
         fn remove_discovery_location(self: Pin<&mut KrotrekClient>, location_id: QString);
         #[qinvokable]
@@ -74,7 +75,7 @@ mod ffi {
         #[qinvokable]
         fn scan_all_discovery_locations(self: Pin<&mut KrotrekClient>);
         #[qinvokable]
-        fn save_scan_interval(self: Pin<&mut KrotrekClient>, seconds: i32);
+        fn save_scan_interval(self: Pin<&mut KrotrekClient>, seconds: i32) -> bool;
         #[qinvokable]
         fn restore_ignored_game(
             self: Pin<&mut KrotrekClient>,
@@ -259,14 +260,20 @@ impl ffi::KrotrekClient {
         }
     }
 
-    fn upsert_discovery_location(mut self: Pin<&mut Self>, location_json: QString) {
+    fn upsert_discovery_location(mut self: Pin<&mut Self>, location_json: QString) -> bool {
         match self
             .as_mut()
             .rust_mut()
             .upsert_discovery_location(&string(&location_json))
         {
-            Ok(_) => self.as_mut().refresh(),
-            Err(message) => self.as_mut().set_error(message),
+            Ok(_) => {
+                self.as_mut().refresh();
+                true
+            }
+            Err(message) => {
+                self.as_mut().set_error(message);
+                false
+            }
         }
     }
 
@@ -299,13 +306,19 @@ impl ffi::KrotrekClient {
         }
     }
 
-    fn save_scan_interval(mut self: Pin<&mut Self>, seconds: i32) {
+    fn save_scan_interval(mut self: Pin<&mut Self>, seconds: i32) -> bool {
         let result = u64::try_from(seconds)
             .map_err(|_| "scan interval cannot be negative".to_owned())
             .and_then(|seconds| self.as_mut().rust_mut().save_scan_interval(seconds));
         match result {
-            Ok(()) => self.as_mut().refresh(),
-            Err(message) => self.as_mut().set_error(message),
+            Ok(()) => {
+                self.as_mut().refresh();
+                true
+            }
+            Err(message) => {
+                self.as_mut().set_error(message);
+                false
+            }
         }
     }
 

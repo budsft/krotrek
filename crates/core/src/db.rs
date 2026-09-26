@@ -7,7 +7,8 @@ use crate::models::{
 };
 use chrono::{DateTime, Utc};
 use rusqlite::{
-    params, Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior,
+    params, params_from_iter, Connection, ErrorCode, OptionalExtension, Transaction,
+    TransactionBehavior,
 };
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -1547,6 +1548,47 @@ impl Database {
             .collect()
     }
 
+    pub fn profile_discovery_locations(
+        &self,
+        profile_id: Uuid,
+    ) -> Result<Vec<Uuid>, DatabaseError> {
+        let mut statement = self.conn.prepare(
+            "SELECT DISTINCT location_id FROM discovery_source_state
+              WHERE profile_id = ?1 ORDER BY location_id",
+        )?;
+        let ids = statement
+            .query_map([profile_id.to_string()], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        ids.into_iter().map(|id| parse_uuid(&id)).collect()
+    }
+
+    /// Remove discovery state for locations that are no longer configured.
+    /// Runtime sources and profiles are user data and remain untouched.
+    pub fn retain_discovery_locations(
+        &mut self,
+        location_ids: &[Uuid],
+    ) -> Result<(), DatabaseError> {
+        let tx = self.conn.transaction()?;
+        if location_ids.is_empty() {
+            tx.execute("DELETE FROM discovery_source_state", [])?;
+            tx.execute("DELETE FROM discovery_scan_status", [])?;
+        } else {
+            let values = location_ids.iter().map(Uuid::to_string).collect::<Vec<_>>();
+            let placeholders = (1..=values.len())
+                .map(|index| format!("?{index}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            for table in ["discovery_source_state", "discovery_scan_status"] {
+                tx.execute(
+                    &format!("DELETE FROM {table} WHERE location_id NOT IN ({placeholders})"),
+                    params_from_iter(values.iter()),
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn metadata_due_app_ids(
         &self,
         now: DateTime<Utc>,
@@ -1794,6 +1836,13 @@ impl Database {
                FROM achievement_sources s
                LEFT JOIN discovery_source_state d
                  ON d.profile_id = s.profile_id AND d.source_path = s.state_path
+                AND d.location_id = (
+                    SELECT latest.location_id FROM discovery_source_state latest
+                     WHERE latest.profile_id = s.profile_id
+                       AND latest.source_path = s.state_path
+                     ORDER BY latest.last_seen_at DESC, latest.location_id ASC
+                     LIMIT 1
+                )
                LEFT JOIN source_fingerprints f
                  ON f.profile_id = s.profile_id AND f.source_path = s.state_path
               WHERE s.profile_id = ?1 ORDER BY s.id, d.location_id",
@@ -3249,6 +3298,269 @@ mod tests {
             .find(|source| source.location_id == Some(location))
             .unwrap();
         assert_eq!(discovered.health, SourceHealth::Missing);
+    }
+
+    #[test]
+    fn overlapping_discovery_locations_choose_latest_source_metadata_deterministically() {
+        let mut db = Database::open_in_memory().unwrap();
+        let low_location = Uuid::parse_str("00000000-0000-4000-8000-000000000001").unwrap();
+        let high_location = Uuid::parse_str("00000000-0000-4000-8000-000000000002").unwrap();
+        let state_path = Path::new("/shared/480/achievements.json");
+        let (profile_id, created) = db
+            .merge_discovered_source(
+                "480",
+                AchievementParserKind::GoldbergJson,
+                state_path,
+                None,
+                low_location,
+                Some(Path::new("/location-low")),
+                "lowest-id record",
+                true,
+            )
+            .unwrap();
+        assert!(created);
+        db.merge_discovered_source(
+            "480",
+            AchievementParserKind::GoldbergJson,
+            state_path,
+            None,
+            high_location,
+            Some(Path::new("/location-high")),
+            "highest-id record",
+            false,
+        )
+        .unwrap();
+
+        let tied_seen = "2026-09-01T00:00:00Z";
+        for location_id in [low_location, high_location] {
+            db.raw_connection()
+                .execute(
+                    "UPDATE discovery_source_state SET last_seen_at = ?3
+                      WHERE profile_id = ?1 AND location_id = ?2",
+                    params![profile_id.to_string(), location_id.to_string(), tied_seen],
+                )
+                .unwrap();
+        }
+
+        let tied_detail = db.library_detail(profile_id).unwrap().unwrap();
+        assert_eq!(tied_detail.profile.effective_sources().len(), 1);
+        assert_eq!(tied_detail.sources.len(), 1);
+        assert_eq!(tied_detail.sources[0].location_id, Some(low_location));
+        assert_eq!(
+            tied_detail.sources[0].prefix_path,
+            Some(PathBuf::from("/location-low"))
+        );
+        assert_eq!(tied_detail.sources[0].detection, "lowest-id record");
+        assert_eq!(tied_detail.sources[0].health, SourceHealth::Healthy);
+        assert_eq!(
+            tied_detail.sources[0].last_seen_at,
+            Some(parse_timestamp(tied_seen).unwrap())
+        );
+        let mut expected_locations = vec![low_location, high_location];
+        expected_locations.sort();
+        assert_eq!(
+            db.profile_discovery_locations(profile_id).unwrap(),
+            expected_locations
+        );
+
+        let latest_seen = "2026-09-02T00:00:00Z";
+        db.raw_connection()
+            .execute(
+                "UPDATE discovery_source_state SET last_seen_at = ?3
+                  WHERE profile_id = ?1 AND location_id = ?2",
+                params![
+                    profile_id.to_string(),
+                    high_location.to_string(),
+                    latest_seen
+                ],
+            )
+            .unwrap();
+        let latest_detail = db.library_detail(profile_id).unwrap().unwrap();
+        assert_eq!(latest_detail.sources.len(), 1);
+        assert_eq!(latest_detail.sources[0].location_id, Some(high_location));
+        assert_eq!(
+            latest_detail.sources[0].prefix_path,
+            Some(PathBuf::from("/location-high"))
+        );
+        assert_eq!(latest_detail.sources[0].detection, "highest-id record");
+        assert_eq!(latest_detail.sources[0].health, SourceHealth::Waiting);
+        assert_eq!(
+            latest_detail.sources[0].last_seen_at,
+            Some(parse_timestamp(latest_seen).unwrap())
+        );
+    }
+
+    #[test]
+    fn distinct_discovered_runtime_paths_remain_separate_library_sources() {
+        let mut db = Database::open_in_memory().unwrap();
+        let location = Uuid::new_v4();
+        let (profile_id, _) = db
+            .merge_discovered_source(
+                "480",
+                AchievementParserKind::GoldbergJson,
+                Path::new("/prefix/480/achievements.json"),
+                None,
+                location,
+                Some(Path::new("/prefix")),
+                "goldberg",
+                true,
+            )
+            .unwrap();
+        db.merge_discovered_source(
+            "480",
+            AchievementParserKind::GbeForkJson,
+            Path::new("/prefix/480/achievements.ini"),
+            None,
+            location,
+            Some(Path::new("/prefix")),
+            "fork",
+            true,
+        )
+        .unwrap();
+
+        let detail = db.library_detail(profile_id).unwrap().unwrap();
+        assert_eq!(detail.profile.effective_sources().len(), 2);
+        assert_eq!(detail.sources.len(), 2);
+        let paths = detail
+            .sources
+            .iter()
+            .map(|source| source.state_path.clone())
+            .collect::<HashSet<_>>();
+        assert_eq!(
+            paths,
+            HashSet::from([
+                PathBuf::from("/prefix/480/achievements.json"),
+                PathBuf::from("/prefix/480/achievements.ini"),
+            ])
+        );
+    }
+
+    #[test]
+    fn removing_and_readding_a_game_clears_its_discovery_provenance() {
+        let mut db = Database::open_in_memory().unwrap();
+        let location = Uuid::new_v4();
+        let state_path = Path::new("/prefix/480/achievements.json");
+        let (profile_id, _) = db
+            .merge_discovered_source(
+                "480",
+                AchievementParserKind::GoldbergJson,
+                state_path,
+                None,
+                location,
+                Some(Path::new("/prefix")),
+                "discovered",
+                true,
+            )
+            .unwrap();
+        assert_eq!(
+            db.profile_discovery_locations(profile_id).unwrap(),
+            vec![location]
+        );
+        assert!(db
+            .remove_game(profile_id, Path::new("/tmp/removed-game-480"))
+            .unwrap());
+
+        let mut readded = GameProfile::new(
+            "480",
+            "Re-added Spacewar",
+            AchievementParserKind::GoldbergJson,
+            state_path,
+        )
+        .unwrap();
+        readded.id = profile_id;
+        db.upsert_profile(&readded).unwrap();
+
+        assert!(db
+            .profile_discovery_locations(profile_id)
+            .unwrap()
+            .is_empty());
+        let detail = db.library_detail(profile_id).unwrap().unwrap();
+        assert_eq!(detail.profile.effective_sources().len(), 1);
+        assert_eq!(detail.sources.len(), 1);
+        assert_eq!(detail.sources[0].state_path, state_path);
+        assert_eq!(detail.sources[0].location_id, None);
+        assert_eq!(detail.sources[0].health, SourceHealth::Waiting);
+    }
+
+    #[test]
+    fn discovery_retention_prunes_stale_locations_and_supports_empty_active_set() {
+        let mut db = Database::open_in_memory().unwrap();
+        let active_location = Uuid::new_v4();
+        let stale_location = Uuid::new_v4();
+        let state_path = Path::new("/prefix/480/achievements.json");
+        let (profile_id, _) = db
+            .merge_discovered_source(
+                "480",
+                AchievementParserKind::GoldbergJson,
+                state_path,
+                None,
+                active_location,
+                Some(Path::new("/prefix")),
+                "active location",
+                true,
+            )
+            .unwrap();
+        db.merge_discovered_source(
+            "480",
+            AchievementParserKind::GoldbergJson,
+            state_path,
+            None,
+            stale_location,
+            Some(Path::new("/old-prefix")),
+            "stale location",
+            false,
+        )
+        .unwrap();
+        for location_id in [active_location, stale_location] {
+            db.record_discovery_scan(&DiscoveryScanStatus {
+                location_id,
+                state: "complete".to_owned(),
+                started_at: None,
+                completed_at: None,
+                duration_ms: Some(1),
+                directories_examined: 1,
+                results_found: 1,
+                truncated: false,
+                error: None,
+            })
+            .unwrap();
+        }
+
+        db.retain_discovery_locations(&[active_location]).unwrap();
+        assert_eq!(
+            db.profile_discovery_locations(profile_id).unwrap(),
+            vec![active_location]
+        );
+        assert_eq!(
+            db.discovery_scan_statuses()
+                .unwrap()
+                .iter()
+                .map(|status| status.location_id)
+                .collect::<Vec<_>>(),
+            vec![active_location]
+        );
+        let retained = db.profile(profile_id).unwrap().unwrap();
+        assert_eq!(retained.profile.effective_sources().len(), 1);
+        assert_eq!(
+            db.library_detail(profile_id).unwrap().unwrap().sources[0].location_id,
+            Some(active_location)
+        );
+
+        db.retain_discovery_locations(&[]).unwrap();
+        assert!(db
+            .profile_discovery_locations(profile_id)
+            .unwrap()
+            .is_empty());
+        assert!(db.discovery_scan_statuses().unwrap().is_empty());
+        let retained = db.profile(profile_id).unwrap().unwrap();
+        assert_eq!(retained.profile.effective_sources().len(), 1);
+        let detail = db.library_detail(profile_id).unwrap().unwrap();
+        assert_eq!(detail.sources.len(), 1);
+        assert_eq!(detail.sources[0].location_id, None);
+        assert_eq!(
+            db.known_game_ids().unwrap(),
+            HashSet::from(["480".to_owned()])
+        );
     }
 
     #[test]

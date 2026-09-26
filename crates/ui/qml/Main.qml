@@ -8,8 +8,8 @@ import io.github.budsft.krotrek 1.0
 Controls.ApplicationWindow {
     id: window
 
-    width: 750
-    height: 550
+    width: 790
+    height: 570
     minimumWidth: 680
     minimumHeight: 460
     visible: true
@@ -149,6 +149,7 @@ Controls.ApplicationWindow {
                             color: minimizeButton.hovered ? "#f2f2f3" : Kirigami.Theme.textColor
                         }
                         background: Rectangle {
+                            radius: windowSurface.radius
                             color: minimizeButton.hovered ? "#55585e" : "transparent"
                         }
                     }
@@ -166,6 +167,7 @@ Controls.ApplicationWindow {
                             color: closeButton.hovered ? "#ff6b76" : "#e55362"
                         }
                         background: Rectangle {
+                            radius: windowSurface.radius
                             color: closeButton.hovered ? "#35e55362" : "transparent"
                         }
                     }
@@ -309,6 +311,7 @@ Controls.ApplicationWindow {
                     DiscoveryPage {
                         id: discoveryPage
                         client: daemonClient
+                        appWindow: window
                     }
                     ConnectionPage {
                         id: connectionPage

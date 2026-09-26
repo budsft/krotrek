@@ -8,6 +8,11 @@ Kirigami.ScrollablePage {
     property var client
     property var library: []
     property string viewMode: "poster"
+    readonly property int posterColumns: 4
+    readonly property real posterWidth: 137
+    readonly property real posterExtraWidth: 5
+    readonly property real posterAspectRatio: 1.5
+    readonly property real posterRowHeight: 226
     signal openGame(string profileId)
     title: qsTr("Library")
 
@@ -97,9 +102,9 @@ Kirigami.ScrollablePage {
             id: artworkGrid
             visible: (page.viewMode === "poster" || page.viewMode === "icon") && page.library.length > 0
             property bool iconMode: page.viewMode === "icon"
-            property int columns: iconMode ? Math.max(1, Math.floor(width / 112)) : 4
+            property int columns: iconMode ? Math.max(1, Math.floor(width / 112)) : page.posterColumns
             cellWidth: width / columns
-            cellHeight: iconMode ? 136 : 218
+            cellHeight: iconMode ? 136 : page.posterRowHeight
             Layout.fillWidth: true
             Layout.preferredHeight: Math.max(cellHeight, Math.ceil(count / columns) * cellHeight)
             model: page.library
@@ -129,9 +134,12 @@ Kirigami.ScrollablePage {
                         Rectangle {
                             id: artworkFrame
                             anchors.centerIn: parent
+                            property real fittedPosterWidth: Math.min(
+                                parent.width - page.posterExtraWidth,
+                                parent.height / page.posterAspectRatio, page.posterWidth)
                             width: artworkGrid.iconMode ? Math.min(parent.width, parent.height, 90)
-                                : Math.min(parent.width, parent.height / 1.5, 132)
-                            height: artworkGrid.iconMode ? width : width * 1.5
+                                : fittedPosterWidth + page.posterExtraWidth
+                            height: artworkGrid.iconMode ? width : fittedPosterWidth * page.posterAspectRatio
                             radius: 7
                             clip: true
                             color: Kirigami.Theme.alternateBackgroundColor

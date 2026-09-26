@@ -93,6 +93,12 @@ impl DaemonState {
                         .iter()
                         .cloned(),
                 );
+                location.ignored_game_titles.extend(
+                    next.discovery_locations[index]
+                        .ignored_game_titles
+                        .iter()
+                        .map(|(app_id, title)| (app_id.clone(), title.clone())),
+                );
                 next.discovery_locations[index] = location.clone();
             } else {
                 next.discovery_locations.push(location.clone());
@@ -115,13 +121,24 @@ impl DaemonState {
                 .config
                 .write()
                 .map_err(|_| anyhow!("configuration lock is poisoned"))?;
-            let before = config.discovery_locations.len();
-            config
-                .discovery_locations
+            let mut next = config.clone();
+            let before = next.discovery_locations.len();
+            next.discovery_locations
                 .retain(|entry| entry.id != location_id);
-            let removed = before != config.discovery_locations.len();
+            let removed = before != next.discovery_locations.len();
             if removed {
-                self.config_store.save(&config)?;
+                self.config_store.save(&next)?;
+                *config = next;
+                self.db
+                    .lock()
+                    .map_err(|_| anyhow!("database lock is poisoned"))?
+                    .retain_discovery_locations(
+                        &config
+                            .discovery_locations
+                            .iter()
+                            .map(|location| location.id)
+                            .collect::<Vec<_>>(),
+                    )?;
             }
             removed
         };
@@ -198,6 +215,7 @@ impl DaemonState {
                 .ok_or_else(|| anyhow!("unknown discovery location {location_id}"))?;
             let restored = location.ignored_app_ids.remove(app_id);
             if restored {
+                location.ignored_game_titles.remove(app_id);
                 self.config_store.save(&config)?;
             }
             restored
@@ -286,19 +304,23 @@ impl DaemonState {
     pub async fn remove_and_ignore(&self, profile_id: &str) -> Result<bool> {
         let profile_id = Uuid::parse_str(profile_id)?;
         let _scan_guard = self.discovery_gate.lock().await;
-        let detail: LibraryGameDetail = self
-            .db
-            .lock()
-            .map_err(|_| anyhow!("database lock is poisoned"))?
-            .library_detail(profile_id)?
-            .ok_or_else(|| anyhow!("library game does not exist"))?;
+        let (detail, location_ids): (LibraryGameDetail, BTreeSet<Uuid>) = {
+            let database = self
+                .db
+                .lock()
+                .map_err(|_| anyhow!("database lock is poisoned"))?;
+            let detail = database
+                .library_detail(profile_id)?
+                .ok_or_else(|| anyhow!("library game does not exist"))?;
+            let location_ids = database
+                .profile_discovery_locations(profile_id)?
+                .into_iter()
+                .collect();
+            (detail, location_ids)
+        };
         let gate = self.metadata_gate(&detail.summary.app_id)?;
         let _metadata_guard = gate.lock().await;
-        let location_ids = detail
-            .sources
-            .iter()
-            .filter_map(|source| source.location_id)
-            .collect::<BTreeSet<_>>();
+
         {
             let mut config = self
                 .config
@@ -309,6 +331,9 @@ impl DaemonState {
                     location
                         .ignored_app_ids
                         .insert(detail.summary.app_id.clone());
+                    location
+                        .ignored_game_titles
+                        .insert(detail.summary.app_id.clone(), detail.summary.title.clone());
                 }
             }
             self.config_store.save(&config)?;
@@ -379,18 +404,30 @@ impl DaemonState {
         for location in locations {
             let started_at = Utc::now();
             let started = Instant::now();
-            if let Ok(mut database) = self.db.lock() {
-                let _ = database.record_discovery_scan(&DiscoveryScanStatus {
-                    location_id: location.id,
-                    state: "scanning".to_owned(),
-                    started_at: Some(started_at),
-                    completed_at: None,
-                    duration_ms: None,
-                    directories_examined: 0,
-                    results_found: 0,
-                    truncated: false,
-                    error: None,
-                });
+            {
+                let Ok(config) = self.config.read() else {
+                    continue;
+                };
+                if !config
+                    .discovery_locations
+                    .iter()
+                    .any(|current| current.id == location.id && current.path == location.path)
+                {
+                    continue;
+                }
+                if let Ok(mut database) = self.db.lock() {
+                    let _ = database.record_discovery_scan(&DiscoveryScanStatus {
+                        location_id: location.id,
+                        state: "scanning".to_owned(),
+                        started_at: Some(started_at),
+                        completed_at: None,
+                        duration_ms: None,
+                        directories_examined: 0,
+                        results_found: 0,
+                        truncated: false,
+                        error: None,
+                    });
+                }
             }
             let mut roots = self
                 .db
@@ -417,59 +454,71 @@ impl DaemonState {
                 .map(|issue| format!("{}: {}", issue.root.display(), issue.error))
                 .collect::<Vec<_>>()
                 .join("; ");
-            if let Ok(mut database) = self.db.lock() {
-                let location_missing = fs::symlink_metadata(&location.path)
-                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
-                if (report.issues.is_empty() && !report.truncated) || location_missing {
-                    let _ = database.mark_location_sources_missing(location.id);
-                } else {
-                    let reason = if error.is_empty() {
-                        "discovery scan was truncated"
+            {
+                let Ok(config) = self.config.read() else {
+                    continue;
+                };
+                let Some(current) = config
+                    .discovery_locations
+                    .iter()
+                    .find(|current| current.id == location.id && current.path == location.path)
+                else {
+                    continue;
+                };
+                if let Ok(mut database) = self.db.lock() {
+                    let location_missing = fs::symlink_metadata(&location.path)
+                        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+                    if (report.issues.is_empty() && !report.truncated) || location_missing {
+                        let _ = database.mark_location_sources_missing(location.id);
                     } else {
-                        &error
-                    };
-                    let _ = database.mark_location_sources_unreadable(location.id, reason);
-                }
-                for source in &report.sources {
-                    if location.ignored_app_ids.contains(&source.app_id) {
-                        continue;
+                        let reason = if error.is_empty() {
+                            "discovery scan was truncated"
+                        } else {
+                            &error
+                        };
+                        let _ = database.mark_location_sources_unreadable(location.id, reason);
                     }
-                    if let Ok((profile_id, created)) = database.merge_discovered_source(
-                        &source.app_id,
-                        parser_kind(source.source.parser),
-                        &source.source.runtime_path,
-                        source.source.definition_path.as_deref(),
-                        location.id,
-                        source.prefix_path.as_deref(),
-                        &source.detection,
-                        source.runtime_exists,
-                    ) {
-                        imported += 1;
-                        seen_profile_ids.insert(profile_id);
-                        if created {
-                            new_app_ids.push(source.app_id.clone());
+                    for source in &report.sources {
+                        if current.ignored_app_ids.contains(&source.app_id) {
+                            continue;
+                        }
+                        if let Ok((profile_id, created)) = database.merge_discovered_source(
+                            &source.app_id,
+                            parser_kind(source.source.parser),
+                            &source.source.runtime_path,
+                            source.source.definition_path.as_deref(),
+                            location.id,
+                            source.prefix_path.as_deref(),
+                            &source.detection,
+                            source.runtime_exists,
+                        ) {
+                            imported += 1;
+                            seen_profile_ids.insert(profile_id);
+                            if created {
+                                new_app_ids.push(source.app_id.clone());
+                            }
                         }
                     }
+                    let status = DiscoveryScanStatus {
+                        location_id: location.id,
+                        state: if error.is_empty() && !report.truncated {
+                            "complete"
+                        } else {
+                            "partial"
+                        }
+                        .to_owned(),
+                        started_at: Some(started_at),
+                        completed_at: Some(Utc::now()),
+                        duration_ms: Some(
+                            started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64
+                        ),
+                        directories_examined: report.directories_examined as u64,
+                        results_found: imported,
+                        truncated: report.truncated,
+                        error: (!error.is_empty()).then_some(error),
+                    };
+                    let _ = database.record_discovery_scan(&status);
                 }
-                let status = DiscoveryScanStatus {
-                    location_id: location.id,
-                    state: if error.is_empty() && !report.truncated {
-                        "complete"
-                    } else {
-                        "partial"
-                    }
-                    .to_owned(),
-                    started_at: Some(started_at),
-                    completed_at: Some(Utc::now()),
-                    duration_ms: Some(
-                        started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64
-                    ),
-                    directories_examined: report.directories_examined as u64,
-                    results_found: imported,
-                    truncated: report.truncated,
-                    error: (!error.is_empty()).then_some(error),
-                };
-                let _ = database.record_discovery_scan(&status);
             }
             if let Err(error) = self.bind_from_launcher_metadata(&seen_profile_ids).await {
                 warn!(error = %error, "could not check launcher executable mappings");
@@ -491,6 +540,16 @@ impl DaemonState {
         started: Instant,
         error: String,
     ) {
+        let Ok(config) = self.config.read() else {
+            return;
+        };
+        if !config
+            .discovery_locations
+            .iter()
+            .any(|location| location.id == location_id)
+        {
+            return;
+        }
         if let Ok(mut database) = self.db.lock() {
             let _ = database.record_discovery_scan(&DiscoveryScanStatus {
                 location_id,
