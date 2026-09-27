@@ -17,7 +17,7 @@ Kirigami.ScrollablePage {
     property var candidates: []
     property string folderInspectionError: ""
     property bool previewLockedFallback: true
-    property real rareAchievementThreshold: 25
+    property real rareAchievementThreshold: 10
     signal backToLibrary()
     title: detail.profile ? detail.profile.display_name : qsTr("Game details")
 
