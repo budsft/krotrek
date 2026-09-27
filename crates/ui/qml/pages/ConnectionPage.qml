@@ -1,4 +1,5 @@
 import QtQuick
+import QtCore
 import QtQuick.Controls as Controls
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
@@ -6,7 +7,81 @@ import org.kde.kirigami as Kirigami
 Kirigami.ScrollablePage {
     id: page
     property var client
+    property bool testResultStale: false
+    onTestResultStaleChanged: {
+        if (testResultStale) testMessage.visible = false
+    }
+    property bool serverUrlEdited: false
+    property string serverUrlDraft: ""
+    property double relativeTimeReference: Date.now()
+    property string testingServerUrl: ""
     title: qsTr("Connection")
+    onVisibleChanged: {
+        if (visible) relativeTimeReference = Date.now()
+    }
+
+    Settings {
+        id: contactHistory
+        category: "Connection"
+        property string lastTestServerUrl: ""
+        property string lastTestContact: ""
+    }
+
+    Connections {
+        target: page.client
+        function onConnection_test_messageChanged() {
+            testMessage.visible = !page.testResultStale
+                && (page.client.testing_connection || page.client.connection_test_message.length > 0)
+            if (page.client.connection_test_succeeded && page.client.connection_test_contact) {
+                contactHistory.lastTestServerUrl = page.testingServerUrl
+                contactHistory.lastTestContact = page.client.connection_test_contact
+            }
+        }
+    }
+
+    function lastSuccessfulContactTime() {
+        if (!page.client) return NaN
+        var currentUrl = serverField.text.trim()
+        var testedAt = currentUrl === contactHistory.lastTestServerUrl
+            ? new Date(contactHistory.lastTestContact).getTime() : NaN
+        var syncedAt = currentUrl === page.client.server_url
+            ? new Date(page.client.last_krollect_contact).getTime() : NaN
+        if (isNaN(testedAt)) return syncedAt
+        return isNaN(syncedAt) ? testedAt : Math.max(testedAt, syncedAt)
+    }
+
+    function hasLastSuccessfulContact() {
+        return !isNaN(lastSuccessfulContactTime())
+    }
+
+    function lastSuccessfulContactText() {
+        if (!hasLastSuccessfulContact())
+            return qsTr("No successful Krollect connection yet")
+
+        var seconds = Math.max(1, Math.floor(
+            (page.relativeTimeReference - lastSuccessfulContactTime()) / 1000))
+        if (seconds < 60)
+            return seconds === 1 ? qsTr("1 second ago") : qsTr("%1 seconds ago").arg(seconds)
+
+        var minutes = Math.floor(seconds / 60)
+        if (minutes < 60)
+            return minutes === 1 ? qsTr("1 minute ago") : qsTr("%1 minutes ago").arg(minutes)
+
+        var hours = Math.floor(minutes / 60)
+        if (hours < 24)
+            return hours === 1 ? qsTr("1 hour ago") : qsTr("%1 hours ago").arg(hours)
+
+        var days = Math.floor(hours / 24)
+        if (days < 30)
+            return days === 1 ? qsTr("1 day ago") : qsTr("%1 days ago").arg(days)
+
+        var months = Math.max(1, Math.floor(days / 30.4))
+        if (months < 12)
+            return months === 1 ? qsTr("1 month ago") : qsTr("%1 months ago").arg(months)
+
+        var years = Math.max(1, Math.floor(days / 365.25))
+        return years === 1 ? qsTr("1 year ago") : qsTr("%1 years ago").arg(years)
+    }
 
     header: Kirigami.InlineMessage {
         id: errorMessage
@@ -19,9 +94,29 @@ Kirigami.ScrollablePage {
         width: page.availableWidth
         spacing: Kirigami.Units.largeSpacing
 
-        Kirigami.Heading {
-            text: qsTr("Krollect server")
-            level: 2
+        RowLayout {
+            Layout.fillWidth: true
+
+            Kirigami.Heading {
+                text: qsTr("Krollect server")
+                level: 2
+            }
+
+            Controls.Label {
+                id: lastContactLabel
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                horizontalAlignment: Text.AlignRight
+                elide: Text.ElideRight
+                text: page.hasLastSuccessfulContact()
+                    ? qsTr("Last connected to Krollect %1").arg(page.lastSuccessfulContactText())
+                    : page.lastSuccessfulContactText()
+                color: page.hasLastSuccessfulContact()
+                    ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.neutralTextColor
+                Controls.ToolTip.visible: lastContactHover.hovered && lastContactLabel.truncated
+                Controls.ToolTip.text: lastContactLabel.text
+                HoverHandler { id: lastContactHover }
+            }
         }
 
         Controls.Label {
@@ -38,9 +133,15 @@ Kirigami.ScrollablePage {
                 id: serverField
                 Kirigami.FormData.label: qsTr("Krollect base URL:")
                 Layout.fillWidth: true
-                text: page.client ? page.client.server_url : ""
+                text: page.client && !page.serverUrlEdited
+                    ? page.client.server_url : page.serverUrlDraft
                 placeholderText: "https://krollect.example"
                 inputMethodHints: Qt.ImhUrlCharactersOnly
+                onTextEdited: {
+                    page.serverUrlDraft = text
+                    page.serverUrlEdited = true
+                    page.testResultStale = true
+                }
             }
 
             Controls.CheckBox {
@@ -48,6 +149,7 @@ Kirigami.ScrollablePage {
                 Kirigami.FormData.label: qsTr("Development transport:")
                 text: qsTr("Allow HTTP for localhost only")
                 checked: page.client ? page.client.allow_insecure_http : false
+                onClicked: page.testResultStale = true
             }
 
             Controls.TextField {
@@ -59,11 +161,25 @@ Kirigami.ScrollablePage {
                     ? qsTr("Leave blank to keep the saved token")
                     : qsTr("Paste the token configured on Krollect")
                 Accessible.name: qsTr("Krollect API token")
+                onTextEdited: page.testResultStale = true
             }
         }
 
         RowLayout {
-            Layout.fillWidth: true
+            Layout.alignment: Qt.AlignHCenter
+
+            Controls.Button {
+                text: qsTr("Test connection")
+                icon.name: "network-connect"
+                enabled: page.client && !page.client.testing_connection && serverField.text.length > 0
+                onClicked: {
+                    page.testResultStale = false
+                    page.testingServerUrl = serverField.text.trim()
+                    page.client.test_connection(serverField.text, tokenField.text, insecureField.checked)
+                    testMessage.visible = true
+                }
+            }
+
             Controls.Button {
                 text: qsTr("Save connection")
                 icon.name: "document-save"
@@ -72,51 +188,26 @@ Kirigami.ScrollablePage {
                     if (page.client.save_connection(
                             serverField.text, tokenField.text, insecureField.checked)) {
                         tokenField.clear()
+                        page.serverUrlEdited = false
                         savedMessage.visible = true
+                        page.testResultStale = true
                     }
                 }
-            }
-            Controls.Button {
-                text: qsTr("Refresh")
-                icon.name: "view-refresh"
-                onClicked: page.client.refresh()
-            }
-            Item { Layout.fillWidth: true }
-            Controls.Label {
-                text: page.client && page.client.connected
-                    ? qsTr("Connected to daemon")
-                    : qsTr("Start the user service to connect")
-                color: page.client && page.client.connected
-                    ? Kirigami.Theme.positiveTextColor
-                    : Kirigami.Theme.neutralTextColor
-            }
-        }
-
-        RowLayout {
-            Layout.fillWidth: true
-            Controls.Button {
-                text: qsTr("Enable background tracking")
-                icon.name: "media-playback-start"
-                enabled: page.client && page.client.connected
-                onClicked: {
-                    if (page.client.enable_service()) serviceMessage.visible = true
-                }
-            }
-            Controls.Label {
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-                text: qsTr("This enables krotrekd as a per-user systemd service. It starts with your graphical session and does not require administrator privileges.")
-                color: Kirigami.Theme.neutralTextColor
             }
         }
 
         Kirigami.InlineMessage {
-            id: serviceMessage
+            id: testMessage
+            objectName: "connectionTestMessage"
             Layout.fillWidth: true
             visible: false
-            text: qsTr("Background tracking is enabled for this user.")
-            type: Kirigami.MessageType.Positive
-            showCloseButton: true
+            text: !page.client ? "" : (page.client.testing_connection
+                ? qsTr("Testing connection…") : page.client.connection_test_message)
+            type: page.client && page.client.testing_connection
+                ? Kirigami.MessageType.Information
+                : (page.client && page.client.connection_test_succeeded
+                    ? Kirigami.MessageType.Positive : Kirigami.MessageType.Error)
+            showCloseButton: page.client && !page.client.testing_connection
         }
 
         Kirigami.InlineMessage {

@@ -29,6 +29,8 @@ pub struct DaemonStatus {
     pub sync: SyncStatus,
     pub active_sessions: usize,
     pub last_error: Option<String>,
+    #[serde(default)]
+    pub last_krollect_contact: Option<DateTime<Utc>>,
 }
 
 impl Default for DaemonStatus {
@@ -47,6 +49,7 @@ impl Default for DaemonStatus {
             },
             active_sessions: 0,
             last_error: None,
+            last_krollect_contact: None,
         }
     }
 }
@@ -157,11 +160,26 @@ impl DaemonState {
                 .read()
                 .map_err(|_| anyhow!("sync lock is poisoned"))?
                 .is_some();
+        let endpoint = self
+            .config
+            .read()
+            .map_err(|_| anyhow!("configuration lock is poisoned"))?
+            .validate_api_url()
+            .ok();
+        let last_krollect_contact = match endpoint {
+            Some(endpoint) => self
+                .db
+                .lock()
+                .map_err(|_| anyhow!("database lock is poisoned"))?
+                .last_krollect_contact(endpoint.as_str())?,
+            None => None,
+        };
         Ok(DaemonStatus {
             paused: self.paused.load(Ordering::Relaxed),
             configured,
             sync,
             active_sessions,
+            last_krollect_contact,
             last_error: self
                 .last_error
                 .read()

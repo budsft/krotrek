@@ -243,6 +243,18 @@ impl std::str::FromStr for BindingMethod {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LibraryAchievement {
+    pub achievement_key: String,
+    pub display_name: String,
+    pub description: String,
+    #[serde(default)]
+    pub rarity_percent: Option<f64>,
+    pub unlocked: bool,
+    pub unlocked_at: Option<DateTime<Utc>>,
+    pub icon_path: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LibraryGameDetail {
     pub summary: LibraryGameSummary,
     pub profile: GameProfile,
@@ -250,6 +262,10 @@ pub struct LibraryGameDetail {
     pub binding_method: Option<BindingMethod>,
     pub sources: Vec<LibrarySourceStatus>,
     pub achievement_keys: Vec<String>,
+    #[serde(default)]
+    pub achievements: Vec<LibraryAchievement>,
+    #[serde(default)]
+    pub last_played_at: Option<DateTime<Utc>>,
     pub metadata_error: Option<String>,
     pub session_count: u64,
     pub recent_sessions: Vec<CompletedSession>,

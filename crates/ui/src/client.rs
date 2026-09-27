@@ -3,8 +3,8 @@
 //! The daemon is the owner of all long-lived work.  The UI deliberately talks
 //! to it through a handful of JSON-returning D-Bus methods and never reads
 //! tracker state directly.  Keeping this boundary boring also means the UI
-//! can be started, queried, and closed without leaving a second watcher or
-//! HTTP client behind.
+//! can be started, queried, and closed without leaving a second watcher.
+//! An explicit connection test uses a temporary HTTP client on a worker thread.
 
 use cxx_qt_lib::QString;
 use krotrek_core::emulator_inspection::inspect_target;
@@ -29,6 +29,7 @@ struct DaemonStatus {
     sync: DaemonSync,
     #[serde(alias = "lastError")]
     last_error: Option<String>,
+    last_krollect_contact: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -85,6 +86,11 @@ pub struct ClientRust {
     pub(crate) error_message: QString,
     pub(crate) server_url: QString,
     pub(crate) last_sync_error: QString,
+    pub(crate) last_krollect_contact: QString,
+    pub(crate) connection_test_message: QString,
+    pub(crate) connection_test_contact: QString,
+    pub(crate) connection_test_succeeded: bool,
+    pub(crate) testing_connection: bool,
     pub(crate) connected: bool,
     pub(crate) paused: bool,
     pub(crate) allow_insecure_http: bool,
@@ -115,6 +121,7 @@ pub struct RefreshSnapshot {
     pub pending_catalogs: u64,
     pub pending_assets: u64,
     pub last_sync_error: String,
+    pub last_krollect_contact: String,
     pub token_configured: bool,
 }
 
@@ -124,6 +131,8 @@ impl Default for ClientRust {
         let store = ConfigStore::new(paths.clone());
         let config = store.load().unwrap_or_default();
         let allow_insecure_http = config.allow_insecure_http;
+        let server_url = QString::from(config.server_url.as_str());
+        let notifications_enabled = config.notifications_enabled;
         Self {
             paths,
             config,
@@ -138,12 +147,17 @@ impl Default for ClientRust {
             ),
             selected_game_json: QString::from("{}"),
             error_message: QString::from(""),
-            server_url: QString::from(""),
+            server_url,
             last_sync_error: QString::from(""),
+            last_krollect_contact: QString::from(""),
+            connection_test_message: QString::from(""),
+            connection_test_contact: QString::from(""),
+            connection_test_succeeded: false,
+            testing_connection: false,
             connected: false,
             paused: false,
             allow_insecure_http,
-            notifications_enabled: true,
+            notifications_enabled,
             token_configured: false,
             steamgriddb_key_configured: store.load_steamgriddb_key().ok().flatten().is_some(),
             pending_sessions: 0,
@@ -389,6 +403,7 @@ impl ClientRust {
             pending_catalogs: values.pending_catalogs,
             pending_assets: values.pending_assets,
             last_sync_error: values.last_error,
+            last_krollect_contact: values.last_krollect_contact,
             token_configured: self.token_configured(),
         })
     }
@@ -562,19 +577,37 @@ impl ClientRust {
         self.control_service("restart")
     }
 
-    pub fn enable_service(&self) -> Result<(), String> {
-        let status = Command::new("systemctl")
-            .args(["--user", "enable", "--now", "krotrekd.service"])
-            .status()
-            .map_err(|error| redact_error(&format!("could not start the user service: {error}")))?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(format!(
-                "systemctl --user could not enable krotrekd.service (exit status {status})"
-            ))
-        }
+    pub fn stop_service(&self) -> Result<(), String> {
+        self.control_service("stop")
     }
+}
+
+pub fn test_connection(
+    paths: AppPaths,
+    server_url: &str,
+    token: String,
+    allow_insecure_http: bool,
+) -> Result<String, String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("could not start the connection test: {error}"))?;
+    let secret = if token.is_empty() {
+        crate::credentials::load_token(&ConfigStore::new(paths)).ok_or_else(|| {
+            "No API token is configured. Enter a token to test the connection.".to_owned()
+        })?
+    } else {
+        token
+    };
+    runtime.block_on(async move {
+        let client = krotrek_core::SyncClient::new(server_url.trim(), secret, allow_insecure_http)
+            .map_err(|error| error.to_string())?;
+        client
+            .test_connection()
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(chrono::Utc::now().to_rfc3339())
+    })
 }
 
 /// Return a compact error suitable for the one-line QML diagnostics banner.
@@ -590,6 +623,7 @@ pub fn status_values(raw: &str) -> Result<StatusValues, ClientError> {
         .map_err(|error| ClientError::Response(error.to_string()))?;
     Ok(StatusValues {
         paused: status.paused,
+        last_krollect_contact: status.last_krollect_contact.unwrap_or_default(),
         pending_sessions: status.sync.pending_sessions,
         pending_achievements: status.sync.pending_achievements,
         pending_catalogs: status.sync.pending_catalogs,
@@ -604,6 +638,7 @@ pub fn status_values(raw: &str) -> Result<StatusValues, ClientError> {
 
 #[derive(Debug, Default)]
 pub struct StatusValues {
+    pub last_krollect_contact: String,
     pub paused: bool,
     pub pending_sessions: u64,
     pub pending_achievements: u64,
@@ -638,10 +673,12 @@ mod tests {
                     "pending_achievements": 7,
                     "last_error": "retry later"
                 },
-                "active_sessions": 1
+                "active_sessions": 1,
+                "last_krollect_contact": "2026-09-26T12:00:00Z"
             }"#,
         )
         .unwrap();
+        assert_eq!(values.last_krollect_contact, "2026-09-26T12:00:00Z");
         assert!(values.paused);
         assert_eq!(values.pending_sessions, 4);
         assert_eq!(values.pending_achievements, 7);

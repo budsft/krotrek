@@ -81,6 +81,7 @@ impl SyncClient {
             ));
         }
         let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(StdDuration::from_secs(10))
             .timeout(StdDuration::from_secs(30))
             .user_agent(concat!("krotrek/", env!("CARGO_PKG_VERSION")))
@@ -95,6 +96,42 @@ impl SyncClient {
 
     pub fn endpoint(&self) -> &Url {
         &self.base_url
+    }
+
+    /// Authenticate with the ingest API without creating or uploading data.
+    pub async fn test_connection(&self) -> Result<(), SyncError> {
+        let response = self
+            .client
+            .post(self.route("assets/missing"))
+            .bearer_auth(&self.token)
+            .json(&serde_json::json!({ "hashes": [] }))
+            .send()
+            .await
+            .map_err(|error| SyncError::Transport(error.without_url().to_string()))?;
+        let status = response.status();
+        if !status.is_success() {
+            let message = match status {
+                StatusCode::UNAUTHORIZED => "authentication failed; check the API token",
+                StatusCode::FORBIDDEN => "the API token does not allow syncing",
+                _ => "the Krollect connection test failed",
+            };
+            // Do not echo arbitrary response bodies that could contain secrets.
+            return Err(SyncError::Transport(format!("{message} (HTTP {status})")));
+        }
+        #[derive(Deserialize)]
+        struct ProbeResponse {
+            #[serde(rename = "missingAssetHashes")]
+            missing: Vec<String>,
+        }
+        let result = response.json::<ProbeResponse>().await.map_err(|_| {
+            SyncError::Transport("the server returned an invalid Krollect response".to_owned())
+        })?;
+        if !result.missing.is_empty() {
+            return Err(SyncError::Transport(
+                "the server returned an invalid Krollect response".to_owned(),
+            ));
+        }
+        Ok(())
     }
 
     fn route(&self, suffix: &str) -> Url {
@@ -141,6 +178,7 @@ impl SyncClient {
                             &batch.session_ids,
                             &batch.achievement_keys,
                         )?;
+                        database.record_krollect_contact(self.base_url.as_str(), Utc::now())?;
                         drop(database);
                         outcome.batches += 1;
                         outcome.sessions += session_count;
@@ -249,6 +287,7 @@ impl SyncClient {
                         &pending.language,
                         &pending.digest,
                     )?;
+                    database.record_krollect_contact(self.base_url.as_str(), Utc::now())?;
                     outcome.catalogs += 1;
                 }
                 Err(failure) => {
@@ -657,6 +696,189 @@ mod tests {
     use crate::models::{SyncAchievement, SyncSession};
     use chrono::TimeZone;
     use uuid::Uuid;
+
+    async fn probe_server(
+        status: &'static str,
+        body: &'static str,
+        extra_headers: &'static str,
+    ) -> (String, tokio::task::JoinHandle<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/root", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0; 1024];
+            loop {
+                let count = stream.read(&mut buffer).await.unwrap();
+                assert!(count > 0);
+                request.extend_from_slice(&buffer[..count]);
+                let text = String::from_utf8_lossy(&request);
+                if let Some((headers, body)) = text.split_once("\r\n\r\n") {
+                    let length = headers
+                        .lines()
+                        .find_map(|line| {
+                            line.to_ascii_lowercase()
+                                .strip_prefix("content-length: ")
+                                .and_then(|length| length.parse::<usize>().ok())
+                        })
+                        .unwrap_or(0);
+                    if body.len() >= length {
+                        break;
+                    }
+                }
+            }
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{extra_headers}\r\n{body}", body.len()
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+            String::from_utf8(request).unwrap()
+        });
+        (endpoint, task)
+    }
+
+    #[tokio::test]
+    async fn connection_probe_authenticates_without_uploading_progress() {
+        let (endpoint, server) = probe_server("200 OK", r#"{"missingAssetHashes":[]}"#, "").await;
+        let client =
+            SyncClient::new(&endpoint, "test-token-with-at-least-32-characters", true).unwrap();
+        client.test_connection().await.unwrap();
+        let request = server.await.unwrap();
+        assert!(request.starts_with("POST /root/api/v1/assets/missing HTTP/1.1"));
+        assert!(request.contains("authorization: Bearer test-token-with-at-least-32-characters"));
+        assert!(request.ends_with(r#"{"hashes":[]}"#));
+    }
+
+    #[tokio::test]
+    async fn connection_probe_rejects_auth_errors_redirects_and_non_krollect_responses() {
+        for (status, body, headers, expected) in [
+            (
+                "401 Unauthorized",
+                "echoed-secret",
+                "",
+                "authentication failed",
+            ),
+            (
+                "403 Forbidden",
+                "echoed-secret",
+                "",
+                "does not allow syncing",
+            ),
+            ("500 Internal Server Error", "echoed-secret", "", "HTTP 500"),
+            (
+                "302 Found",
+                "echoed-secret",
+                "Location: /login\r\n",
+                "HTTP 302",
+            ),
+            (
+                "200 OK",
+                r#"{"missing":[]}"#,
+                "",
+                "invalid Krollect response",
+            ),
+            (
+                "200 OK",
+                "<html>login</html>",
+                "",
+                "invalid Krollect response",
+            ),
+            (
+                "200 OK",
+                r#"{"missingAssetHashes":["unexpected"]}"#,
+                "",
+                "invalid Krollect response",
+            ),
+        ] {
+            let (endpoint, server) = probe_server(status, body, headers).await;
+            let client =
+                SyncClient::new(endpoint, "test-token-with-at-least-32-characters", true).unwrap();
+            let error = client.test_connection().await.unwrap_err().to_string();
+            assert!(error.contains(expected), "{error}");
+            assert!(!error.contains("echoed-secret"));
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn idle_sync_does_not_record_a_successful_connection() {
+        let client = SyncClient::new(
+            "http://127.0.0.1:1",
+            "test-token-with-at-least-32-characters",
+            true,
+        )
+        .unwrap();
+        let database = Mutex::new(Database::open_in_memory().unwrap());
+        assert_eq!(
+            client.sync_pending(&database).await.unwrap(),
+            SyncOutcome::default()
+        );
+        assert!(database
+            .lock()
+            .unwrap()
+            .last_krollect_contact(client.endpoint().as_str())
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn only_acknowledged_catalog_uploads_record_contact() {
+        for (status, body, succeeded) in [
+            ("401 Unauthorized", "", false),
+            ("200 OK", r#"{"missingAssetHashes":[]}"#, true),
+        ] {
+            let (endpoint, server) = probe_server(status, body, "").await;
+            let client =
+                SyncClient::new(endpoint, "test-token-with-at-least-32-characters", true).unwrap();
+            let mut db = Database::open_in_memory().unwrap();
+            db.upsert_achievement_catalog(&AchievementCatalog {
+                app_id: "480".to_owned(),
+                language: "english".to_owned(),
+                source: crate::catalog::CatalogSource::OfficialSteam,
+                fetched_at: Utc::now(),
+                completeness: CatalogCompleteness::Partial,
+                achievements: vec![crate::catalog::AchievementMetadata {
+                    api_name: "ONE".to_owned(),
+                    display_name: None,
+                    description: None,
+                    hidden: false,
+                    rarity_percent: None,
+                    unlocked_asset: None,
+                    locked_asset: None,
+                }],
+            })
+            .unwrap();
+            let database = Mutex::new(db);
+            let outcome = client.sync_pending(&database).await.unwrap();
+            assert_eq!(outcome.catalogs, u64::from(succeeded));
+            assert_eq!(
+                database
+                    .lock()
+                    .unwrap()
+                    .last_krollect_contact(client.endpoint().as_str())
+                    .unwrap()
+                    .is_some(),
+                succeeded
+            );
+            let request = server.await.unwrap();
+            assert!(
+                request.starts_with("PUT /root/api/v1/games/steam/480/catalogs/english HTTP/1.1")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn connection_probe_reports_an_unreachable_server() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let client =
+            SyncClient::new(endpoint, "test-token-with-at-least-32-characters", true).unwrap();
+        assert!(matches!(
+            client.test_connection().await,
+            Err(SyncError::Transport(_))
+        ));
+    }
 
     #[test]
     fn retry_after_accepts_seconds_and_caps_extreme_values() {
