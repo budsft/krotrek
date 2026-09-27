@@ -536,10 +536,11 @@ Kirigami.ScrollablePage {
         }
         RowLayout {
             Layout.fillWidth: true
-            Controls.Label { text: qsTr("Automatic scan interval") }
+            Controls.Label { text: qsTr("Automatic Interval: ") }
             Controls.Label {
                 objectName: "currentScanIntervalLabel"
                 text: qsTr("%1 seconds").arg(page.settings.auto_scan_interval_seconds || 60)
+                color: Kirigami.Theme.positiveTextColor
             }
             Controls.Button {
                 objectName: "editScanIntervalButton"

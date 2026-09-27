@@ -1,9 +1,9 @@
 use crate::catalog::{AchievementCatalog, CatalogCompleteness};
 use crate::models::{
     AchievementObservation, AchievementParserKind, AchievementUnlock, ActiveSession, BindingMethod,
-    CompletedSession, DiscoveryScanStatus, GameProfile, GameProgressSync, LibraryGameDetail,
-    LibraryGameSummary, LibrarySourceStatus, SourceHealth, SteamAppId, SyncAchievement,
-    SyncSession, SyncState, SyncStatus,
+    CompletedSession, DiscoveryScanStatus, GameProfile, GameProgressSync, LibraryAchievement,
+    LibraryGameDetail, LibraryGameSummary, LibrarySourceStatus, SourceHealth, SteamAppId,
+    SyncAchievement, SyncSession, SyncState, SyncStatus,
 };
 use chrono::{DateTime, Utc};
 use rusqlite::{
@@ -19,7 +19,7 @@ use std::time::{Duration as StdDuration, Instant};
 use thiserror::Error;
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i32 = 8;
+const SCHEMA_VERSION: i32 = 9;
 
 #[derive(Debug, Error)]
 pub enum DatabaseError {
@@ -126,7 +126,7 @@ impl Database {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version != 0 && version != 6 && version != 7 && version != SCHEMA_VERSION {
+        if !matches!(version, 0 | 6 | 7 | 8 | SCHEMA_VERSION) {
             return Err(DatabaseError::Profile(format!(
                 "database schema {version} is incompatible with this clean-start build; move or delete the Krotrek data directory and start again"
             )));
@@ -374,6 +374,12 @@ impl Database {
                 tx.execute_batch("ALTER TABLE profiles ADD COLUMN binding_method TEXT;")?;
             }
         }
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS krollect_contact (
+               endpoint TEXT PRIMARY KEY NOT NULL,
+               connected_at TEXT NOT NULL
+             );",
+        )?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
         Ok(())
@@ -383,6 +389,34 @@ impl Database {
         Ok(self
             .conn
             .pragma_query_value(None, "user_version", |row| row.get(0))?)
+    }
+
+    pub fn record_krollect_contact(
+        &mut self,
+        endpoint: &str,
+        connected_at: DateTime<Utc>,
+    ) -> Result<(), DatabaseError> {
+        self.conn.execute(
+            "INSERT INTO krollect_contact (endpoint, connected_at) VALUES (?1, ?2)
+             ON CONFLICT(endpoint) DO UPDATE SET connected_at = excluded.connected_at",
+            params![endpoint, connected_at.to_rfc3339()],
+        )?;
+        Ok(())
+    }
+
+    pub fn last_krollect_contact(
+        &self,
+        endpoint: &str,
+    ) -> Result<Option<DateTime<Utc>>, DatabaseError> {
+        let value: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT connected_at FROM krollect_contact WHERE endpoint = ?1",
+                [endpoint],
+                |row| row.get(0),
+            )
+            .optional()?;
+        value.map(|value| parse_timestamp(&value)).transpose()
     }
 
     /// Load the last durable catalog revision for tracking and notifications.
@@ -1877,6 +1911,124 @@ impl Database {
             .collect()
     }
 
+    fn library_achievements(
+        &self,
+        app_id: &str,
+        profile_id: Uuid,
+    ) -> Result<Vec<LibraryAchievement>, DatabaseError> {
+        let mut statement = self.conn.prepare(
+            "WITH achievement_keys AS (
+                 SELECT achievement_key FROM achievement_definitions WHERE app_id = ?1
+                 UNION
+                 SELECT achievement_key FROM achievement_observations WHERE profile_id = ?2
+             )
+             SELECT k.achievement_key,
+                    COALESCE(NULLIF(d.display_name, ''), k.achievement_key),
+                    COALESCE(d.description, ''),
+                    d.rarity_percent,
+                    COALESCE(o.unlocked, 0),
+                    o.unlocked_at,
+                    CASE WHEN COALESCE(o.unlocked, 0) = 1
+                         THEN COALESCE(unlocked_asset.local_path, locked_asset.local_path)
+                         ELSE COALESCE(locked_asset.local_path, unlocked_asset.local_path)
+                    END
+               FROM achievement_keys k
+               LEFT JOIN achievement_definitions d
+                 ON d.app_id = ?1 AND d.achievement_key = k.achievement_key
+                AND d.language = (
+                    SELECT candidate.language
+                      FROM achievement_definitions candidate
+                     WHERE candidate.app_id = ?1
+                       AND candidate.achievement_key = k.achievement_key
+                     ORDER BY CASE WHEN lower(candidate.language) = 'english' THEN 0 ELSE 1 END,
+                              candidate.language COLLATE BINARY
+                     LIMIT 1
+                )
+               LEFT JOIN achievement_observations o
+                 ON o.profile_id = ?2 AND o.achievement_key = k.achievement_key
+               LEFT JOIN achievement_assets unlocked_asset
+                 ON unlocked_asset.sha256 = d.unlocked_asset_sha256
+               LEFT JOIN achievement_assets locked_asset
+                 ON locked_asset.sha256 = d.locked_asset_sha256",
+        )?;
+        let rows = statement
+            .query_map(params![app_id, profile_id.to_string()], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<f64>>(3)?,
+                    row.get::<_, i64>(4)? != 0,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut achievements = rows
+            .into_iter()
+            .map(
+                |(
+                    achievement_key,
+                    display_name,
+                    description,
+                    rarity_percent,
+                    unlocked,
+                    unlocked_at,
+                    icon_path,
+                )| {
+                    Ok(LibraryAchievement {
+                        achievement_key,
+                        display_name,
+                        description,
+                        rarity_percent,
+                        unlocked,
+                        unlocked_at: unlocked_at
+                            .map(|value| parse_timestamp(&value))
+                            .transpose()?,
+                        icon_path: icon_path.map(PathBuf::from),
+                    })
+                },
+            )
+            .collect::<Result<Vec<_>, DatabaseError>>()?;
+        achievements.sort_by(|left, right| {
+            let title_and_key = || {
+                left.display_name
+                    .cmp(&right.display_name)
+                    .then_with(|| left.achievement_key.cmp(&right.achievement_key))
+            };
+            match (left.unlocked, right.unlocked) {
+                (true, false) => std::cmp::Ordering::Less,
+                (false, true) => std::cmp::Ordering::Greater,
+                (true, true) => match (&left.unlocked_at, &right.unlocked_at) {
+                    (Some(left_at), Some(right_at)) => {
+                        right_at.cmp(left_at).then_with(title_and_key)
+                    }
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => title_and_key(),
+                },
+                (false, false) => title_and_key(),
+            }
+        });
+        Ok(achievements)
+    }
+
+    fn last_played_at(&self, profile_id: Uuid) -> Result<Option<DateTime<Utc>>, DatabaseError> {
+        let mut statement = self.conn.prepare(
+            "SELECT ended_at FROM completed_sessions WHERE profile_id = ?1
+             UNION ALL
+             SELECT last_checkpoint_at FROM active_sessions WHERE profile_id = ?1",
+        )?;
+        let timestamps = statement
+            .query_map([profile_id.to_string()], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        timestamps
+            .into_iter()
+            .map(|value| parse_timestamp(&value))
+            .collect::<Result<Vec<_>, _>>()
+            .map(|timestamps| timestamps.into_iter().max())
+    }
+
     pub fn library_detail(
         &self,
         profile_id: Uuid,
@@ -1886,6 +2038,8 @@ impl Database {
         };
         let summary = self.library_summary(&stored)?;
         let sources = self.source_health_rows(profile_id)?;
+        let achievements = self.library_achievements(&stored.profile.app_id, profile_id)?;
+        let last_played_at = self.last_played_at(profile_id)?;
         let mut statement = self.conn.prepare(
             "SELECT achievement_key FROM achievement_definitions WHERE app_id = ?1
              UNION SELECT achievement_key FROM achievement_observations WHERE profile_id = ?2
@@ -1992,6 +2146,8 @@ impl Database {
             binding_method,
             sources,
             achievement_keys,
+            achievements,
+            last_played_at,
             metadata_error,
             session_count: u64::try_from(session_count).map_err(|_| DatabaseError::IntegerRange)?,
             recent_sessions,
@@ -2962,6 +3118,34 @@ mod tests {
         value
     }
 
+    fn library_metadata(key: &str, display_name: &str, description: &str) -> AchievementMetadata {
+        AchievementMetadata {
+            api_name: key.to_owned(),
+            display_name: Some(display_name.to_owned()),
+            description: Some(description.to_owned()),
+            hidden: false,
+            rarity_percent: None,
+            unlocked_asset: None,
+            locked_asset: None,
+        }
+    }
+
+    fn local_asset(path: &Path, hash_character: char) -> AchievementAssetRef {
+        fs::write(path, b"test achievement image").unwrap();
+        AchievementAssetRef {
+            sha256: Some(hash_character.to_string().repeat(64)),
+            mime_type: Some("image/png".to_owned()),
+            source_url: None,
+            local_path: Some(path.to_path_buf()),
+        }
+    }
+
+    fn timestamp(value: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(value)
+            .unwrap()
+            .with_timezone(&Utc)
+    }
+
     #[test]
     fn migrations_create_schema_and_round_trip_profiles() {
         let mut db = Database::open_in_memory().unwrap();
@@ -3083,6 +3267,218 @@ mod tests {
             keys,
             std::collections::HashSet::from(["BASE", "FIRST", "SECOND"])
         );
+    }
+
+    #[test]
+    fn library_detail_uses_profile_observations_catalog_fallbacks_and_play_history() {
+        let mut db = Database::open_in_memory().unwrap();
+        let profile = profile();
+        db.upsert_profile(&profile).unwrap();
+        let other_profile = GameProfile::new(
+            "570",
+            "Other game",
+            AchievementParserKind::GoldbergJson,
+            "/games/other/achievements.json",
+        )
+        .unwrap();
+        db.upsert_profile(&other_profile).unwrap();
+
+        let root = tempfile::tempdir().unwrap();
+        let mut english = catalog("SHARED", timestamp("2026-09-01T00:00:00Z"));
+        let mut shared = library_metadata("SHARED", "Shared English", "English description");
+        shared.rarity_percent = Some(12.5);
+        shared.unlocked_asset = Some(local_asset(&root.path().join("shared-unlocked.png"), 'a'));
+        shared.locked_asset = Some(local_asset(&root.path().join("shared-locked.png"), 'b'));
+        let mut locked_both = library_metadata("LOCKED_BOTH", "Alpha locked", "Locked description");
+        locked_both.unlocked_asset = Some(local_asset(&root.path().join("both-unlocked.png"), 'c'));
+        locked_both.locked_asset = Some(local_asset(&root.path().join("both-locked.png"), 'd'));
+        let mut unlocked_fallback = library_metadata(
+            "UNLOCKED_FALLBACK",
+            "Fallback unlocked",
+            "Unlocked fallback",
+        );
+        unlocked_fallback.locked_asset =
+            Some(local_asset(&root.path().join("fallback-locked.png"), 'e'));
+        let mut locked_fallback =
+            library_metadata("LOCKED_FALLBACK", "Zulu locked", "Locked fallback");
+        locked_fallback.unlocked_asset =
+            Some(local_asset(&root.path().join("fallback-unlocked.png"), 'f'));
+        english.achievements = vec![
+            shared,
+            library_metadata("RECENT", "Newest", "Recent unlock"),
+            library_metadata("OLDER", "Older", "Older unlock"),
+            library_metadata("UNDATED", "No date", "Undated unlock"),
+            locked_both,
+            unlocked_fallback,
+            locked_fallback,
+        ];
+        db.upsert_achievement_catalog(&english).unwrap();
+
+        let mut french = catalog("SHARED", timestamp("2026-09-02T00:00:00Z"));
+        french.language = "french".to_owned();
+        french.achievements = vec![
+            library_metadata("SHARED", "Partage français", "French description"),
+            library_metadata("FRENCH_ONLY", "French only", "French-only description"),
+        ];
+        db.upsert_achievement_catalog(&french).unwrap();
+        let mut german = catalog("FRENCH_ONLY", timestamp("2026-09-03T00:00:00Z"));
+        german.language = "german".to_owned();
+        german.achievements = vec![library_metadata(
+            "FRENCH_ONLY",
+            "German only",
+            "German description",
+        )];
+        db.upsert_achievement_catalog(&german).unwrap();
+
+        db.record_achievement_snapshot(
+            profile.id,
+            &[
+                AchievementObservation::unlocked("RECENT", Some(timestamp("2026-09-06T00:00:00Z"))),
+                AchievementObservation::unlocked("SHARED", Some(timestamp("2026-09-05T00:00:00Z"))),
+                AchievementObservation::unlocked("OLDER", Some(timestamp("2026-09-04T00:00:00Z"))),
+                AchievementObservation::unlocked(
+                    "UNLOCKED_FALLBACK",
+                    Some(timestamp("2026-09-03T00:00:00Z")),
+                ),
+                AchievementObservation {
+                    achievement_key: "UNDATED".to_owned(),
+                    unlocked: true,
+                    unlocked_at: None,
+                },
+                AchievementObservation {
+                    achievement_key: "UNKNOWN".to_owned(),
+                    unlocked: true,
+                    unlocked_at: None,
+                },
+            ],
+        )
+        .unwrap();
+        db.raw_connection()
+            .execute(
+                "INSERT INTO achievement_observations
+                   (profile_id, app_id, achievement_key, unlocked, unlocked_at, first_seen_at)
+                 VALUES (?1, '480', 'CROSS_GAME', 1, ?2, ?2)",
+                params![
+                    other_profile.id.to_string(),
+                    timestamp("2026-09-07T00:00:00Z").to_rfc3339()
+                ],
+            )
+            .unwrap();
+
+        let completed = db
+            .begin_session(profile.id, "480", timestamp("2026-09-01T00:00:00Z"))
+            .unwrap();
+        db.close_session(completed.session_id, 60, timestamp("2026-09-08T00:00:00Z"))
+            .unwrap();
+        let active = db
+            .begin_session(profile.id, "480", timestamp("2026-09-02T00:00:00Z"))
+            .unwrap();
+        db.checkpoint_session(active.session_id, 60, timestamp("2026-09-07T00:00:00Z"))
+            .unwrap();
+        let other_active = db
+            .begin_session(other_profile.id, "480", timestamp("2026-09-10T00:00:00Z"))
+            .unwrap();
+        db.checkpoint_session(
+            other_active.session_id,
+            60,
+            timestamp("2026-09-11T00:00:00Z"),
+        )
+        .unwrap();
+
+        let detail = db.library_detail(profile.id).unwrap().unwrap();
+        assert_eq!(
+            detail.last_played_at,
+            Some(timestamp("2026-09-08T00:00:00Z"))
+        );
+        let ordered_keys = detail
+            .achievements
+            .iter()
+            .map(|achievement| achievement.achievement_key.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            ordered_keys,
+            [
+                "RECENT",
+                "SHARED",
+                "OLDER",
+                "UNLOCKED_FALLBACK",
+                "UNDATED",
+                "UNKNOWN",
+                "LOCKED_BOTH",
+                "FRENCH_ONLY",
+                "LOCKED_FALLBACK",
+            ]
+        );
+        assert!(!detail
+            .achievement_keys
+            .iter()
+            .any(|key| key == "CROSS_GAME"));
+        let achievement = |key: &str| {
+            detail
+                .achievements
+                .iter()
+                .find(|achievement| achievement.achievement_key == key)
+                .unwrap()
+        };
+        assert_eq!(achievement("SHARED").display_name, "Shared English");
+        assert_eq!(achievement("SHARED").description, "English description");
+        assert_eq!(achievement("SHARED").rarity_percent, Some(12.5));
+        assert_eq!(achievement("FRENCH_ONLY").display_name, "French only");
+        assert_eq!(
+            achievement("FRENCH_ONLY").description,
+            "French-only description"
+        );
+        assert_eq!(
+            achievement("SHARED").icon_path,
+            Some(root.path().join("shared-unlocked.png"))
+        );
+        assert_eq!(
+            achievement("LOCKED_BOTH").icon_path,
+            Some(root.path().join("both-locked.png"))
+        );
+        assert_eq!(
+            achievement("UNLOCKED_FALLBACK").icon_path,
+            Some(root.path().join("fallback-locked.png"))
+        );
+        assert_eq!(
+            achievement("LOCKED_FALLBACK").icon_path,
+            Some(root.path().join("fallback-unlocked.png"))
+        );
+        assert_eq!(achievement("UNKNOWN").display_name, "UNKNOWN");
+        assert_eq!(achievement("UNKNOWN").description, "");
+        assert!(achievement("UNKNOWN").unlocked);
+        assert_eq!(achievement("UNKNOWN").unlocked_at, None);
+        assert_eq!(achievement("UNKNOWN").icon_path, None);
+        assert_eq!(achievement("UNKNOWN").rarity_percent, None);
+
+        db.checkpoint_session(active.session_id, 120, timestamp("2026-09-12T00:00:00Z"))
+            .unwrap();
+        assert_eq!(
+            db.library_detail(profile.id)
+                .unwrap()
+                .unwrap()
+                .last_played_at,
+            Some(timestamp("2026-09-12T00:00:00Z"))
+        );
+
+        let mut legacy_achievement_json = serde_json::to_value(achievement("SHARED")).unwrap();
+        legacy_achievement_json
+            .as_object_mut()
+            .unwrap()
+            .remove("rarity_percent");
+        let legacy_achievement: LibraryAchievement =
+            serde_json::from_value(legacy_achievement_json).unwrap();
+        assert_eq!(legacy_achievement.rarity_percent, None);
+
+        let mut legacy_json = serde_json::to_value(&detail).unwrap();
+        legacy_json.as_object_mut().unwrap().remove("achievements");
+        legacy_json
+            .as_object_mut()
+            .unwrap()
+            .remove("last_played_at");
+        let legacy_detail: LibraryGameDetail = serde_json::from_value(legacy_json).unwrap();
+        assert!(legacy_detail.achievements.is_empty());
+        assert_eq!(legacy_detail.last_played_at, None);
     }
 
     #[test]
@@ -3758,6 +4154,40 @@ mod tests {
         assert_eq!(
             db.library_detail(game.id).unwrap().unwrap().binding_method,
             Some(BindingMethod::ProfileEditor)
+        );
+    }
+
+    #[test]
+    fn version_eight_migration_preserves_profiles_and_contact_survives_reopen() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("library.db");
+        let game = profile();
+        {
+            let mut db = Database::open(&path).unwrap();
+            db.upsert_profile(&game).unwrap();
+            db.raw_connection()
+                .execute_batch("DROP TABLE krollect_contact; PRAGMA user_version = 8;")
+                .unwrap();
+        }
+        let endpoint = "https://krollect.example/";
+        let now = Utc::now();
+        {
+            let mut db = Database::open(&path).unwrap();
+            assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+            assert_eq!(
+                db.profile(game.id).unwrap().unwrap().profile.matchers,
+                game.matchers
+            );
+            assert_eq!(db.last_krollect_contact(endpoint).unwrap(), None);
+            db.record_krollect_contact(endpoint, now - chrono::Duration::hours(1))
+                .unwrap();
+            db.record_krollect_contact(endpoint, now).unwrap();
+        }
+        let db = Database::open(&path).unwrap();
+        assert_eq!(db.last_krollect_contact(endpoint).unwrap(), Some(now));
+        assert_eq!(
+            db.last_krollect_contact("https://other.example/").unwrap(),
+            None
         );
     }
 

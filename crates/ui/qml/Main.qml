@@ -119,12 +119,29 @@ Controls.ApplicationWindow {
                             id: serviceMenu
                             y: appMenuButton.height
                             Controls.MenuItem {
-                                text: qsTr("Start krotrekd systemd service")
+                                text: qsTr("Start krotrekd service")
                                 onTriggered: daemonClient.start_service()
                             }
                             Controls.MenuItem {
-                                text: qsTr("Restart krotrekd systemd service")
+                                text: qsTr("Restart krotrekd service")
                                 onTriggered: daemonClient.restart_service()
+                            }
+                            Controls.MenuSeparator {}
+                            Controls.MenuItem {
+                                text: qsTr("Stop krotrekd service")
+                                Kirigami.Theme.inherit: false
+                                Kirigami.Theme.textColor: window.Kirigami.Theme.negativeTextColor
+                                palette.windowText: window.Kirigami.Theme.negativeTextColor
+                                onTriggered: daemonClient.stop_service()
+                            }
+                            Controls.MenuItem {
+                                text: qsTr("Quit Krotrek")
+                                Kirigami.Theme.inherit: false
+                                Kirigami.Theme.textColor: window.Kirigami.Theme.negativeTextColor
+                                palette.windowText: window.Kirigami.Theme.negativeTextColor
+                                onTriggered: {
+                                    if (daemonClient.stop_service()) Qt.quit()
+                                }
                             }
                         }
                     }

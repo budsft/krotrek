@@ -9,7 +9,7 @@ mod client;
 mod credentials;
 
 use client::ClientRust;
-use cxx_qt::CxxQtType;
+use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl};
 use std::pin::Pin;
 
@@ -34,6 +34,11 @@ mod ffi {
         #[qproperty(QString, error_message)]
         #[qproperty(QString, server_url)]
         #[qproperty(QString, last_sync_error)]
+        #[qproperty(QString, last_krollect_contact)]
+        #[qproperty(QString, connection_test_message)]
+        #[qproperty(QString, connection_test_contact)]
+        #[qproperty(bool, connection_test_succeeded)]
+        #[qproperty(bool, testing_connection)]
         #[qproperty(bool, connected)]
         #[qproperty(bool, paused)]
         #[qproperty(bool, allow_insecure_http)]
@@ -56,7 +61,7 @@ mod ffi {
         #[qinvokable]
         fn update_profile(self: Pin<&mut KrotrekClient>, profile_json: QString);
         #[qinvokable]
-        fn remove_profile(self: Pin<&mut KrotrekClient>, app_id: QString);
+        fn remove_profile(self: Pin<&mut KrotrekClient>, app_id: QString) -> bool;
         #[qinvokable]
         fn load_library_game(self: Pin<&mut KrotrekClient>, profile_id: QString);
         #[qinvokable]
@@ -112,7 +117,14 @@ mod ffi {
         #[qinvokable]
         fn save_notifications(self: Pin<&mut KrotrekClient>, enabled: bool) -> bool;
         #[qinvokable]
-        fn enable_service(self: Pin<&mut KrotrekClient>) -> bool;
+        fn test_connection(
+            self: Pin<&mut KrotrekClient>,
+            server_url: QString,
+            token: QString,
+            allow_insecure_http: bool,
+        );
+        #[qinvokable]
+        fn stop_service(self: Pin<&mut KrotrekClient>) -> bool;
         #[qinvokable]
         fn start_service(self: Pin<&mut KrotrekClient>) -> bool;
         #[qinvokable]
@@ -124,6 +136,7 @@ mod ffi {
         #[qinvokable]
         fn inspect_game_folder(self: Pin<&mut KrotrekClient>, path: QString);
     }
+    impl cxx_qt::Threading for KrotrekClient {}
 }
 
 fn qstring(value: &str) -> QString {
@@ -180,6 +193,8 @@ impl ffi::KrotrekClient {
                 this.as_mut()
                     .set_last_sync_error(qstring(&snapshot.last_sync_error));
                 this.as_mut()
+                    .set_last_krollect_contact(qstring(&snapshot.last_krollect_contact));
+                this.as_mut()
                     .set_token_configured(snapshot.token_configured);
                 this.as_mut().clear_error();
             }
@@ -223,11 +238,17 @@ impl ffi::KrotrekClient {
         }
     }
 
-    fn remove_profile(mut self: Pin<&mut Self>, app_id: QString) {
+    fn remove_profile(mut self: Pin<&mut Self>, app_id: QString) -> bool {
         let result = self.as_mut().rust_mut().remove_profile(&string(&app_id));
         match result {
-            Ok(()) => self.as_mut().refresh(),
-            Err(message) => self.as_mut().set_error(message),
+            Ok(()) => {
+                self.as_mut().refresh();
+                true
+            }
+            Err(message) => {
+                self.as_mut().set_error(message);
+                false
+            }
         }
     }
 
@@ -411,7 +432,8 @@ impl ffi::KrotrekClient {
         token: QString,
         allow_insecure_http: bool,
     ) -> bool {
-        let value = string(&server_url);
+        let value = string(&server_url).trim().to_owned();
+        let previous_url = string(self.server_url());
         let secret = string(&token);
         let result = self.as_mut().rust_mut().save_connection(
             &value,
@@ -428,6 +450,9 @@ impl ffi::KrotrekClient {
                 self.as_mut().set_server_url(qstring(&value));
                 self.as_mut().set_allow_insecure_http(allow_insecure_http);
                 self.as_mut().set_token_configured(configured);
+                if previous_url != value {
+                    self.as_mut().set_last_krollect_contact(qstring(""));
+                }
                 self.as_mut().clear_error();
                 true
             }
@@ -506,8 +531,8 @@ impl ffi::KrotrekClient {
         }
     }
 
-    fn enable_service(mut self: Pin<&mut Self>) -> bool {
-        match self.as_mut().rust_mut().enable_service() {
+    fn stop_service(mut self: Pin<&mut Self>) -> bool {
+        match self.as_mut().rust_mut().stop_service() {
             Ok(()) => {
                 self.as_mut().clear_error();
                 true
@@ -517,6 +542,42 @@ impl ffi::KrotrekClient {
                 false
             }
         }
+    }
+
+    fn test_connection(
+        mut self: Pin<&mut Self>,
+        server_url: QString,
+        token: QString,
+        allow_insecure_http: bool,
+    ) {
+        if *self.testing_connection() {
+            return;
+        }
+        self.as_mut().set_testing_connection(true);
+        self.as_mut().set_connection_test_message(qstring(""));
+        self.as_mut().set_connection_test_contact(qstring(""));
+        self.as_mut().set_connection_test_succeeded(false);
+        let paths = self.rust().paths.clone();
+        let qt_thread = self.qt_thread();
+        let url = string(&server_url);
+        let secret = string(&token);
+        std::thread::spawn(move || {
+            let result = client::test_connection(paths, &url, secret, allow_insecure_http);
+            let _ = qt_thread.queue(move |mut this| {
+                this.as_mut().set_testing_connection(false);
+                match result {
+                    Ok(timestamp) => {
+                        this.as_mut()
+                            .set_connection_test_contact(qstring(&timestamp));
+                        this.as_mut().set_connection_test_succeeded(true);
+                        this.as_mut().set_connection_test_message(qstring(
+                            "Successfully connected to Krollect. The API token allows syncing.",
+                        ));
+                    }
+                    Err(message) => this.as_mut().set_connection_test_message(qstring(&message)),
+                }
+            });
+        });
     }
 
     fn inspect_game_folder(mut self: Pin<&mut Self>, path: QString) {

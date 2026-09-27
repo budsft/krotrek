@@ -1281,7 +1281,7 @@ dependencies = [
 
 [[package]]
 name = "krotrek-core"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1302,8 +1302,9 @@ dependencies = [
 
 [[package]]
 name = "krotrek-ui"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
+ "chrono",
  "cxx",
  "cxx-build",
  "cxx-gen",
@@ -1315,13 +1316,14 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.20",
+ "tokio",
  "tracing",
  "zbus 5.19.0",
 ]
 
 [[package]]
 name = "krotrekd"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "chrono",

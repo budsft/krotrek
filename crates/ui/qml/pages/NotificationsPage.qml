@@ -44,11 +44,5 @@ Kirigami.ScrollablePage {
             text: qsTr("Launch notifications include the configured game name. Achievement notifications include the game name and achievement key. A Goldberg-compatible definition file can provide a friendly achievement name, description and icon.")
             color: Kirigami.Theme.neutralTextColor
         }
-
-        Controls.Button {
-            text: qsTr("Refresh daemon status")
-            icon.name: "view-refresh"
-            onClicked: page.client.refresh()
-        }
     }
 }

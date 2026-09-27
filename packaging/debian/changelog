@@ -1,3 +1,11 @@
+krotrek (0.1.7) unstable; urgency=medium
+
+  * Redesign game details with poster badges, health indicators, and achievement views.
+  * Add Krollect connection testing and saved contact history; simplify service controls.
+  * Add rare achievement sunburst animation and align package build versions.
+
+ -- budsft <maintainers@krotrek.invalid>  Sun, 27 Sep 2026 10:21:09 +0000
+
 krotrek (0.1.6) unstable; urgency=medium
 
   * Refine Library poster sizing, window controls, and Discovery profiles and dialogs.
