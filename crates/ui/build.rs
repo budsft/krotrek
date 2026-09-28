@@ -1,6 +1,7 @@
 use cxx_qt_build::{CxxQtBuilder, QmlModule};
 
 fn main() {
+    println!("cargo::rerun-if-changed=src/application_style.h");
     CxxQtBuilder::new_qml_module(
         QmlModule::new("io.github.budsft.krotrek")
             .qml_file("qml/Main.qml")
@@ -12,6 +13,7 @@ fn main() {
             .qml_file("qml/pages/NotificationsPage.qml")
             .qml_file("qml/pages/DiagnosticsPage.qml"),
     )
+    .include_dir("src")
     .qrc("qml/assets.qrc")
     .qt_module("QuickControls2")
     .files(["src/main.rs"])

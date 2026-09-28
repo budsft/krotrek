@@ -536,7 +536,7 @@ Kirigami.ScrollablePage {
         }
         RowLayout {
             Layout.fillWidth: true
-            Controls.Label { text: qsTr("Automatic Interval: ") }
+            Controls.Label { text: qsTr("Automatic Scan Interval: ") }
             Controls.Label {
                 objectName: "currentScanIntervalLabel"
                 text: qsTr("%1 seconds").arg(page.settings.auto_scan_interval_seconds || 60)
@@ -679,51 +679,15 @@ Kirigami.ScrollablePage {
                                         : qsTr("Not scanned yet")
                                 }
                             }
+                            Controls.Label { text: qsTr("Auto") }
                             Controls.Switch {
                                 id: automaticSwitch
                                 objectName: "automaticScanSwitch"
-                                Layout.minimumWidth: 78
-                                Layout.preferredWidth: 88
-                                Layout.maximumWidth: 94
-                                text: qsTr("Auto")
+                                text: ""
                                 Accessible.name: qsTr("Scan automatically")
                                 checked: locationCard.modelData.mode === "auto"
                                 hoverEnabled: true
                                 focusPolicy: Qt.StrongFocus
-                                indicator: Rectangle {
-                                    implicitWidth: 38
-                                    implicitHeight: 22
-                                    x: automaticSwitch.width - width - automaticSwitch.rightPadding
-                                    y: (automaticSwitch.height - height) / 2
-                                    radius: height / 2
-                                    color: automaticSwitch.checked ? "#1685ff" : "#475569"
-                                    border.color: automaticSwitch.checked ? "#69b7ff" : "#cbd5e1"
-                                    border.width: 1.5
-                                    Rectangle {
-                                        width: 16
-                                        height: 16
-                                        radius: height / 2
-                                        x: automaticSwitch.checked ? parent.width - width - 3 : 3
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        color: automaticSwitch.checked ? "#ffffff" : "#e2e8f0"
-                                    }
-                                }
-                                contentItem: Item {
-                                    implicitWidth: autoSwitchText.implicitWidth
-                                    implicitHeight: autoSwitchText.implicitHeight
-                                    Text {
-                                        id: autoSwitchText
-                                        anchors.left: parent.left
-                                        anchors.right: parent.right
-                                        anchors.rightMargin: automaticSwitch.indicator.width
-                                            + automaticSwitch.spacing
-                                        text: automaticSwitch.text
-                                        font: automaticSwitch.font
-                                        color: Kirigami.Theme.textColor
-                                        verticalAlignment: Text.AlignVCenter
-                                        elide: Text.ElideRight
-                                    }
-                                }
                                 Controls.ToolTip {
                                     id: autoScanTooltip
                                     objectName: "automaticScanTooltip"

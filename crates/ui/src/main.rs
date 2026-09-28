@@ -19,6 +19,9 @@ mod ffi {
     unsafe extern "C++" {
         include!("cxx-qt-lib/qstring.h");
         type QString = cxx_qt_lib::QString;
+        include!("application_style.h");
+        type QQmlApplicationEngine = cxx_qt_lib::QQmlApplicationEngine;
+        fn configure_application_style(engine: Pin<&mut QQmlApplicationEngine>);
     }
 
     unsafe extern "RustQt" {
@@ -596,7 +599,9 @@ fn main() {
     app.pin_mut().set_organization_name(&qstring("budsft"));
     app.pin_mut().set_organization_domain(&qstring("github.io"));
     app.pin_mut().set_application_name(&qstring("Krotrek"));
+    QGuiApplication::set_desktop_file_name(&qstring("io.github.budsft.krotrek"));
     let mut engine = QQmlApplicationEngine::new();
+    ffi::configure_application_style(engine.pin_mut());
     engine.pin_mut().load(&QUrl::from(
         "qrc:/qt/qml/io/github/budsft/krotrek/qml/Main.qml",
     ));
