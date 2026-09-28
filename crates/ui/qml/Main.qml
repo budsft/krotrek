@@ -17,6 +17,19 @@ Controls.ApplicationWindow {
     color: "transparent"
     title: qsTr("Krotrek")
     background: Item {}
+    // Fallback dialogs inherit Qt palettes rather than Kirigami's attached theme.
+    palette.window: Kirigami.Theme.backgroundColor
+    palette.windowText: Kirigami.Theme.textColor
+    palette.base: Kirigami.Theme.backgroundColor
+    palette.text: Kirigami.Theme.textColor
+    palette.button: Kirigami.Theme.alternateBackgroundColor
+    palette.buttonText: Kirigami.Theme.textColor
+    palette.light: Kirigami.Theme.alternateBackgroundColor
+    palette.mid: Kirigami.Theme.disabledTextColor
+    palette.dark: Kirigami.Theme.disabledTextColor
+    palette.placeholderText: Kirigami.Theme.disabledTextColor
+    palette.highlight: Kirigami.Theme.highlightColor
+    palette.highlightedText: Kirigami.Theme.highlightedTextColor
     property int selectedNavigationIndex: 0
     property alias libraryViewMode: uiPreferences.libraryViewMode
 

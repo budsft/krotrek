@@ -2,4 +2,7 @@
   <qresource prefix="/qt/qml/io/github/budsft/krotrek">
     <file alias="assets/krotrek.svg">../../../packaging/krotrek.svg</file>
   </qresource>
+  <qresource prefix="/qt-project.org/imports/QtQuick/Dialogs/quickimpl/qml/+Fusion/+Krotrek">
+    <file alias="FolderBreadcrumbBar.qml">dialogs/FolderBreadcrumbBar.qml</file>
+  </qresource>
 </RCC>
