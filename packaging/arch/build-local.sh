@@ -2,7 +2,7 @@
 set -euo pipefail
 
 project_root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
-version=0.1.8
+version=0.1.9
 build_root="$project_root/target/arch-package"
 archive="$build_root/krotrek-$version.tar.gz"
 output_dir="$project_root/dist"

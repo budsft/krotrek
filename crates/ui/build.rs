@@ -11,7 +11,8 @@ fn main() {
             .qml_file("qml/pages/DiscoveryPage.qml")
             .qml_file("qml/pages/SettingsPage.qml")
             .qml_file("qml/pages/NotificationsPage.qml")
-            .qml_file("qml/pages/DiagnosticsPage.qml"),
+            .qml_file("qml/pages/DiagnosticsPage.qml")
+            .qml_file("qml/pages/DirectoryPage.qml"),
     )
     .include_dir("src")
     .qrc("qml/assets.qrc")
