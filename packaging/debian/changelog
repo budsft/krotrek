@@ -1,3 +1,9 @@
+krotrek (0.1.9) unstable; urgency=medium
+
+  * Add a Directory tab with known emulator runtime path templates.
+
+ -- budsft <maintainers@krotrek.invalid>  Tue, 06 Oct 2026 20:19:26 -0700
+
 krotrek (0.1.8) unstable; urgency=medium
 
   * Restore the standard Auto Scan switch and clarify the scan interval label.

@@ -225,7 +225,8 @@ Controls.ApplicationWindow {
                                 {label: qsTr("Discovery"), iconName: "map-flat-symbolic", pageIndex: 1},
                                 {label: qsTr("Connect"), iconName: "network-connect", pageIndex: 2},
                                 {label: qsTr("Notify"), iconName: "notifications-symbolic", pageIndex: 3},
-                                {label: qsTr("Status"), iconName: "dialog-information", pageIndex: 4}
+                                {label: qsTr("Status"), iconName: "dialog-information", pageIndex: 4},
+                                {label: qsTr("Directory"), iconName: "folder", pageIndex: 7}
                             ]
                             delegate: Controls.Button {
                                 id: navigationButton
@@ -367,6 +368,7 @@ Controls.ApplicationWindow {
                         appWindow: window
                         onBackToLibrary: window.showPage(0)
                     }
+                    DirectoryPage {}
                 }
             }
 
