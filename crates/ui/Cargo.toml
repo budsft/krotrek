@@ -22,7 +22,7 @@ serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-zbus = { version = "5", features = ["blocking-api"] }
+zbus = { version = "6" }
 
 [build-dependencies]
 cxx-gen = "=0.7.205"

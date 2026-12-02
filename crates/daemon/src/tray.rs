@@ -6,8 +6,8 @@ use std::sync::Arc;
 use tokio::process::Command;
 use tokio::time::{sleep, Duration};
 use tracing::{info, warn};
-use zbus::zvariant::{OwnedObjectPath, OwnedValue, Str, Value};
 use zbus::{Connection, Proxy};
+use zbus::{OwnedObjectPath, OwnedVariant, Str, Variant};
 
 const TRAY_PATH: &str = "/StatusNotifierItem";
 const MENU_PATH: &str = "/MenuBar";
@@ -22,8 +22,8 @@ const DAEMON_UNIT: &str = "krotrekd.service";
 const OPEN_ID: i32 = 1;
 const SEPARATOR_ID: i32 = 2;
 const QUIT_ID: i32 = 3;
-type MenuProperties = HashMap<String, OwnedValue>;
-type MenuLayout = (i32, MenuProperties, Vec<OwnedValue>);
+type MenuProperties = HashMap<String, OwnedVariant>;
+type MenuLayout = (i32, MenuProperties, Vec<OwnedVariant>);
 
 fn is_our_tray_item(item: &str, unique_item: Option<&str>) -> bool {
     item == BUS_NAME || item.strip_prefix(BUS_NAME) == Some(TRAY_PATH) || unique_item == Some(item)
@@ -215,8 +215,8 @@ impl TrayMenu {
     }
 }
 
-fn text_property(value: &'static str) -> OwnedValue {
-    OwnedValue::from(Str::from(value))
+fn text_property(value: &'static str) -> OwnedVariant {
+    OwnedVariant::from(Str::from(value))
 }
 
 fn menu_properties(id: i32, requested: &[String]) -> MenuProperties {
@@ -246,10 +246,10 @@ fn menu_layout(id: i32, depth: i32, requested: &[String]) -> zbus::fdo::Result<M
             let child = (
                 child_id,
                 menu_properties(child_id, requested),
-                Vec::<OwnedValue>::new(),
+                Vec::<OwnedVariant>::new(),
             );
             children.push(
-                OwnedValue::try_from(Value::new(child))
+                OwnedVariant::try_from(Variant::new(child))
                     .map_err(|error| zbus::fdo::Error::Failed(error.to_string()))?,
             );
         }
@@ -294,7 +294,7 @@ impl TrayMenu {
             .collect()
     }
 
-    fn get_property(&self, id: i32, name: String) -> zbus::fdo::Result<OwnedValue> {
+    fn get_property(&self, id: i32, name: String) -> zbus::fdo::Result<OwnedVariant> {
         menu_properties(id, std::slice::from_ref(&name))
             .remove(&name)
             .ok_or_else(|| zbus::fdo::Error::InvalidArgs("unknown menu property".to_owned()))
@@ -308,7 +308,7 @@ impl TrayMenu {
         &self,
         id: i32,
         event_id: String,
-        _data: OwnedValue,
+        _data: OwnedVariant,
         _timestamp: u32,
     ) -> zbus::fdo::Result<()> {
         if event_id != "clicked" {

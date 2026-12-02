@@ -1,7 +1,7 @@
 use anyhow::Result;
 use std::collections::HashMap;
-use zbus::zvariant::{OwnedValue, Str};
 use zbus::{Connection, Proxy};
+use zbus::{OwnedVariant, Str};
 
 const NOTIFICATIONS_DESTINATION: &str = "org.freedesktop.Notifications";
 const NOTIFICATIONS_PATH: &str = "/org/freedesktop/Notifications";
@@ -136,15 +136,15 @@ fn escape_body_markup(value: &str) -> String {
         .replace('>', "&gt;")
 }
 
-fn notification_hints() -> HashMap<&'static str, OwnedValue> {
+fn notification_hints() -> HashMap<&'static str, OwnedVariant> {
     let mut hints = HashMap::new();
     hints.insert(
         "desktop-entry",
-        OwnedValue::from(Str::from("io.github.budsft.krotrek")),
+        OwnedVariant::from(Str::from("io.github.budsft.krotrek")),
     );
     hints.insert(
         "x-kde-display-appname",
-        OwnedValue::from(Str::from("Krotrek")),
+        OwnedVariant::from(Str::from("Krotrek")),
     );
     hints
 }
