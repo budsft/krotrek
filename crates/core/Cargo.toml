@@ -10,7 +10,7 @@ chrono.workspace = true
 futures-util.workspace = true
 keyring = { version = "3", features = ["crypto-rust", "sync-secret-service", "vendored"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls-native-roots"] }
-rusqlite = { version = "0.41", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
