@@ -8,7 +8,6 @@ repository.workspace = true
 [dependencies]
 anyhow.workspace = true
 chrono.workspace = true
-keyring = { version = "3", features = ["crypto-rust", "sync-secret-service", "vendored"] }
 krotrek-core = { path = "../core" }
 notify = "8"
 serde.workspace = true

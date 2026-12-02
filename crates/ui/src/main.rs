@@ -6,7 +6,6 @@
 //! its own beyond the visible window's inexpensive status refresh.
 
 mod client;
-mod credentials;
 
 use client::ClientRust;
 use cxx_qt::{CxxQtType, Threading};

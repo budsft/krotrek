@@ -177,11 +177,17 @@ impl DbusApi {
     }
 
     async fn discover(&self, root: String) -> zbus::fdo::Result<String> {
-        Ok(self.state.discover_json(&root))
+        // The daemon runs a current-thread runtime; a directory walk here would
+        // stall D-Bus, tracking, and sync until it finished.
+        tokio::task::spawn_blocking(move || DaemonState::discover_json(&root))
+            .await
+            .map_err(fdo_error)
     }
 
     async fn list_candidates(&self) -> zbus::fdo::Result<String> {
-        Ok(self.state.candidates_json())
+        tokio::task::spawn_blocking(DaemonState::candidates_json)
+            .await
+            .map_err(fdo_error)
     }
 
     async fn pause(
