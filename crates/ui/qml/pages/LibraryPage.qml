@@ -79,6 +79,7 @@ Kirigami.ScrollablePage {
                     ColumnLayout {
                         Layout.fillWidth: true
                         Controls.Label {
+                            textFormat: Text.PlainText
                             text: modelData.title || qsTr("Steam %1").arg(modelData.app_id)
                             font.bold: true
                         }
@@ -118,9 +119,18 @@ Kirigami.ScrollablePage {
                 hoverEnabled: true
                 clip: true
                 onClicked: page.openGame(modelData.profile_id)
-                Controls.ToolTip.text: modelData.title || qsTr("Steam %1").arg(modelData.app_id)
-                Controls.ToolTip.visible: hovered
-                Controls.ToolTip.delay: 500
+                // An explicit tooltip so the game title is never rendered as rich text.
+                Controls.ToolTip {
+                    id: artworkTip
+                    visible: artworkCard.hovered
+                    delay: 500
+                    text: artworkCard.modelData.title || qsTr("Steam %1").arg(artworkCard.modelData.app_id)
+                    contentItem: Controls.Label {
+                        text: artworkTip.text
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                    }
+                }
                 background: Rectangle {
                     radius: 9
                     color: artworkCard.hovered

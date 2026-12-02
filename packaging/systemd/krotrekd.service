@@ -1,6 +1,6 @@
 [Unit]
 Description=Krotrek offline game tracker
-Documentation=man:krotrekd(1)
+Documentation=https://github.com/budsft/krotrek
 After=graphical-session.target
 PartOf=graphical-session.target
 
@@ -8,7 +8,10 @@ PartOf=graphical-session.target
 Type=simple
 # ReadWritePaths cannot make a directory writable if it does not exist yet.
 # Create the application directories before the read-only home namespace is applied.
-ExecStartPre=+/usr/bin/mkdir -p %h/.config/krotrek %h/.local/share/krotrek %h/.cache/krotrek %t/krotrek
+# %E and %C follow XDG_CONFIG_HOME and XDG_CACHE_HOME of the user manager.
+# systemd has no specifier for XDG_DATA_HOME; with a custom data directory, add
+# it to ReadWritePaths in a drop-in (systemctl --user edit krotrekd.service).
+ExecStartPre=+/usr/bin/mkdir -p %E/krotrek %h/.local/share/krotrek %C/krotrek %t/krotrek
 ExecStart=/usr/lib/krotrek/krotrekd
 Restart=on-failure
 RestartSec=2s
@@ -20,7 +23,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=-%h/.config/krotrek -%h/.local/share/krotrek -%h/.cache/krotrek -%t/krotrek
+ReadWritePaths=-%E/krotrek -%h/.local/share/krotrek -%C/krotrek -%t/krotrek
 Environment=RUST_LOG=krotrekd=info
 
 [Install]

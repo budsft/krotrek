@@ -827,16 +827,23 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
         .parent()
         .ok_or_else(|| anyhow!("output path has no parent"))?;
     fs::create_dir_all(parent)?;
-    let temp = path.with_extension("tmp");
+    // A unique temporary name keeps concurrent writers (and sibling files that
+    // differ only by extension) from sharing one temporary file.
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| anyhow!("output path has no file name"))?
+        .to_string_lossy();
+    let temp = parent.join(format!(".{file_name}.{}.tmp", Uuid::new_v4()));
     let mut file = OpenOptions::new()
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .write(true)
         .open(&temp)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
-    fs::rename(temp, path)?;
+    if let Err(error) = written.and_then(|()| fs::rename(&temp, path)) {
+        let _ = fs::remove_file(&temp);
+        return Err(error.into());
+    }
     Ok(())
 }
 

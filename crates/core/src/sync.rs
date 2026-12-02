@@ -3,7 +3,9 @@ use crate::config::{validate_api_url, ConfigError};
 use crate::db::{Database, DatabaseError, PendingBatch, PendingCatalog};
 use crate::models::GameProgressSync;
 use chrono::{DateTime, Duration, Utc};
+use futures_util::StreamExt;
 use reqwest::StatusCode;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 use std::time::Duration as StdDuration;
@@ -14,6 +16,9 @@ const MAX_REQUEST_BYTES: usize = 240 * 1024;
 const MAX_ITEMS: usize = 100;
 const MAX_CATALOG_ITEMS: usize = 10_000;
 const MAX_RETRY_SECONDS: i64 = 15 * 60;
+/// Largest Krollect response body read into memory.  Real responses are a few
+/// hundred bytes; the cap only bounds a misbehaving or hostile server.
+const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub enum SyncError {
@@ -123,7 +128,7 @@ impl SyncClient {
             #[serde(rename = "missingAssetHashes")]
             missing: Vec<String>,
         }
-        let result = response.json::<ProbeResponse>().await.map_err(|_| {
+        let result = read_json::<ProbeResponse>(response).await.map_err(|_| {
             SyncError::Transport("the server returned an invalid Krollect response".to_owned())
         })?;
         if !result.missing.is_empty() {
@@ -368,7 +373,7 @@ impl SyncClient {
             .map_err(|error| UploadFailure::Transport(error.to_string()))?;
         let status = response.status();
         if status.is_success() {
-            return response.json::<ServerResult>().await.map_err(|error| {
+            return read_json::<ServerResult>(response).await.map_err(|error| {
                 UploadFailure::Transport(format!("invalid Krollect progress response: {error}"))
             });
         }
@@ -404,9 +409,11 @@ impl SyncClient {
             .map_err(|error| UploadFailure::Transport(error.to_string()))?;
         let status = response.status();
         if status.is_success() {
-            let result = response.json::<CatalogResult>().await.map_err(|error| {
-                UploadFailure::Transport(format!("invalid Krollect catalog response: {error}"))
-            })?;
+            let result = read_json::<CatalogResult>(response)
+                .await
+                .map_err(|error| {
+                    UploadFailure::Transport(format!("invalid Krollect catalog response: {error}"))
+                })?;
             return Ok(result.missing_asset_hashes);
         }
         self.classify_response(status, response)
@@ -420,9 +427,9 @@ impl SyncClient {
         response: reqwest::Response,
     ) -> Result<ServerResult, UploadFailure> {
         let retry_after = parse_retry_after(response.headers().get(reqwest::header::RETRY_AFTER));
-        let body = response
-            .text()
+        let body = read_limited(response)
             .await
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
             .unwrap_or_else(|_| format!("Krollect returned HTTP {status}"));
         let message = summarize_server_error(status, &body);
         if matches!(
@@ -640,6 +647,32 @@ fn parse_retry_after(value: Option<&reqwest::header::HeaderValue>) -> Option<Std
     )
 }
 
+/// Read a response body, refusing more than [`MAX_RESPONSE_BYTES`].
+async fn read_limited(response: reqwest::Response) -> Result<Vec<u8>, String> {
+    let too_large = || format!("response exceeds {MAX_RESPONSE_BYTES} bytes");
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_RESPONSE_BYTES as u64)
+    {
+        return Err(too_large());
+    }
+    let mut body = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|error| error.without_url().to_string())?;
+        if body.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+            return Err(too_large());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+async fn read_json<T: DeserializeOwned>(response: reqwest::Response) -> Result<T, String> {
+    let body = read_limited(response).await?;
+    serde_json::from_slice(&body).map_err(|error| error.to_string())
+}
+
 fn retry_delay(app_id: &str, attempts: u32) -> StdDuration {
     let exponent = attempts.min(8);
     let base = 2u64.saturating_pow(exponent + 1);
@@ -735,6 +768,33 @@ mod tests {
             String::from_utf8(request).unwrap()
         });
         (endpoint, task)
+    }
+
+    #[tokio::test]
+    async fn oversized_responses_are_refused_with_or_without_length() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for declare_length in [true, false] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buffer = [0; 1024];
+                let _ = stream.read(&mut buffer).await.unwrap();
+                let body = vec![b' '; MAX_RESPONSE_BYTES + 1];
+                let length = if declare_length {
+                    format!("Content-Length: {}\r\n", body.len())
+                } else {
+                    String::new()
+                };
+                let head = format!("HTTP/1.1 200 OK\r\n{length}Connection: close\r\n\r\n");
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+            });
+            let response = reqwest::get(&url).await.unwrap();
+            let error = read_limited(response).await.unwrap_err();
+            assert!(error.contains("exceeds"), "{error}");
+            server.abort();
+        }
     }
 
     #[tokio::test]

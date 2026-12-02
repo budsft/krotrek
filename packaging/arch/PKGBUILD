@@ -9,6 +9,7 @@ url='https://github.com/budsft/krotrek'
 license=('MIT')
 depends=(
   'glibc'
+  'hicolor-icon-theme'
   'kirigami'
   'libgcc'
   'libstdc++'
@@ -19,13 +20,14 @@ depends=(
 makedepends=(
   'cargo'
   'cmake'
+  'mold'
   'ninja'
   'pkgconf'
 )
 optdepends=(
   'kwallet: KDE credential storage through the Secret Service API'
 )
-options=('!lto')
+options=('!lto' '!debug')
 
 _release_source="$url/archive/refs/tags/v$pkgver.tar.gz"
 _source_archive="${KROTREK_SOURCE_ARCHIVE:-$_release_source}"
@@ -35,6 +37,12 @@ b2sums=("${KROTREK_SOURCE_B2SUM:-SKIP}")
 export RUSTUP_TOOLCHAIN=stable
 export CARGO_TARGET_DIR=target
 
+# makepkg exports RUSTFLAGS, which replaces the mold flag from
+# .cargo/config.toml, so add it back for every cargo invocation.
+_use_mold() {
+  export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-fuse-ld=mold"
+}
+
 prepare() {
   cd "$pkgname-$pkgver"
   cargo fetch --locked --target "$CARCH-unknown-linux-gnu"
@@ -42,11 +50,13 @@ prepare() {
 
 build() {
   cd "$pkgname-$pkgver"
+  _use_mold
   cargo build --frozen --release --workspace
 }
 
 check() {
   cd "$pkgname-$pkgver"
+  _use_mold
   cargo test --frozen --workspace
 }
 

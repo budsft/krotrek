@@ -847,6 +847,7 @@ Kirigami.ScrollablePage {
                             Layout.fillWidth: true
                             spacing: 8
                         Kirigami.Heading {
+                            textFormat: Text.PlainText
                             objectName: "gameTitle"
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
@@ -1192,6 +1193,7 @@ Kirigami.ScrollablePage {
             color: Kirigami.Theme.neutralTextColor
         }
         Controls.Label {
+            textFormat: Text.PlainText
             visible: !!page.detail.sync_error || !!page.detail.metadata_error
             text: [page.detail.sync_error, page.detail.metadata_error].filter(Boolean).join("\n")
             Layout.fillWidth: true
@@ -1214,6 +1216,7 @@ Kirigami.ScrollablePage {
         SectionDivider { objectName: "sessionsDivider" }
         SectionHeading { heading: qsTr("Executable binding"); symbol: "application-x-executable" }
         Controls.Label {
+            textFormat: Text.PlainText
             objectName: "executableBindingSummary"
             Layout.fillWidth: true
             wrapMode: Text.WrapAnywhere
@@ -1329,6 +1332,7 @@ Kirigami.ScrollablePage {
                         }
                     }
                     Controls.Label {
+                        textFormat: Text.PlainText
                         objectName: "runtimeSourcePath"
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
@@ -1338,6 +1342,7 @@ Kirigami.ScrollablePage {
                     }
                 }
                 Controls.Label {
+                    textFormat: Text.PlainText
                     visible: !!runtimeSource.modelData.last_error
                     Layout.fillWidth: true
                     text: runtimeSource.modelData.last_error || ""
@@ -1432,6 +1437,7 @@ Kirigami.ScrollablePage {
                 anchors.topMargin: Kirigami.Units.gridUnit
                 spacing: Kirigami.Units.smallSpacing
                 Kirigami.Heading {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     text: page.detail.summary

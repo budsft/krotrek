@@ -52,7 +52,7 @@ impl Notifier {
                     0u32,
                     icon.unwrap_or("io.github.budsft.krotrek-achievement"),
                     format!("{game_name} achievement unlocked"),
-                    format!("{title}\n{body}"),
+                    escape_body_markup(&format!("{title}\n{body}")),
                     actions,
                     hints,
                     5000i32,
@@ -84,7 +84,7 @@ impl Notifier {
                     0u32,
                     "io.github.budsft.krotrek",
                     format!("{game_name} executable bound"),
-                    format!("{executable}\n{method}"),
+                    escape_body_markup(&format!("{executable}\n{method}")),
                     Vec::<&str>::new(),
                     notification_hints(),
                     5000i32,
@@ -126,6 +126,16 @@ impl Notifier {
     }
 }
 
+/// Notification servers that advertise `body-markup` (Plasma does) parse the
+/// body as a small HTML subset.  Achievement text and paths come from game
+/// files and remote metadata, so they are always shown literally.
+fn escape_body_markup(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
 fn notification_hints() -> HashMap<&'static str, OwnedValue> {
     let mut hints = HashMap::new();
     hints.insert(
@@ -137,4 +147,17 @@ fn notification_hints() -> HashMap<&'static str, OwnedValue> {
         OwnedValue::from(Str::from("Krotrek")),
     );
     hints
+}
+
+#[cfg(test)]
+mod tests {
+    use super::escape_body_markup;
+
+    #[test]
+    fn body_markup_is_escaped() {
+        assert_eq!(
+            escape_body_markup(r#"<img src="https://x/y">&co"#),
+            r#"&lt;img src="https://x/y"&gt;&amp;co"#
+        );
+    }
 }
