@@ -1263,7 +1263,6 @@ dependencies = [
 name = "krotrek-core"
 version = "0.1.9"
 dependencies = [
- "anyhow",
  "chrono",
  "futures-util",
  "httpdate",
@@ -1288,7 +1287,6 @@ version = "0.1.9"
 dependencies = [
  "chrono",
  "cxx",
- "cxx-build",
  "cxx-gen",
  "cxx-qt",
  "cxx-qt-build",

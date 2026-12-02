@@ -6,6 +6,7 @@ Build-Depends:
  debhelper-compat (= 13),
  cargo,
  g++,
+ mold,
  rustc,
  pkg-config,
  qt6-base-dev,

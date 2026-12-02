@@ -480,6 +480,7 @@ Kirigami.ScrollablePage {
                                     required property var modelData
                                     Layout.fillWidth: true
                                     Controls.Label {
+                                        textFormat: Text.PlainText
                                         Layout.fillWidth: true
                                         Layout.minimumWidth: 0
                                         wrapMode: Text.Wrap
@@ -645,6 +646,7 @@ Kirigami.ScrollablePage {
                                 }
                             }
                             Controls.Label {
+                                textFormat: Text.PlainText
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
                                 text: locationCard.modelData.path

@@ -295,7 +295,7 @@ impl TrayMenu {
     }
 
     fn get_property(&self, id: i32, name: String) -> zbus::fdo::Result<OwnedValue> {
-        menu_properties(id, &[name.clone()])
+        menu_properties(id, std::slice::from_ref(&name))
             .remove(&name)
             .ok_or_else(|| zbus::fdo::Error::InvalidArgs("unknown menu property".to_owned()))
     }

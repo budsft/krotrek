@@ -1,0 +1,58 @@
+# Manual release: builds the Arch and Debian packages for the version in
+# Cargo.toml and publishes them as a GitHub release. Tests run locally.
+name: Release
+
+on: workflow_dispatch
+
+permissions:
+  contents: write
+
+jobs:
+  arch:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build package
+        run: |
+          pacman -Syu --noconfirm --needed rust cmake ninja mold hicolor-icon-theme kirigami qqc2-desktop-style qt6-base qt6-declarative
+          useradd -m builder && chown -R builder .
+          su builder -c './packaging/arch/build-local.sh --nocheck'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: arch
+          path: dist/*.pkg.tar.zst
+
+  deb:
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build package
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates g++ make mold pkg-config rustup \
+            qt6-base-dev qt6-declarative-dev qt6-tools-dev-tools qml6-module-org-kde-kirigami \
+            qml6-module-qtquick-controls qml6-module-qtquick-dialogs qml6-module-qtquick-layouts
+          rustup toolchain install stable --profile minimal
+          ./packaging/build-deb.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: deb
+          path: dist/*.deb
+
+  release:
+    needs: [arch, deb]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          gh release create "v$version" dist/* --target "$GITHUB_SHA" --title "v$version" --generate-notes

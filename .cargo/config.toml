@@ -1,0 +1,6 @@
+# Link with mold (GCC >= 12 or Clang is needed for -fuse-ld=mold). Without an
+# explicit -fuse-ld, qt-build-utils falls back to the deprecated gold linker.
+# A RUSTFLAGS environment variable replaces these flags, so packaging that sets
+# RUSTFLAGS (makepkg does) must add the flag itself; see packaging/arch/PKGBUILD.
+[target.'cfg(target_os = "linux")']
+rustflags = ["-C", "link-arg=-fuse-ld=mold"]

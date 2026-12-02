@@ -31,24 +31,27 @@ achievement.
 
 The settings window communicates with the daemon through the per-user D-Bus
 service `io.github.budsft.Krotrek1` at
-`/io/github.budsft/Krotrek1`. The interface is intentionally small:
+`/io/github/budsft/Krotrek1`. The interface is intentionally small:
 
 | Method | Arguments | Result |
 | --- | --- | --- |
 | `GetStatus` | — | status JSON |
 | `ListProfiles` | — | confirmed profile JSON array |
 | `ListLibrary` / `GetLibraryGame` | — / profile UUID | Library summary/detail JSON |
+| `SetGameInstallPath` | profile UUID, install folder | — |
 | `GetDiscoverySettings` | — | locations, interval, scan and cleanup status JSON |
 | `UpsertDiscoveryLocation` | location JSON | saved location JSON |
 | `RemoveDiscoveryLocation` | location UUID | boolean |
 | `SetAutoScanInterval` | seconds | — |
 | `ScanDiscoveryLocation` | location UUID | queued acknowledgement JSON |
+| `ScanAllDiscoveryLocations` | — | number of queued locations |
 | `RestoreIgnoredGame` | location UUID, AppID | boolean |
 | `ListCandidates` | — | running-process candidate JSON array |
 | `Discover` | selected absolute directory | discovery report JSON |
 | `UpsertProfile` | profile JSON | — |
 | `BindProfileProcess` | profile UUID, matcher JSON | — |
 | `BindProfileExecutable` | profile UUID, selected .exe path | — |
+| `RemoveProfile` | profile UUID | boolean |
 | `RemoveAndIgnore` | profile UUID | boolean |
 | `RefreshGameMetadata` | AppID | — |
 | `GetCleanupStatus` | — | pending cleanup JSON |
@@ -119,8 +122,10 @@ the added row height to retain a 4 × 2 view. Rebuild the UI after changing QML.
 ## Build from a checkout
 
 The workspace requires a stable Rust toolchain, Qt 6 development headers,
-`pkg-config`, and the KDE Kirigami QML module. The CXX-Qt build links only the
-GUI binary against Qt; `krotrekd` has no Qt dependency.
+`pkg-config`, the KDE Kirigami QML module, and the
+[mold](https://github.com/rui314/mold) linker, which `.cargo/config.toml`
+selects (with GCC 12 or newer, or Clang). The CXX-Qt build links only the GUI
+binary against Qt; `krotrekd` has no Qt dependency.
 
 ```sh
 cargo build --workspace --release
@@ -185,15 +190,25 @@ checkout on an Arch machine with the build dependencies installed, run:
 
 The helper creates a clean source archive from the checkout, verifies it with a
 BLAKE2 checksum, runs the normal `PKGBUILD`, and writes the resulting
-`krotrek-0.1.0-1-x86_64.pkg.tar.zst` to `dist/`. Pass normal `makepkg` options
+`krotrek-<version>-1-x86_64.pkg.tar.zst` to `dist/`. The version comes from
+`Cargo.toml`, and the helper stops if the `PKGBUILD` `pkgver` differs. Pass normal `makepkg` options
 after the command; for example, `-s` installs missing repository dependencies
 and `-i` installs the completed package.
 
 For release or clean-chroot builds, copy `packaging/arch/PKGBUILD` to an empty
 packaging directory and run `makepkg`. Its default source is the matching
-GitHub `v0.1.0` tag. Replace the temporary `SKIP` release checksum with the
+GitHub `v<version>` tag. Replace the temporary `SKIP` release checksum with the
 tagged archive’s BLAKE2 checksum before publishing the recipe to the AUR or an
 Arch repository.
+
+### Releases
+
+Releases are built on demand, not on every push. Bump the version in
+`Cargo.toml` and `packaging/arch/PKGBUILD`, run the tests locally, push to
+`main`, then start the **Release** workflow from the Actions tab (or
+`gh workflow run release.yml`). It builds the Arch package on Arch Linux and
+the Debian package on Debian trixie, then publishes both to a `v<version>`
+GitHub release. It does not run tests.
 
 ## Resource expectations
 

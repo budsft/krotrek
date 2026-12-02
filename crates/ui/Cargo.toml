@@ -25,6 +25,5 @@ tracing.workspace = true
 zbus = { version = "5", features = ["blocking-api"] }
 
 [build-dependencies]
-cxx-build = "=1.0.205"
 cxx-gen = "=0.7.205"
 cxx-qt-build = "0.9"

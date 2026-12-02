@@ -16,16 +16,18 @@ impl DbusApi {
     }
 
     async fn signal_status(&self, emitter: &SignalEmitter<'_>) -> zbus::Result<()> {
-        let status = self.state.status_json().unwrap_or_else(|error| {
-            format!(r#"{{"error":"{}"}}"#, escape_json(&error.to_string()))
-        });
+        let status = self
+            .state
+            .status_json()
+            .unwrap_or_else(|error| error_json(&error));
         Self::status_changed(emitter, status).await
     }
 
     async fn signal_profiles(&self, emitter: &SignalEmitter<'_>) -> zbus::Result<()> {
-        let profiles = self.state.list_profiles_json().unwrap_or_else(|error| {
-            format!(r#"{{"error":"{}"}}"#, escape_json(&error.to_string()))
-        });
+        let profiles = self
+            .state
+            .list_profiles_json()
+            .unwrap_or_else(|error| error_json(&error));
         Self::profiles_changed(emitter, profiles).await
     }
 }
@@ -253,6 +255,20 @@ fn fdo_error(error: impl std::fmt::Display) -> zbus::fdo::Error {
     zbus::fdo::Error::Failed(error.to_string())
 }
 
-fn escape_json(value: &str) -> String {
-    value.replace('\\', "\\\\").replace('"', "\\\"")
+/// Serialize an error as `{"error": "..."}`; serde escapes control characters
+/// such as newlines that a hand-built string would leave invalid.
+fn error_json(error: impl std::fmt::Display) -> String {
+    serde_json::json!({ "error": error.to_string() }).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::error_json;
+
+    #[test]
+    fn error_json_is_valid_for_any_message() {
+        let encoded = error_json("line one\nquote \" back\\slash\t\u{1}");
+        let decoded: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded["error"], "line one\nquote \" back\\slash\t\u{1}");
+    }
 }
