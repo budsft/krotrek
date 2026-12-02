@@ -7,7 +7,11 @@
 //! one.  KDE Secret Service/KWallet is preferred; the owner-only file is the
 //! fallback when no Secret Service provider is available.
 
-use keyring::Entry;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use dbus_secret_service_keyring_store::Store;
+use keyring_core::{CredentialStore, Entry, Error as KeyringError};
 use tracing::warn;
 use url::Url;
 
@@ -23,8 +27,18 @@ pub fn token_origin(server_url: &Url) -> String {
     server_url.origin().ascii_serialization()
 }
 
-fn entry(origin: &str) -> Result<Entry, keyring::Error> {
-    Entry::new(SERVICE, &format!("{ACCOUNT_PREFIX} {origin}"))
+/// Open the Secret Service entry for one operation.  A fresh connection per
+/// operation picks up a Secret Service provider that starts or restarts after
+/// Krotrek does.  The store uses libdbus, so it never blocks on the daemon's
+/// tokio runtime, and the timeout keeps an unresponsive bus from hanging it.
+fn entry_for(account: &str) -> Result<Entry, KeyringError> {
+    let store: Arc<CredentialStore> =
+        Store::new_with_configuration(&HashMap::from([("connect-timeout", "5")]))?;
+    Entry::new_in_store(&store, SERVICE, account)
+}
+
+fn entry(origin: &str) -> Result<Entry, KeyringError> {
+    entry_for(&format!("{ACCOUNT_PREFIX} {origin}"))
 }
 
 /// Load the token saved for `origin`.
@@ -40,7 +54,7 @@ pub fn load_token(config: &ConfigStore, origin: &str) -> Option<String> {
     }
     match entry(origin).and_then(|entry| entry.get_password()) {
         Ok(token) if !token.trim().is_empty() => Some(token),
-        Ok(_) | Err(keyring::Error::NoEntry) => None,
+        Ok(_) | Err(KeyringError::NoEntry) => None,
         Err(error) => {
             warn!(error = %error, "KDE Secret Service unavailable while loading the API token");
             None
@@ -78,7 +92,7 @@ pub fn migrate_legacy_token(config: &ConfigStore, origin: &str) -> Result<(), Co
         return Ok(());
     }
     let from_keyring = LEGACY_ACCOUNTS.iter().find_map(|account| {
-        Entry::new(SERVICE, account)
+        entry_for(account)
             .and_then(|entry| entry.get_password())
             .ok()
             .filter(|token| !token.trim().is_empty())
@@ -92,9 +106,9 @@ pub fn migrate_legacy_token(config: &ConfigStore, origin: &str) -> Result<(), Co
     };
     save_token(config, origin, legacy.trim())?;
     for account in LEGACY_ACCOUNTS {
-        if let Ok(entry) = Entry::new(SERVICE, account) {
+        if let Ok(entry) = entry_for(account) {
             match entry.delete_credential() {
-                Ok(()) | Err(keyring::Error::NoEntry) => {}
+                Ok(()) | Err(KeyringError::NoEntry) => {}
                 Err(error) => warn!(error = %error, "could not remove a legacy API token"),
             }
         }
