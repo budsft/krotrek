@@ -9,7 +9,7 @@ repository.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
 krotrek-core = { path = "../core" }
-notify = "8"
+notify = "9"
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
