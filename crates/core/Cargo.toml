@@ -8,7 +8,8 @@ repository.workspace = true
 [dependencies]
 chrono.workspace = true
 futures-util.workspace = true
-keyring = { version = "3", features = ["crypto-rust", "sync-secret-service", "vendored"] }
+dbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust", "vendored"] }
+keyring-core = "1"
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde.workspace = true
