@@ -5,7 +5,6 @@
 //! hot path small and gives the UI a stable, versioned control surface.
 
 pub mod binding;
-pub mod credentials;
 pub mod dbus;
 pub mod discovery;
 pub mod notifications;

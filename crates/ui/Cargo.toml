@@ -12,10 +12,9 @@ name = "krotrek"
 path = "src/main.rs"
 
 [dependencies]
-cxx = "=1.0.176"
+cxx = "=1.0.205"
 cxx-qt = "0.9"
 cxx-qt-lib = { version = "0.9", features = ["qt_full"] }
-keyring = { version = "3", features = ["crypto-rust", "sync-secret-service", "vendored"] }
 krotrek-core = { path = "../core" }
 chrono.workspace = true
 tokio.workspace = true
@@ -26,6 +25,6 @@ tracing.workspace = true
 zbus = { version = "5", features = ["blocking-api"] }
 
 [build-dependencies]
-cxx-build = "=1.0.176"
-cxx-gen = "=0.7.176"
+cxx-build = "=1.0.205"
+cxx-gen = "=0.7.205"
 cxx-qt-build = "0.9"

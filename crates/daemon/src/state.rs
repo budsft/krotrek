@@ -1,8 +1,8 @@
-use crate::credentials;
 use crate::notifications::Notifier;
 use anyhow::{anyhow, Result};
 use chrono::{DateTime, Utc};
 use krotrek_core::catalog::{is_valid_persisted_asset, persist_asset, CatalogFetcher};
+use krotrek_core::credentials;
 use krotrek_core::tracking::AchievementDefinition;
 use krotrek_core::{
     AchievementObservation, AchievementUnlock, AppConfig, AppPaths, BindingMethod, ConfigStore,
@@ -92,6 +92,12 @@ impl DaemonState {
                 .collect::<Vec<_>>(),
         )?;
         let config_store = ConfigStore::new(paths.clone());
+        if let Ok(url) = config.validate_api_url() {
+            let origin = credentials::token_origin(&url);
+            if let Err(error) = credentials::migrate_legacy_token(&config_store, &origin) {
+                warn!(error = %error, "could not bind the saved API token to the configured server");
+            }
+        }
         let sync_client = make_sync_client(&config_store, &config);
         let catalog_fetcher = CatalogFetcher::new()?;
         Ok(Arc::new(Self {
@@ -358,13 +364,16 @@ impl DaemonState {
             .config
             .write()
             .map_err(|_| anyhow!("configuration lock is poisoned"))?;
-        config.server_url = endpoint.to_owned();
-        config.allow_insecure_http = allow_insecure_http;
-        config
-            .validate_api_url()
+        // Validate and persist a copy so a rejected endpoint never reaches the
+        // in-memory configuration that later saves would write to disk.
+        let mut next = config.clone();
+        next.server_url = endpoint.to_owned();
+        next.allow_insecure_http = allow_insecure_http;
+        next.validate_api_url()
             .map_err(|error| anyhow!(error.to_string()))?;
-        self.config_store.save(&config)?;
-        let client = make_sync_client(&self.config_store, &config);
+        self.config_store.save(&next)?;
+        let client = make_sync_client(&self.config_store, &next);
+        *config = next;
         *self
             .sync_client
             .write()
@@ -717,7 +726,9 @@ impl DaemonState {
     /// Scan the root explicitly selected by the user and narrowly related
     /// Wine prefixes. Launcher metadata is read only to resolve an exact game
     /// path match; discovery never walks the home directory implicitly.
-    pub fn discover_json(&self, root: &str) -> String {
+    /// Blocking: walks the selected directory and scans `/proc`.  Run it with
+    /// `spawn_blocking`, never directly on the daemon's single runtime thread.
+    pub fn discover_json(root: &str) -> String {
         let candidates = krotrek_core::tracking::ProcScanner::new()
             .and_then(|scanner| scanner.scan_all())
             .unwrap_or_default();
@@ -727,7 +738,8 @@ impl DaemonState {
             .unwrap_or_else(|_| "{\"sources\":[],\"issues\":[]}".to_owned())
     }
 
-    pub fn candidates_json(&self) -> String {
+    /// Blocking: scans `/proc`.  Run it with `spawn_blocking`.
+    pub fn candidates_json() -> String {
         match krotrek_core::tracking::ProcScanner::new().and_then(|scanner| scanner.scan_all()) {
             Ok(candidates) => {
                 serde_json::to_string(&candidates).unwrap_or_else(|_| "[]".to_owned())
@@ -754,7 +766,10 @@ fn should_back_off_after_sync(before: &SyncStatus, after: &SyncStatus) -> bool {
 }
 
 fn make_sync_client(config_store: &ConfigStore, config: &AppConfig) -> Option<SyncClient> {
-    let token = credentials::load_token(config_store).ok().flatten()?;
+    // Tokens are bound to the origin they were saved for, so pointing the
+    // endpoint at another server leaves the client unconfigured.
+    let url = config.validate_api_url().ok()?;
+    let token = credentials::load_token(config_store, &credentials::token_origin(&url))?;
     match SyncClient::new(&config.server_url, token, config.allow_insecure_http) {
         Ok(client) => Some(client),
         Err(error) => {

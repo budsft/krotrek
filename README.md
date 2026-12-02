@@ -58,10 +58,15 @@ service `io.github.budsft.Krotrek1` at
 | `SetEndpoint` | URL, allow-loopback-HTTP boolean | — |
 | `SetNotifications` | enabled boolean | — |
 
-Tokens are never D-Bus arguments. The UI stores the explicit fallback token at
-`$XDG_CONFIG_HOME/krotrek/api-token` with mode `0600`; the daemon prefers KDE
-Secret Service/KWallet and reads that file only when the secret backend is not
-available. Configuration and SQLite state follow the normal XDG locations.
+Tokens are never D-Bus arguments. Each token is stored for the server origin
+(scheme, host, and port) it was entered for, so changing the endpoint never
+sends an existing token to a different server; enter the token again for the
+new server. The UI saves tokens in KDE Secret Service/KWallet and writes the
+fallback file `$XDG_CONFIG_HOME/krotrek/api-token` (mode `0600`) only when no
+Secret Service provider is available; a later successful keyring save removes
+that file. Tokens saved by earlier releases are bound to the configured server
+when the daemon starts. Configuration and SQLite state follow the normal XDG
+locations.
 
 ## Automatic achievement metadata and emulator inspection
 

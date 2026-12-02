@@ -151,8 +151,42 @@ pub fn parse_achievement_file(
     parser: AchievementParser,
     path: &Path,
 ) -> Result<AchievementSnapshot, ParseError> {
-    let input = fs::read_to_string(path)?;
+    let input = read_bounded_regular_file(path)?;
     parse_achievement_snapshot(parser, &input)
+}
+
+/// Largest runtime or definition file Krotrek will read.  Real files are far
+/// smaller; the cap only stops a hostile or corrupt file from exhausting memory.
+pub const MAX_ACHIEVEMENT_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Read a game-controlled file without trusting what it is.  The open is
+/// non-blocking so a FIFO cannot hang the caller, only regular files are read
+/// (rejecting devices such as `/dev/zero`), and the read stops at the cap.
+fn read_bounded_regular_file(path: &Path) -> Result<String, ParseError> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(ParseError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "achievement path is not a regular file",
+        )));
+    }
+    let mut input = String::new();
+    file.take(MAX_ACHIEVEMENT_FILE_BYTES + 1)
+        .read_to_string(&mut input)?;
+    if input.len() as u64 > MAX_ACHIEVEMENT_FILE_BYTES {
+        return Err(ParseError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("achievement file exceeds {MAX_ACHIEVEMENT_FILE_BYTES} bytes"),
+        )));
+    }
+    Ok(input)
 }
 
 /// Parse a manually supplied Goldberg-compatible definitions JSON document.
@@ -224,7 +258,7 @@ pub fn parse_definitions(input: &str) -> Result<Vec<AchievementDefinition>, Pars
 
 /// Parse definitions from disk.
 pub fn parse_definition_file(path: &Path) -> Result<Vec<AchievementDefinition>, ParseError> {
-    parse_definitions(&fs::read_to_string(path)?)
+    parse_definitions(&read_bounded_regular_file(path)?)
 }
 
 fn definition_from_object(
@@ -587,5 +621,38 @@ mod tests {
         let by_key = snapshot.by_key();
         assert_eq!(by_key["ACH_MS"].unlocked_at, Some(1_700_000_000));
         assert_eq!(by_key["ACH_ZERO"].unlocked_at, None);
+    }
+
+    #[test]
+    fn untrusted_files_are_rejected_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("achievements.json");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        // A FIFO with no writer would block a plain open forever.
+        assert!(parse_achievement_file(AchievementParser::GoldbergJson, &fifo).is_err());
+
+        let device = dir.path().join("device.json");
+        std::os::unix::fs::symlink("/dev/zero", &device).unwrap();
+        assert!(parse_definition_file(&device).is_err());
+
+        let large = dir.path().join("large.json");
+        fs::File::create(&large)
+            .unwrap()
+            .set_len(MAX_ACHIEVEMENT_FILE_BYTES + 1)
+            .unwrap();
+        let error = parse_achievement_file(AchievementParser::GoldbergJson, &large).unwrap_err();
+        assert!(error.to_string().contains("exceeds"));
+
+        let valid = dir.path().join("valid.json");
+        fs::write(
+            &valid,
+            r#"{"ACH":{"earned":true,"earned_time":1700000000}}"#,
+        )
+        .unwrap();
+        assert!(parse_achievement_file(AchievementParser::GoldbergJson, &valid).is_ok());
     }
 }

@@ -4,7 +4,7 @@ use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use thiserror::Error;
 use url::Url;
 
@@ -27,6 +27,61 @@ pub enum ConfigError {
     InvalidDiscoveryLocation(String),
     #[error("SteamGridDB API key must be 16 to 256 visible ASCII characters")]
     InvalidSteamGridDbKey,
+    #[error("API token must be 32 to 256 characters and contain no whitespace")]
+    InvalidApiToken,
+}
+
+/// Contents of the owner-only fallback token file.  `origin` is `None` only
+/// for files written by releases that did not bind a token to its server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FallbackToken {
+    pub origin: Option<String>,
+    pub token: String,
+}
+
+pub fn validate_api_token(token: &str) -> Result<(), ConfigError> {
+    if !(32..=256).contains(&token.len()) || token.chars().any(char::is_whitespace) {
+        return Err(ConfigError::InvalidApiToken);
+    }
+    Ok(())
+}
+
+/// Reject anything other than an owner-only regular file before a secret is
+/// read from it.
+fn check_owner_only_file(path: &Path, label: &str) -> Result<bool, ConfigError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata)
+            if metadata.file_type().is_symlink()
+                || !metadata.is_file()
+                || metadata.permissions().mode() & 0o077 != 0 =>
+        {
+            Err(ConfigError::Io(io::Error::new(
+                ErrorKind::PermissionDenied,
+                format!("{label} must be an owner-only regular file"),
+            )))
+        }
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Write a secret through a fresh owner-only temporary file and an atomic
+/// rename, so an existing file's mode or a planted symlink is never reused.
+fn write_owner_only_file(path: &Path, contents: &[u8]) -> Result<(), ConfigError> {
+    let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&temp)?;
+    let written = std::io::Write::write_all(&mut file, contents).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(error) = written.and_then(|()| fs::rename(&temp, path)) {
+        let _ = fs::remove_file(&temp);
+        return Err(error.into());
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -300,20 +355,8 @@ impl ConfigStore {
 
     pub fn load_steamgriddb_key(&self) -> Result<Option<String>, ConfigError> {
         let path = self.paths.steamgriddb_key_file();
-        match fs::symlink_metadata(&path) {
-            Ok(metadata)
-                if metadata.file_type().is_symlink()
-                    || !metadata.is_file()
-                    || metadata.permissions().mode() & 0o077 != 0 =>
-            {
-                return Err(ConfigError::Io(io::Error::new(
-                    ErrorKind::PermissionDenied,
-                    "SteamGridDB key path must be a regular file",
-                )));
-            }
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
-            _ => {}
+        if !check_owner_only_file(&path, "SteamGridDB key path")? {
+            return Ok(None);
         }
         let key = fs::read_to_string(path)?.trim().to_owned();
         Ok((!key.is_empty()).then_some(key))
@@ -324,63 +367,67 @@ impl ConfigStore {
             return Err(ConfigError::InvalidSteamGridDbKey);
         }
         fs::create_dir_all(&self.paths.config_dir)?;
-        let path = self.paths.steamgriddb_key_file();
-        let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-        let mut file = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(&temp)?;
-        std::io::Write::write_all(&mut file, key.as_bytes())?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(temp, path)?;
-        Ok(())
+        write_owner_only_file(&self.paths.steamgriddb_key_file(), key.as_bytes())
     }
 
     pub fn remove_steamgriddb_key(&self) -> Result<(), ConfigError> {
-        match fs::remove_file(self.paths.steamgriddb_key_file()) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error.into()),
-        }
+        remove_if_present(&self.paths.steamgriddb_key_file())
     }
 
-    pub fn load_fallback_token(&self) -> Result<Option<String>, ConfigError> {
-        match fs::read_to_string(self.paths.fallback_token_file()) {
-            Ok(value) => {
-                let token = value.trim().to_owned();
-                if token.is_empty() {
-                    Ok(None)
-                } else {
-                    Ok(Some(token))
-                }
-            }
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error.into()),
+    /// Read the fallback token file.  The first line names the server origin
+    /// the token was saved for and the second line holds the token.  A single
+    /// line is an unbound token written by an earlier release.
+    pub fn load_fallback_token(&self) -> Result<Option<FallbackToken>, ConfigError> {
+        let path = self.paths.fallback_token_file();
+        if !check_owner_only_file(&path, "API token file")? {
+            return Ok(None);
         }
+        let contents = fs::read_to_string(path)?;
+        let lines = contents
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>();
+        Ok(match lines.as_slice() {
+            [token] => Some(FallbackToken {
+                origin: None,
+                token: (*token).to_owned(),
+            }),
+            [origin, token] => Some(FallbackToken {
+                origin: Some((*origin).to_owned()),
+                token: (*token).to_owned(),
+            }),
+            _ => None,
+        })
     }
 
-    /// Fallback credentials are deliberately opt-in, owner-only, and never
-    /// included in configuration JSON or D-Bus responses.  The daemon should
-    /// prefer KDE Secret Service/KWallet and call this only when that backend
-    /// is unavailable.
-    pub fn save_fallback_token(&self, token: &str) -> Result<(), ConfigError> {
-        if token.is_empty() || token.chars().any(char::is_whitespace) {
+    /// Fallback credentials are owner-only, bound to one server origin, and
+    /// never included in configuration JSON or D-Bus responses.  They are
+    /// used only when KDE Secret Service/KWallet is unavailable.
+    pub fn save_fallback_token(&self, origin: &str, token: &str) -> Result<(), ConfigError> {
+        validate_api_token(token)?;
+        if origin.is_empty() || origin.chars().any(char::is_whitespace) {
             return Err(ConfigError::InvalidApiUrl(
-                "API token must be nonempty and contain no whitespace".to_owned(),
+                "token origin must be nonempty and contain no whitespace".to_owned(),
             ));
         }
         fs::create_dir_all(&self.paths.config_dir)?;
-        let mut file = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .mode(0o600)
-            .open(self.paths.fallback_token_file())?;
-        std::io::Write::write_all(&mut file, token.as_bytes())?;
-        file.sync_all()?;
-        Ok(())
+        write_owner_only_file(
+            &self.paths.fallback_token_file(),
+            format!("{origin}\n{token}\n").as_bytes(),
+        )
+    }
+
+    pub fn remove_fallback_token(&self) -> Result<(), ConfigError> {
+        remove_if_present(&self.paths.fallback_token_file())
+    }
+}
+
+fn remove_if_present(path: &Path) -> Result<(), ConfigError> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -463,11 +510,58 @@ mod tests {
         };
         store.save(&config).unwrap();
         assert_eq!(store.load().unwrap(), config);
-        store.save_fallback_token("token-value").unwrap();
+        let token = "t".repeat(32);
+        store
+            .save_fallback_token("https://krollect.example", &token)
+            .unwrap();
         assert_eq!(
-            store.load_fallback_token().unwrap().as_deref(),
-            Some("token-value")
+            store.load_fallback_token().unwrap(),
+            Some(FallbackToken {
+                origin: Some("https://krollect.example".to_owned()),
+                token,
+            })
         );
+    }
+
+    #[test]
+    fn fallback_token_replaces_loose_file_and_rejects_unsafe_reads() {
+        let root = tempdir().unwrap();
+        let store = ConfigStore::new(AppPaths::with_root(root.path()));
+        let path = store.paths().fallback_token_file();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "legacy-token\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(store.load_fallback_token().is_err());
+
+        store
+            .save_fallback_token("https://krollect.example", &"t".repeat(32))
+            .unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::write(&path, "legacy-token\n").unwrap();
+        assert_eq!(
+            store.load_fallback_token().unwrap(),
+            Some(FallbackToken {
+                origin: None,
+                token: "legacy-token".to_owned(),
+            })
+        );
+
+        fs::remove_file(&path).unwrap();
+        let target = root.path().join("elsewhere");
+        fs::write(&target, "x").unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        assert!(store.load_fallback_token().is_err());
+        store
+            .save_fallback_token("https://krollect.example", &"t".repeat(32))
+            .unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "x");
+        assert!(!fs::symlink_metadata(&path)
+            .unwrap()
+            .file_type()
+            .is_symlink());
     }
 
     #[test]

@@ -7,6 +7,8 @@
 //! An explicit connection test uses a temporary HTTP client on a worker thread.
 
 use cxx_qt_lib::QString;
+use krotrek_core::config::validate_api_url;
+use krotrek_core::credentials;
 use krotrek_core::emulator_inspection::inspect_target;
 use krotrek_core::{AppConfig, AppPaths, ConfigStore};
 use serde::Deserialize;
@@ -341,7 +343,11 @@ impl ClientRust {
         // remain a direct Secret Service/fallback-file operation and are
         // never D-Bus arguments.
         if let Some(token) = token.filter(|value| !value.is_empty()) {
-            crate::credentials::save_token(&self.store(), token).map_err(ClientError::Config)?;
+            let url = next
+                .validate_api_url()
+                .map_err(|error| ClientError::Config(error.to_string()))?;
+            credentials::save_token(&self.store(), &credentials::token_origin(&url), token)
+                .map_err(|error| ClientError::Config(error.to_string()))?;
         }
         let endpoint = next.server_url.clone();
         let allow_insecure_http = next.allow_insecure_http;
@@ -355,7 +361,10 @@ impl ClientRust {
     }
 
     pub fn token_configured(&self) -> bool {
-        crate::credentials::token_configured(&self.store())
+        // Tokens are bound to a server origin; report the configured server's.
+        self.config.validate_api_url().is_ok_and(|url| {
+            credentials::token_configured(&self.store(), &credentials::token_origin(&url))
+        })
     }
 
     pub fn save_steamgriddb_key(&self, key: &str) -> Result<(), String> {
@@ -593,9 +602,14 @@ pub fn test_connection(
         .build()
         .map_err(|error| format!("could not start the connection test: {error}"))?;
     let secret = if token.is_empty() {
-        crate::credentials::load_token(&ConfigStore::new(paths)).ok_or_else(|| {
-            "No API token is configured. Enter a token to test the connection.".to_owned()
-        })?
+        // Only a token saved for this server's origin may be sent to it.
+        let url = validate_api_url(server_url.trim(), allow_insecure_http)
+            .map_err(|error| error.to_string())?;
+        credentials::load_token(&ConfigStore::new(paths), &credentials::token_origin(&url))
+            .ok_or_else(|| {
+                "No API token is saved for this server. Enter a token to test the connection."
+                    .to_owned()
+            })?
     } else {
         token
     };
