@@ -15,7 +15,7 @@ use serde::Deserialize;
 use std::path::Path;
 use std::process::Command;
 use std::sync::OnceLock;
-use zbus::blocking::{Connection, Proxy};
+use zbus::{Connection, Proxy};
 
 pub const BUS_NAME: &str = "io.github.budsft.Krotrek1";
 pub const OBJECT_PATH: &str = "/io/github/budsft/Krotrek1";
@@ -176,33 +176,45 @@ impl ClientRust {
         ConfigStore::new(self.paths.clone())
     }
 
-    fn bus(&mut self) -> Result<&Connection, ClientError> {
+    /// zbus 6 has no blocking API.  Every D-Bus call runs inside
+    /// `zbus::block_on` on the Qt main thread, which also drives the cached
+    /// connection while the call is in flight.  Never call these methods from
+    /// an async task.
+    fn bus(&mut self) -> Result<Connection, ClientError> {
         if self.bus.is_none() {
-            self.bus =
-                Some(Connection::session().map_err(|error| ClientError::Bus(error.to_string()))?);
+            self.bus = Some(
+                zbus::block_on(Connection::session())
+                    .map_err(|error| ClientError::Bus(error.to_string()))?,
+            );
         }
         self.bus
-            .as_ref()
+            .clone()
             .ok_or_else(|| ClientError::Bus("session bus connection is unavailable".to_owned()))
     }
 
-    fn proxy(&mut self) -> Result<Proxy<'_>, ClientError> {
+    fn call<B, R>(&mut self, method: &str, body: &B) -> Result<R, ClientError>
+    where
+        B: serde::Serialize + zbus::DynamicType,
+        R: for<'d> zbus::wire::DynamicDeserialize<'d>,
+    {
         let bus = self.bus()?;
-        Proxy::new(bus, BUS_NAME, OBJECT_PATH, INTERFACE).map_err(ClientError::from)
+        zbus::block_on(async {
+            let proxy = Proxy::new(&bus, BUS_NAME, OBJECT_PATH, INTERFACE)
+                .await
+                .map_err(ClientError::from)?;
+            proxy
+                .call(method, body)
+                .await
+                .map_err(|error: zbus::Error| ClientError::Daemon(error.to_string()))
+        })
     }
 
     fn json_method(&mut self, method: &str) -> Result<String, ClientError> {
-        let proxy = self.proxy()?;
-        proxy
-            .call(method, &())
-            .map_err(|error: zbus::Error| ClientError::Daemon(error.to_string()))
+        self.call(method, &())
     }
 
     fn json_method_arg(&mut self, method: &str, argument: &str) -> Result<String, ClientError> {
-        let proxy = self.proxy()?;
-        proxy
-            .call(method, &argument.to_owned())
-            .map_err(|error: zbus::Error| ClientError::Daemon(error.to_string()))
+        self.call(method, &argument)
     }
 
     fn unit_method_string_bool(
@@ -211,38 +223,23 @@ impl ClientRust {
         first: &str,
         second: bool,
     ) -> Result<(), ClientError> {
-        let proxy = self.proxy()?;
-        proxy
-            .call::<_, _, ()>(method, &(first.to_owned(), second))
-            .map_err(|error: zbus::Error| ClientError::Daemon(error.to_string()))
+        self.call(method, &(first, second))
     }
 
     fn unit_method(&mut self, method: &str) -> Result<(), ClientError> {
-        let proxy = self.proxy()?;
-        proxy
-            .call::<_, _, ()>(method, &())
-            .map_err(|error: zbus::Error| ClientError::Daemon(error.to_string()))
+        self.call(method, &())
     }
 
     fn unit_method_arg(&mut self, method: &str, argument: &str) -> Result<(), ClientError> {
-        let proxy = self.proxy()?;
-        proxy
-            .call::<_, _, ()>(method, &argument.to_owned())
-            .map_err(|error: zbus::Error| ClientError::Daemon(error.to_string()))
+        self.call(method, &argument)
     }
 
     fn unit_method_bool(&mut self, method: &str, argument: bool) -> Result<(), ClientError> {
-        let proxy = self.proxy()?;
-        proxy
-            .call::<_, _, ()>(method, &argument)
-            .map_err(|error: zbus::Error| ClientError::Daemon(error.to_string()))
+        self.call(method, &argument)
     }
 
     fn unit_method_u64(&mut self, method: &str, argument: u64) -> Result<(), ClientError> {
-        let proxy = self.proxy()?;
-        proxy
-            .call::<_, _, ()>(method, &argument)
-            .map_err(|error: zbus::Error| ClientError::Daemon(error.to_string()))
+        self.call(method, &argument)
     }
 
     fn bool_method_two_strings(
@@ -251,10 +248,7 @@ impl ClientRust {
         first: &str,
         second: &str,
     ) -> Result<bool, ClientError> {
-        let proxy = self.proxy()?;
-        proxy
-            .call(method, &(first.to_owned(), second.to_owned()))
-            .map_err(|error: zbus::Error| ClientError::Daemon(error.to_string()))
+        self.call(method, &(first, second))
     }
 
     fn unit_method_two_strings(
@@ -263,17 +257,11 @@ impl ClientRust {
         first: &str,
         second: &str,
     ) -> Result<(), ClientError> {
-        let proxy = self.proxy()?;
-        proxy
-            .call::<_, _, ()>(method, &(first.to_owned(), second.to_owned()))
-            .map_err(|error: zbus::Error| ClientError::Daemon(error.to_string()))
+        self.call(method, &(first, second))
     }
 
     fn bool_method_arg(&mut self, method: &str, argument: &str) -> Result<bool, ClientError> {
-        let proxy = self.proxy()?;
-        proxy
-            .call(method, &argument.to_owned())
-            .map_err(|error: zbus::Error| ClientError::Daemon(error.to_string()))
+        self.call(method, &argument)
     }
 
     fn daemon_status(&mut self) -> Result<String, ClientError> {
@@ -314,11 +302,7 @@ impl ClientRust {
     }
 
     fn daemon_pause(&mut self, paused: bool) -> Result<(), ClientError> {
-        let proxy = self.proxy()?;
-        let method = if paused { "Pause" } else { "Resume" };
-        proxy
-            .call::<_, _, ()>(method, &())
-            .map_err(|error: zbus::Error| ClientError::Daemon(error.to_string()))
+        self.unit_method(if paused { "Pause" } else { "Resume" })
     }
 
     fn daemon_sync_now(&mut self) -> Result<(), ClientError> {
@@ -475,13 +459,9 @@ impl ClientRust {
     }
 
     pub fn scan_all_discovery_locations(&mut self) -> Result<(), String> {
-        let proxy = self
-            .proxy()
-            .map_err(|error| redact_error(&user_error(&error)))?;
-        proxy
-            .call::<_, _, u32>("ScanAllDiscoveryLocations", &())
+        self.call::<_, u32>("ScanAllDiscoveryLocations", &())
             .map(|_| ())
-            .map_err(|error| redact_error(&user_error(&ClientError::Daemon(error.to_string()))))
+            .map_err(|error| redact_error(&user_error(&error)))
     }
 
     pub fn save_scan_interval(&mut self, seconds: u64) -> Result<(), String> {
