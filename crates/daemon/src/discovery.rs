@@ -2,10 +2,11 @@
 
 use crate::DaemonState;
 use anyhow::{anyhow, Result};
-use chrono::{Duration as ChronoDuration, Utc};
 use krotrek_core::catalog::{persist_asset, save_catalog, CatalogError};
 use krotrek_core::tracking::discover_selected_roots;
-use krotrek_core::{DiscoveryLocation, DiscoveryMode, DiscoveryScanStatus, LibraryGameDetail};
+use krotrek_core::{
+    DiscoveryLocation, DiscoveryMode, DiscoveryScanStatus, LibraryGameDetail, Timestamp,
+};
 use serde::Serialize;
 use serde_json::json;
 use std::collections::{BTreeSet, HashSet};
@@ -208,7 +209,8 @@ impl DaemonState {
                 .config
                 .write()
                 .map_err(|_| anyhow!("configuration lock is poisoned"))?;
-            let location = config
+            let mut next = config.clone();
+            let location = next
                 .discovery_locations
                 .iter_mut()
                 .find(|entry| entry.id == location_id)
@@ -216,7 +218,8 @@ impl DaemonState {
             let restored = location.ignored_app_ids.remove(app_id);
             if restored {
                 location.ignored_game_titles.remove(app_id);
-                self.config_store.save(&config)?;
+                self.config_store.save(&next)?;
+                *config = next;
             }
             restored
         };
@@ -326,7 +329,8 @@ impl DaemonState {
                 .config
                 .write()
                 .map_err(|_| anyhow!("configuration lock is poisoned"))?;
-            for location in &mut config.discovery_locations {
+            let mut next = config.clone();
+            for location in &mut next.discovery_locations {
                 if location_ids.contains(&location.id) {
                     location
                         .ignored_app_ids
@@ -336,7 +340,8 @@ impl DaemonState {
                         .insert(detail.summary.app_id.clone(), detail.summary.title.clone());
                 }
             }
-            self.config_store.save(&config)?;
+            self.config_store.save(&next)?;
+            *config = next;
         }
         let removed = self
             .db
@@ -355,15 +360,20 @@ impl DaemonState {
         self.sweep_orphans()?;
         self.scan_locations(None).await;
         self.queue_metadata_fetch();
+        let mut last_auto_scan = tokio::time::Instant::now();
         loop {
             let interval = self
                 .config
                 .read()
                 .map_err(|_| anyhow!("configuration lock is poisoned"))?
                 .auto_scan_interval_seconds;
+            // The deadline is anchored to the previous automatic scan, so other
+            // wakeups do not postpone it and an interval edit applies at once.
+            let next_auto_scan = last_auto_scan + Duration::from_secs(interval);
             tokio::select! {
-                _ = tokio::time::sleep(Duration::from_secs(interval)) => {
+                _ = tokio::time::sleep_until(next_auto_scan) => {
                     self.scan_locations(None).await;
+                    last_auto_scan = tokio::time::Instant::now();
                 }
                 _ = self.discovery_wakeup.notified() => {
                     let queued = self.take_discovery_scans()?;
@@ -402,7 +412,7 @@ impl DaemonState {
             Err(_) => return,
         };
         for location in locations {
-            let started_at = Utc::now();
+            let started_at = Timestamp::now();
             let started = Instant::now();
             {
                 let Ok(config) = self.config.read() else {
@@ -508,7 +518,7 @@ impl DaemonState {
                         }
                         .to_owned(),
                         started_at: Some(started_at),
-                        completed_at: Some(Utc::now()),
+                        completed_at: Some(Timestamp::now()),
                         duration_ms: Some(
                             started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64
                         ),
@@ -536,7 +546,7 @@ impl DaemonState {
     fn record_scan_failure(
         &self,
         location_id: Uuid,
-        started_at: chrono::DateTime<Utc>,
+        started_at: Timestamp,
         started: Instant,
         error: String,
     ) {
@@ -555,7 +565,7 @@ impl DaemonState {
                 location_id,
                 state: "error".to_owned(),
                 started_at: Some(started_at),
-                completed_at: Some(Utc::now()),
+                completed_at: Some(Timestamp::now()),
                 duration_ms: Some(started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64),
                 directories_examined: 0,
                 results_found: 0,
@@ -576,7 +586,7 @@ impl DaemonState {
         let _fetch_guard = self.metadata_fetch_gate.lock().await;
         let app_ids = match self.db.lock() {
             Ok(database) => database
-                .metadata_due_app_ids(Utc::now(), 16)
+                .metadata_due_app_ids(Timestamp::now(), 16)
                 .unwrap_or_default(),
             Err(_) => return,
         };
@@ -752,7 +762,7 @@ impl DaemonState {
             let _ = database.record_game_metadata_retry(
                 app_id,
                 error,
-                Utc::now() + ChronoDuration::seconds(seconds as i64),
+                Timestamp::now() + time::Duration::seconds(seconds as i64),
             );
         }
         warn!(app_id, error, "automatic game metadata fetch deferred");
@@ -931,7 +941,268 @@ fn sweep_unreferenced_files(root: &Path, directory: &Path, keep: &HashSet<PathBu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::tempdir;
+    use krotrek_core::{AppPaths, Database, DiscoveryLocation};
+    use tempfile::{tempdir, TempDir};
+
+    struct Fixture {
+        state: Arc<DaemonState>,
+        root: TempDir,
+        _peer: zbus::Connection,
+    }
+
+    impl Fixture {
+        async fn new() -> Self {
+            let root = tempdir().unwrap();
+            let paths = AppPaths {
+                config_dir: root.path().join("config"),
+                data_dir: root.path().join("data"),
+                cache_dir: root.path().join("cache"),
+                runtime_dir: root.path().join("runtime"),
+            };
+            let (server, client) = std::os::unix::net::UnixStream::pair().unwrap();
+            let (connection, peer) = tokio::try_join!(
+                zbus::connection::Builder::unix_stream(server)
+                    .server(zbus::Guid::generate())
+                    .p2p()
+                    .build(),
+                zbus::connection::Builder::unix_stream(client).p2p().build(),
+            )
+            .unwrap();
+            let state = DaemonState::new(
+                paths,
+                Default::default(),
+                Database::open_in_memory().unwrap(),
+                connection,
+            )
+            .unwrap();
+            Self {
+                state,
+                root,
+                _peer: peer,
+            }
+        }
+
+        /// A Wine prefix holding GSE save directories for `app_ids`.
+        fn prefix(&self, app_ids: &[&str]) -> PathBuf {
+            let prefix = self.root.path().join("prefix");
+            fs::create_dir_all(&prefix).unwrap();
+            fs::write(prefix.join("system.reg"), b"").unwrap();
+            for app_id in app_ids {
+                fs::create_dir_all(
+                    prefix
+                        .join("drive_c/users/steamuser/AppData/Roaming/GSE Saves")
+                        .join(app_id),
+                )
+                .unwrap();
+            }
+            prefix
+        }
+
+        fn add_location(&self, path: PathBuf, mode: DiscoveryMode, ignored: &[&str]) -> Uuid {
+            let mut location = DiscoveryLocation::new(path);
+            location.mode = mode;
+            location
+                .ignored_app_ids
+                .extend(ignored.iter().map(|app_id| (*app_id).to_owned()));
+            let saved = self
+                .state
+                .upsert_discovery_location_json(&serde_json::to_string(&location).unwrap())
+                .unwrap();
+            serde_json::from_str::<DiscoveryLocation>(&saved)
+                .unwrap()
+                .id
+        }
+
+        fn library_app_ids(&self) -> Vec<String> {
+            let mut app_ids = self
+                .state
+                .db
+                .lock()
+                .unwrap()
+                .library_summaries()
+                .unwrap()
+                .into_iter()
+                .map(|summary| summary.app_id)
+                .collect::<Vec<_>>();
+            app_ids.sort();
+            app_ids
+        }
+
+        /// Ignored AppIDs in memory, and in the saved file when it is readable.
+        fn ignored(&self, location_id: Uuid) -> (BTreeSet<String>, Option<BTreeSet<String>>) {
+            let find = |config: &krotrek_core::AppConfig| {
+                config
+                    .discovery_locations
+                    .iter()
+                    .find(|location| location.id == location_id)
+                    .unwrap()
+                    .ignored_app_ids
+                    .clone()
+            };
+            let memory = find(&self.state.config.read().unwrap());
+            let disk = self
+                .state
+                .config_store
+                .load()
+                .ok()
+                .map(|config| find(&config));
+            (memory, disk)
+        }
+
+        /// Replaces the configuration directory with a file so saving fails.
+        fn break_config_store(&self) {
+            let config_dir = &self.state.paths.config_dir;
+            fs::remove_dir_all(config_dir).unwrap();
+            fs::write(config_dir, b"").unwrap();
+        }
+
+        fn repair_config_store(&self, saved: &krotrek_core::AppConfig) {
+            let config_dir = &self.state.paths.config_dir;
+            fs::remove_file(config_dir).unwrap();
+            self.state.config_store.save(saved).unwrap();
+        }
+
+        fn last_scan_completed(&self, location_id: Uuid) -> Option<Timestamp> {
+            self.state
+                .db
+                .lock()
+                .unwrap()
+                .discovery_scan_statuses()
+                .unwrap()
+                .into_iter()
+                .find(|status| status.location_id == location_id && status.state == "complete")
+                .and_then(|status| status.completed_at)
+        }
+    }
+
+    fn set(app_ids: &[&str]) -> BTreeSet<String> {
+        app_ids.iter().map(|app_id| (*app_id).to_owned()).collect()
+    }
+
+    #[tokio::test]
+    async fn scan_imports_discovered_games_except_ignored_ones() {
+        let fixture = Fixture::new().await;
+        let prefix = fixture.prefix(&["480", "570"]);
+        let location_id = fixture.add_location(prefix, DiscoveryMode::Manual, &["570"]);
+
+        fixture
+            .state
+            .scan_locations(Some(HashSet::from([location_id])))
+            .await;
+
+        assert_eq!(fixture.library_app_ids(), ["480"]);
+        let status = fixture
+            .state
+            .db
+            .lock()
+            .unwrap()
+            .discovery_scan_statuses()
+            .unwrap()
+            .into_iter()
+            .find(|status| status.location_id == location_id)
+            .unwrap();
+        assert_eq!(status.state, "complete");
+        assert_eq!(status.results_found, 1);
+    }
+
+    #[tokio::test]
+    async fn restore_ignored_app_changes_nothing_when_the_config_cannot_be_saved() {
+        let fixture = Fixture::new().await;
+        let prefix = fixture.prefix(&["480"]);
+        let location_id = fixture.add_location(prefix, DiscoveryMode::Manual, &["480"]);
+        let saved = fixture.state.config_store.load().unwrap();
+
+        fixture.break_config_store();
+        assert!(fixture
+            .state
+            .restore_ignored_app(&location_id.to_string(), "480")
+            .is_err());
+        assert_eq!(
+            fixture.ignored(location_id).0,
+            set(&["480"]),
+            "in-memory configuration must not run ahead of the saved file"
+        );
+
+        fixture.repair_config_store(&saved);
+        assert!(fixture
+            .state
+            .restore_ignored_app(&location_id.to_string(), "480")
+            .unwrap());
+        assert_eq!(fixture.ignored(location_id), (set(&[]), Some(set(&[]))));
+    }
+
+    #[tokio::test]
+    async fn remove_and_ignore_keeps_the_game_when_the_config_cannot_be_saved() {
+        let fixture = Fixture::new().await;
+        let prefix = fixture.prefix(&["480"]);
+        let location_id = fixture.add_location(prefix, DiscoveryMode::Manual, &[]);
+        let scan = || {
+            fixture
+                .state
+                .scan_locations(Some(HashSet::from([location_id])))
+        };
+        scan().await;
+        let profile_id = fixture.state.profiles().unwrap()[0].profile.id.to_string();
+        let saved = fixture.state.config_store.load().unwrap();
+
+        fixture.break_config_store();
+        assert!(fixture.state.remove_and_ignore(&profile_id).await.is_err());
+        assert_eq!(fixture.ignored(location_id).0, set(&[]));
+        assert_eq!(fixture.library_app_ids(), ["480"]);
+
+        fixture.repair_config_store(&saved);
+        assert!(fixture.state.remove_and_ignore(&profile_id).await.unwrap());
+        assert_eq!(
+            fixture.ignored(location_id),
+            (set(&["480"]), Some(set(&["480"])))
+        );
+        scan().await;
+        assert!(fixture.library_app_ids().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unrelated_wakeups_do_not_postpone_the_automatic_scan() {
+        let fixture = Fixture::new().await;
+        let empty = fixture.root.path().join("empty");
+        fs::create_dir_all(&empty).unwrap();
+        let location_id = fixture.add_location(empty, DiscoveryMode::Auto, &[]);
+        let fixture = &fixture;
+        let wait_for_scan_after = |previous: Option<Timestamp>, limit: Duration| async move {
+            let deadline = tokio::time::Instant::now() + limit;
+            loop {
+                let completed = fixture.last_scan_completed(location_id);
+                if completed.is_some() && completed != previous {
+                    return completed;
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    return None;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+
+        let scheduler = fixture.state.clone().run_discovery_scheduler();
+        tokio::pin!(scheduler);
+        let test = async {
+            let first = wait_for_scan_after(None, Duration::from_secs(1))
+                .await
+                .expect("startup scan");
+            tokio::time::sleep(Duration::from_secs(40)).await;
+            // A wakeup that queues nothing, as sent by a metadata refresh.
+            fixture.state.discovery_wakeup.notify_one();
+            tokio::time::sleep(Duration::from_secs(25)).await;
+            assert!(
+                wait_for_scan_after(Some(first), Duration::from_secs(1))
+                    .await
+                    .is_some(),
+                "the 60-second automatic scan was postponed by the wakeup"
+            );
+        };
+        tokio::select! {
+            result = &mut scheduler => panic!("scheduler stopped: {result:?}"),
+            () = test => {}
+        }
+    }
 
     #[test]
     fn cleanup_is_confined_to_data_root_and_does_not_follow_symlinks() {

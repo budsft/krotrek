@@ -1,5 +1,5 @@
 use anyhow::Result;
-use chrono::Utc;
+use krotrek_core::Timestamp;
 use krotrek_core::{AppPaths, ConfigStore, Database};
 use krotrekd::{
     dbus::{DbusApi, BUS_NAME, OBJECT_PATH},
@@ -27,7 +27,7 @@ async fn main() -> Result<()> {
     let database = Database::open(paths.database_file())?;
     let connection = Connection::session().await?;
     let state = DaemonState::new(paths, config, database, connection.clone())?;
-    let recovered = state.recover_sessions(Utc::now())?;
+    let recovered = state.recover_sessions(Timestamp::now())?;
     if recovered > 0 {
         info!(
             sessions = recovered,

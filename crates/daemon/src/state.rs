@@ -1,9 +1,9 @@
 use crate::notifications::Notifier;
 use anyhow::{anyhow, Result};
-use chrono::{DateTime, Utc};
 use krotrek_core::catalog::{is_valid_persisted_asset, persist_asset, CatalogFetcher};
 use krotrek_core::credentials;
 use krotrek_core::tracking::AchievementDefinition;
+use krotrek_core::Timestamp;
 use krotrek_core::{
     AchievementObservation, AchievementUnlock, AppConfig, AppPaths, BindingMethod, ConfigStore,
     Database, GameProfile, ProcessMatcher, SyncClient, SyncError, SyncState, SyncStatus,
@@ -30,7 +30,7 @@ pub struct DaemonStatus {
     pub active_sessions: usize,
     pub last_error: Option<String>,
     #[serde(default)]
-    pub last_krollect_contact: Option<DateTime<Utc>>,
+    pub last_krollect_contact: Option<Timestamp>,
 }
 
 impl Default for DaemonStatus {
@@ -148,7 +148,7 @@ impl DaemonState {
             .db
             .lock()
             .map_err(|_| anyhow!("database lock is poisoned"))?
-            .sync_status(Utc::now())?;
+            .sync_status(Timestamp::now())?;
         let active_sessions = self
             .db
             .lock()
@@ -409,7 +409,7 @@ impl DaemonState {
         &self,
         profile_id: Uuid,
         app_id: &str,
-        started_at: DateTime<Utc>,
+        started_at: Timestamp,
     ) -> Result<Uuid> {
         Ok(self
             .db
@@ -426,7 +426,7 @@ impl DaemonState {
         app_id: &str,
         game_name: &str,
         profile_notifications_enabled: bool,
-        started_at: DateTime<Utc>,
+        started_at: Timestamp,
     ) -> Result<Uuid> {
         let session_id = self
             .db
@@ -456,7 +456,7 @@ impl DaemonState {
         &self,
         session_id: Uuid,
         duration_seconds: u64,
-        at: DateTime<Utc>,
+        at: Timestamp,
     ) -> Result<()> {
         self.db
             .lock()
@@ -472,7 +472,7 @@ impl DaemonState {
         self: &Arc<Self>,
         session_id: Uuid,
         duration_seconds: u64,
-        ended_at: DateTime<Utc>,
+        ended_at: Timestamp,
     ) -> Result<()> {
         let completed = self
             .db
@@ -682,9 +682,11 @@ impl DaemonState {
                 notified.await;
                 continue;
             }
-            if let Some(next_attempt) = status.next_attempt_at.filter(|value| *value > Utc::now()) {
-                let delay = (next_attempt - Utc::now())
-                    .to_std()
+            if let Some(next_attempt) = status
+                .next_attempt_at
+                .filter(|value| *value > Timestamp::now())
+            {
+                let delay = std::time::Duration::try_from(next_attempt - Timestamp::now())
                     .unwrap_or_else(|_| std::time::Duration::from_secs(1));
                 tokio::select! {
                     _ = tokio::time::sleep(delay) => {}
@@ -714,7 +716,7 @@ impl DaemonState {
         }
     }
 
-    pub fn recover_sessions(&self, ended_at: DateTime<Utc>) -> Result<usize> {
+    pub fn recover_sessions(&self, ended_at: Timestamp) -> Result<usize> {
         Ok(self
             .db
             .lock()

@@ -7,7 +7,7 @@
 //! is accepted by any of the public fetch methods.
 
 use crate::models::{canonical_steam_app_id, SteamAppId};
-use chrono::{DateTime, Utc};
+use crate::Timestamp;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -219,7 +219,7 @@ pub struct AchievementCatalog {
     pub app_id: SteamAppId,
     pub language: String,
     pub source: CatalogSource,
-    pub fetched_at: DateTime<Utc>,
+    pub fetched_at: Timestamp,
     #[serde(default)]
     pub completeness: CatalogCompleteness,
     pub achievements: Vec<AchievementMetadata>,
@@ -420,7 +420,7 @@ pub struct AchievementPreview {
     pub app_id: SteamAppId,
     pub language: String,
     pub source: CatalogSource,
-    pub fetched_at: DateTime<Utc>,
+    pub fetched_at: Timestamp,
     pub achievements: Vec<AchievementPreviewEntry>,
 }
 
@@ -556,8 +556,9 @@ impl CatalogFetcher {
         match self
             .fetch_text(official_url.clone())
             .await
-            .and_then(|body| parse_official_response_at(&body, &app_id, &language, Utc::now()))
-        {
+            .and_then(|body| {
+                parse_official_response_at(&body, &app_id, &language, Timestamp::now())
+            }) {
             Ok(catalog) => return Ok(catalog),
             Err(error) => failures.push(format!("official Steam: {error}")),
         }
@@ -565,11 +566,9 @@ impl CatalogFetcher {
         for endpoint in STEAM_HUNTERS_ENDPOINTS {
             let endpoint = endpoint.replace("{app_id}", &app_id);
             let url = Url::parse(&endpoint)?;
-            match self
-                .fetch_text(url)
-                .await
-                .and_then(|body| parse_steam_hunters_json_at(&body, &app_id, &language, Utc::now()))
-            {
+            match self.fetch_text(url).await.and_then(|body| {
+                parse_steam_hunters_json_at(&body, &app_id, &language, Timestamp::now())
+            }) {
                 Ok(mut catalog) => {
                     if let Ok(preview) = self.fetch_community_preview(&app_id, &language).await {
                         let _ = enrich_catalog_from_community(&mut catalog, &preview);
@@ -584,11 +583,9 @@ impl CatalogFetcher {
         // use that when it carries API names, otherwise callers can request a
         // preview separately.
         let community_url = community_url(&app_id, &language)?;
-        match self
-            .fetch_text(community_url)
-            .await
-            .and_then(|body| parse_steam_community_html_at(&body, &app_id, &language, Utc::now()))
-        {
+        match self.fetch_text(community_url).await.and_then(|body| {
+            parse_steam_community_html_at(&body, &app_id, &language, Timestamp::now())
+        }) {
             Ok(catalog) => return Ok(catalog),
             Err(error) => failures.push(format!("SteamCommunity: {error}")),
         }
@@ -1096,14 +1093,14 @@ pub fn parse_official_response(
 ) -> Result<AchievementCatalog, CatalogError> {
     let app_id = validate_app_id(app_id.as_ref())?;
     let language = validate_language(language.as_ref())?;
-    parse_official_response_at(input, &app_id, &language, Utc::now())
+    parse_official_response_at(input, &app_id, &language, Timestamp::now())
 }
 
 fn parse_official_response_at(
     input: &str,
     app_id: &str,
     language: &str,
-    fetched_at: DateTime<Utc>,
+    fetched_at: Timestamp,
 ) -> Result<AchievementCatalog, CatalogError> {
     let root: Value = serde_json::from_str(input)?;
     let entries = find_array_at_paths(
@@ -1138,7 +1135,7 @@ pub fn parse_steam_hunters_json(
 ) -> Result<AchievementCatalog, CatalogError> {
     let app_id = validate_app_id(app_id.as_ref())?;
     let language = validate_language(language.as_ref())?;
-    parse_steam_hunters_json_at(input, &app_id, &language, Utc::now())
+    parse_steam_hunters_json_at(input, &app_id, &language, Timestamp::now())
 }
 
 fn store_app_entry<'a>(
@@ -1183,7 +1180,7 @@ fn parse_steam_hunters_json_at(
     input: &str,
     app_id: &str,
     language: &str,
-    fetched_at: DateTime<Utc>,
+    fetched_at: Timestamp,
 ) -> Result<AchievementCatalog, CatalogError> {
     let root: Value = serde_json::from_str(input)?;
     if let Some(entries) = root.as_array().map(Vec::as_slice).or_else(|| {
@@ -1228,14 +1225,14 @@ pub fn parse_community_preview(
 ) -> Result<AchievementPreview, CatalogError> {
     let app_id = validate_app_id(app_id.as_ref())?;
     let language = validate_language(language.as_ref())?;
-    parse_community_preview_at(input, &app_id, &language, Utc::now())
+    parse_community_preview_at(input, &app_id, &language, Timestamp::now())
 }
 
 fn parse_community_preview_at(
     input: &str,
     app_id: &str,
     language: &str,
-    fetched_at: DateTime<Utc>,
+    fetched_at: Timestamp,
 ) -> Result<AchievementPreview, CatalogError> {
     if let Some(root) = embedded_community_json(input) {
         if let Some(map) = root.as_object() {
@@ -1317,14 +1314,14 @@ pub fn parse_steam_community_html(
 ) -> Result<AchievementCatalog, CatalogError> {
     let app_id = validate_app_id(app_id.as_ref())?;
     let language = validate_language(language.as_ref())?;
-    parse_steam_community_html_at(input, &app_id, &language, Utc::now())
+    parse_steam_community_html_at(input, &app_id, &language, Timestamp::now())
 }
 
 fn parse_steam_community_html_at(
     input: &str,
     app_id: &str,
     language: &str,
-    fetched_at: DateTime<Utc>,
+    fetched_at: Timestamp,
 ) -> Result<AchievementCatalog, CatalogError> {
     parse_community_preview_at(input, app_id, language, fetched_at)?.into_catalog()
 }
@@ -1511,7 +1508,7 @@ pub fn import_local_achievements(
         app_id,
         language,
         source: CatalogSource::Local,
-        fetched_at: Utc::now(),
+        fetched_at: Timestamp::now(),
         completeness,
         achievements,
     };
@@ -1785,7 +1782,7 @@ fn parse_array_catalog(
     app_id: &str,
     language: &str,
     source: CatalogSource,
-    fetched_at: DateTime<Utc>,
+    fetched_at: Timestamp,
     map_key_is_api: bool,
 ) -> Result<AchievementCatalog, CatalogError> {
     if entries.len() > MAX_ACHIEVEMENTS {
@@ -1833,7 +1830,7 @@ fn parse_map_catalog(
     app_id: &str,
     language: &str,
     source: CatalogSource,
-    fetched_at: DateTime<Utc>,
+    fetched_at: Timestamp,
     map_key_is_api: bool,
 ) -> Result<AchievementCatalog, CatalogError> {
     if entries.len() > MAX_ACHIEVEMENTS {

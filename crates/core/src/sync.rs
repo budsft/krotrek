@@ -2,7 +2,7 @@ use crate::catalog::CatalogCompleteness;
 use crate::config::{validate_api_url, ConfigError};
 use crate::db::{Database, DatabaseError, PendingBatch, PendingCatalog};
 use crate::models::GameProgressSync;
-use chrono::{DateTime, Duration, Utc};
+use crate::Timestamp;
 use futures_util::StreamExt;
 use reqwest::StatusCode;
 use serde::de::DeserializeOwned;
@@ -29,7 +29,7 @@ pub enum SyncError {
     #[error("sync for game {app_id} should be retried at {retry_at}: {message}")]
     Retryable {
         app_id: String,
-        retry_at: DateTime<Utc>,
+        retry_at: Timestamp,
         message: String,
     },
     #[error("sync for game {app_id} is blocked: {message}")]
@@ -155,7 +155,7 @@ impl SyncClient {
             let database = database
                 .lock()
                 .map_err(|_| SyncError::Transport("database lock is poisoned".to_owned()))?;
-            database.pending_game_ids(Utc::now())?
+            database.pending_game_ids(Timestamp::now())?
         };
         let mut outcome = SyncOutcome::default();
 
@@ -183,7 +183,8 @@ impl SyncClient {
                             &batch.session_ids,
                             &batch.achievement_keys,
                         )?;
-                        database.record_krollect_contact(self.base_url.as_str(), Utc::now())?;
+                        database
+                            .record_krollect_contact(self.base_url.as_str(), Timestamp::now())?;
                         drop(database);
                         outcome.batches += 1;
                         outcome.sessions += session_count;
@@ -225,8 +226,8 @@ impl SyncClient {
                     database.sync_attempts(app_id)?
                 };
                 let delay = retry_after.unwrap_or_else(|| retry_delay(app_id, attempts));
-                let retry_at = Utc::now()
-                    + Duration::seconds(delay.as_secs().min(MAX_RETRY_SECONDS as u64) as i64);
+                let retry_at = Timestamp::now()
+                    + time::Duration::seconds(delay.as_secs().min(MAX_RETRY_SECONDS as u64) as i64);
                 let mut database = database
                     .lock()
                     .map_err(|_| SyncError::Transport("database lock is poisoned".to_owned()))?;
@@ -255,8 +256,8 @@ impl SyncClient {
                     database.sync_attempts(app_id)?
                 };
                 let delay = retry_delay(app_id, attempts);
-                let retry_at = Utc::now()
-                    + Duration::seconds(delay.as_secs().min(MAX_RETRY_SECONDS as u64) as i64);
+                let retry_at = Timestamp::now()
+                    + time::Duration::seconds(delay.as_secs().min(MAX_RETRY_SECONDS as u64) as i64);
                 let mut database = database
                     .lock()
                     .map_err(|_| SyncError::Transport("database lock is poisoned".to_owned()))?;
@@ -279,7 +280,7 @@ impl SyncClient {
             let database = database
                 .lock()
                 .map_err(|_| SyncError::Transport("database lock is poisoned".to_owned()))?;
-            database.pending_krollect_catalogs(Utc::now())?
+            database.pending_krollect_catalogs(Timestamp::now())?
         };
         for pending in catalogs {
             match self.upload_catalog(&pending).await {
@@ -292,7 +293,7 @@ impl SyncClient {
                         &pending.language,
                         &pending.digest,
                     )?;
-                    database.record_krollect_contact(self.base_url.as_str(), Utc::now())?;
+                    database.record_krollect_contact(self.base_url.as_str(), Timestamp::now())?;
                     outcome.catalogs += 1;
                 }
                 Err(failure) => {
@@ -306,7 +307,7 @@ impl SyncClient {
             let database = database
                 .lock()
                 .map_err(|_| SyncError::Transport("database lock is poisoned".to_owned()))?;
-            database.pending_krollect_assets(Utc::now())?
+            database.pending_krollect_assets(Timestamp::now())?
         };
         // Krollect catalogs are URL-only. Retire queues created by older
         // Krotrek versions without negotiating or uploading local bytes.
@@ -334,7 +335,7 @@ impl SyncClient {
                 database.block_krollect_catalog(&pending.app_id, &pending.language, &message)?
             }
             UploadFailure::Retryable { .. } | UploadFailure::Transport(_) => {
-                let retry_at = Utc::now() + Duration::seconds(delay.as_secs() as i64);
+                let retry_at = Timestamp::now() + time::Duration::seconds(delay.as_secs() as i64);
                 database.mark_krollect_catalog_retry(
                     &pending.app_id,
                     &pending.language,
@@ -462,7 +463,7 @@ struct CatalogUpload {
     language: String,
     provider: String,
     #[serde(rename = "fetchedAt")]
-    fetched_at: DateTime<Utc>,
+    fetched_at: Timestamp,
     completeness: CatalogCompleteness,
     complete: bool,
     #[serde(rename = "contentDigest", skip_serializing_if = "Option::is_none")]
@@ -727,7 +728,6 @@ mod tests {
     use super::*;
     use crate::catalog::AchievementCatalog;
     use crate::models::{SyncAchievement, SyncSession};
-    use chrono::TimeZone;
     use uuid::Uuid;
 
     async fn probe_server(
@@ -895,7 +895,7 @@ mod tests {
                 app_id: "480".to_owned(),
                 language: "english".to_owned(),
                 source: crate::catalog::CatalogSource::OfficialSteam,
-                fetched_at: Utc::now(),
+                fetched_at: Timestamp::now(),
                 completeness: CatalogCompleteness::Partial,
                 achievements: vec![crate::catalog::AchievementMetadata {
                     api_name: "ONE".to_owned(),
@@ -968,7 +968,7 @@ mod tests {
         payload.sessions.push(SyncSession {
             session_id,
             duration_seconds: 1,
-            ended_at: Utc.with_ymd_and_hms(2026, 9, 9, 0, 0, 0).unwrap(),
+            ended_at: Timestamp::parse_rfc3339("2026-09-09T00:00:00Z").unwrap(),
         });
         payload.achievements.push(SyncAchievement {
             achievement_key: "A".repeat(MAX_REQUEST_BYTES),
@@ -1007,7 +1007,7 @@ mod tests {
             app_id: "480".to_owned(),
             language: "english".to_owned(),
             source: crate::catalog::CatalogSource::OfficialSteam,
-            fetched_at: Utc::now(),
+            fetched_at: Timestamp::now(),
             completeness: CatalogCompleteness::Partial,
             achievements: vec![crate::catalog::AchievementMetadata {
                 api_name: "ONE".to_owned(),
