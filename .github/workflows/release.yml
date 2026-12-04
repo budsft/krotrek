@@ -1,5 +1,6 @@
 # Manual release: builds the Arch and Debian packages for the version in
-# Cargo.toml and publishes them as a GitHub release. Tests run locally.
+# Cargo.toml and publishes them as a GitHub release. Tests run in the Checks
+# workflow; start a release only from a main commit whose checks passed.
 name: Release
 
 on: workflow_dispatch

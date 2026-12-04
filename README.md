@@ -201,14 +201,21 @@ GitHub `v<version>` tag. Replace the temporary `SKIP` release checksum with the
 tagged archive’s BLAKE2 checksum before publishing the recipe to the AUR or an
 Arch repository.
 
+### Checks
+
+The **Checks** workflow runs on every pull request and every push to `main`:
+`cargo fmt --check`, `cargo clippy -D warnings`, and `cargo test` for the whole
+workspace on Debian trixie, plus `cargo audit`. The Cargo registry and build
+output are cached; only `main` saves the cache, and pull requests reuse it.
+
 ### Releases
 
 Releases are built on demand, not on every push. Bump the version in
-`Cargo.toml` and `packaging/arch/PKGBUILD`, run the tests locally, push to
-`main`, then start the **Release** workflow from the Actions tab (or
-`gh workflow run release.yml`). It builds the Arch package on Arch Linux and
-the Debian package on Debian trixie, then publishes both to a `v<version>`
-GitHub release. It does not run tests.
+`Cargo.toml` and `packaging/arch/PKGBUILD`, push to `main`, wait for the
+**Checks** workflow to pass, then start the **Release** workflow from the
+Actions tab (or `gh workflow run release.yml`). It builds the Arch package on
+Arch Linux and the Debian package on Debian trixie, then publishes both to a
+`v<version>` GitHub release. It does not run tests itself.
 
 ## Resource expectations
 
