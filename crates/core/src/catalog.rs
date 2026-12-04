@@ -6,8 +6,8 @@
 //! network disabled.  No Steam API key, Steam session, or account identifier
 //! is accepted by any of the public fetch methods.
 
-use crate::models::{canonical_steam_app_id, SteamAppId};
 use crate::Timestamp;
+use crate::models::{SteamAppId, canonical_steam_app_id};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -1234,36 +1234,33 @@ fn parse_community_preview_at(
     language: &str,
     fetched_at: Timestamp,
 ) -> Result<AchievementPreview, CatalogError> {
-    if let Some(root) = embedded_community_json(input) {
-        if let Some(map) = root.as_object() {
-            let entries = map
-                .iter()
-                .filter_map(|(key, value)| {
-                    let object = value.as_object()?;
-                    Some(AchievementPreviewEntry {
-                        api_name: nonempty(key),
-                        display_name: first_string(
-                            object,
-                            &["displayName", "display_name", "name"],
-                        ),
-                        description: first_string(object, &["description", "desc"]),
-                        icon: icon_ref_from_object(
-                            object,
-                            app_id,
-                            &["icon", "icon_url", "iconUnlocked"],
-                        ),
-                    })
+    if let Some(root) = embedded_community_json(input)
+        && let Some(map) = root.as_object()
+    {
+        let entries = map
+            .iter()
+            .filter_map(|(key, value)| {
+                let object = value.as_object()?;
+                Some(AchievementPreviewEntry {
+                    api_name: nonempty(key),
+                    display_name: first_string(object, &["displayName", "display_name", "name"]),
+                    description: first_string(object, &["description", "desc"]),
+                    icon: icon_ref_from_object(
+                        object,
+                        app_id,
+                        &["icon", "icon_url", "iconUnlocked"],
+                    ),
                 })
-                .collect::<Vec<_>>();
-            if !entries.is_empty() {
-                return Ok(AchievementPreview {
-                    app_id: app_id.to_owned(),
-                    language: language.to_owned(),
-                    source: CatalogSource::SteamCommunity,
-                    fetched_at,
-                    achievements: entries,
-                });
-            }
+            })
+            .collect::<Vec<_>>();
+        if !entries.is_empty() {
+            return Ok(AchievementPreview {
+                app_id: app_id.to_owned(),
+                language: language.to_owned(),
+                source: CatalogSource::SteamCommunity,
+                fetched_at,
+                achievements: entries,
+            });
         }
     }
 
@@ -1438,12 +1435,11 @@ pub fn import_local_achievements(
         .get("appid")
         .or_else(|| root.get("app_id"))
         .and_then(value_as_string)
+        && root_app_id != app_id
     {
-        if root_app_id != app_id {
-            return Err(CatalogError::InvalidShape(format!(
-                "local achievements app id {root_app_id} does not match {app_id}"
-            )));
-        }
+        return Err(CatalogError::InvalidShape(format!(
+            "local achievements app id {root_app_id} does not match {app_id}"
+        )));
     }
     let entries = root.get("achievements").unwrap_or(&root);
     let parent = path
@@ -1482,7 +1478,7 @@ pub fn import_local_achievements(
         _ => {
             return Err(CatalogError::InvalidShape(
                 "local achievements must be an object or array".to_owned(),
-            ))
+            ));
         }
     };
     if achievements.is_empty() {
@@ -1598,7 +1594,7 @@ fn local_asset_ref(
                 return Err(CatalogError::InvalidShape(format!(
                     "local icon path {} contains a symlink",
                     current.display()
-                )))
+                )));
             }
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -1719,7 +1715,7 @@ fn persist_asset_bytes(
             return Err(CatalogError::Io(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 "refusing to overwrite symlinked achievement asset",
-            )))
+            )));
         }
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -2399,12 +2395,14 @@ mod tests {
         assert_eq!(catalog.achievements[0].rarity_percent, Some(12.5));
         assert_eq!(catalog.completeness, CatalogCompleteness::Partial);
         assert!(catalog.is_installable());
-        assert!(catalog.achievements[0]
-            .locked_asset
-            .as_ref()
-            .unwrap()
-            .source_url
-            .is_some());
+        assert!(
+            catalog.achievements[0]
+                .locked_asset
+                .as_ref()
+                .unwrap()
+                .source_url
+                .is_some()
+        );
     }
 
     #[test]
@@ -2420,15 +2418,17 @@ mod tests {
             "english",
         )
         .unwrap();
-        assert!(catalog.achievements[0]
-            .unlocked_asset
-            .as_ref()
-            .unwrap()
-            .source_url
-            .as_ref()
-            .unwrap()
-            .path()
-            .ends_with("/winner.jpg"));
+        assert!(
+            catalog.achievements[0]
+                .unlocked_asset
+                .as_ref()
+                .unwrap()
+                .source_url
+                .as_ref()
+                .unwrap()
+                .path()
+                .ends_with("/winner.jpg")
+        );
     }
 
     #[tokio::test]
@@ -2436,10 +2436,12 @@ mod tests {
     async fn live_keyless_schema_and_legacy_icon_smoke_test() {
         let fetcher = CatalogFetcher::new().unwrap();
         let catalog = fetcher.fetch("480", "english").await.unwrap();
-        assert!(catalog
-            .achievements
-            .iter()
-            .any(|entry| entry.api_name == "ACH_WIN_ONE_GAME"));
+        assert!(
+            catalog
+                .achievements
+                .iter()
+                .any(|entry| entry.api_name == "ACH_WIN_ONE_GAME")
+        );
         let icon = fetcher.fetch_asset("480", "winner.jpg").await.unwrap();
         assert_eq!(icon.mime_type, "image/jpeg");
         assert!(icon.bytes.starts_with(b"\xff\xd8\xff"));
@@ -2558,10 +2560,12 @@ mod tests {
         let directory = tempdir().unwrap();
         let json = directory.path().join("achievements.json");
         fs::write(&json, r#"[{"api_name":"ACH_ONE","icon":"../secret.png"}]"#).unwrap();
-        assert!(import_local_achievements(&json, "480", "english")
-            .unwrap_err()
-            .to_string()
-            .contains("must stay below"));
+        assert!(
+            import_local_achievements(&json, "480", "english")
+                .unwrap_err()
+                .to_string()
+                .contains("must stay below")
+        );
     }
 
     #[test]

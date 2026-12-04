@@ -74,7 +74,7 @@ mod ffi {
         );
         #[qinvokable]
         fn upsert_discovery_location(self: Pin<&mut KrotrekClient>, location_json: QString)
-            -> bool;
+        -> bool;
         #[qinvokable]
         fn remove_discovery_location(self: Pin<&mut KrotrekClient>, location_id: QString);
         #[qinvokable]

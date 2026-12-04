@@ -4,7 +4,7 @@ use anyhow::Result;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::process::Command;
-use tokio::time::{sleep, Duration};
+use tokio::time::{Duration, sleep};
 use tracing::{info, warn};
 use zbus::{Connection, Proxy};
 use zbus::{OwnedObjectPath, OwnedVariant, Str, Variant};

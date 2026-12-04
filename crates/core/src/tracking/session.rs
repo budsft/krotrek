@@ -276,13 +276,15 @@ mod tests {
             tracker.observe(start, 1_700_000_000, [one.clone()]),
             Some(SessionEvent::Started { .. })
         ));
-        assert!(tracker
-            .observe(
-                start + Duration::from_secs(3),
-                1_700_000_003,
-                [one.clone(), helper.clone()]
-            )
-            .is_none());
+        assert!(
+            tracker
+                .observe(
+                    start + Duration::from_secs(3),
+                    1_700_000_003,
+                    [one.clone(), helper.clone()]
+                )
+                .is_none()
+        );
         let checkpoint = tracker
             .checkpoint(start + Duration::from_secs(10), 1_700_000_010)
             .unwrap();
@@ -293,9 +295,11 @@ mod tests {
         );
 
         // Replacing one process with another keeps one union interval.
-        assert!(tracker
-            .observe(start + Duration::from_secs(12), 1_700_000_012, [helper])
-            .is_none());
+        assert!(
+            tracker
+                .observe(start + Duration::from_secs(12), 1_700_000_012, [helper])
+                .is_none()
+        );
         let completed = match tracker.observe(
             start + Duration::from_secs(15),
             1_700_000_015,
@@ -351,9 +355,11 @@ mod tests {
         let paused = tracker.pause(start + Duration::from_secs(2), 3).unwrap();
         assert_eq!(paused.duration_seconds, 2);
         assert!(tracker.is_paused());
-        assert!(tracker
-            .observe(start + Duration::from_secs(8), 9, [process.clone()])
-            .is_none());
+        assert!(
+            tracker
+                .observe(start + Duration::from_secs(8), 9, [process.clone()])
+                .is_none()
+        );
         tracker.resume();
         assert!(matches!(
             tracker.observe(start + Duration::from_secs(9), 10, [process]),

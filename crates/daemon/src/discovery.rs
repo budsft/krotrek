@@ -1,8 +1,8 @@
 //! Persistent prefix discovery, automatic metadata acquisition, and cleanup.
 
 use crate::DaemonState;
-use anyhow::{anyhow, Result};
-use krotrek_core::catalog::{persist_asset, save_catalog, CatalogError};
+use anyhow::{Result, anyhow};
+use krotrek_core::catalog::{CatalogError, persist_asset, save_catalog};
 use krotrek_core::tracking::discover_selected_roots;
 use krotrek_core::{
     DiscoveryLocation, DiscoveryMode, DiscoveryScanStatus, LibraryGameDetail, Timestamp,
@@ -263,10 +263,10 @@ impl DaemonState {
         for name in names {
             for extension in ["jpg", "png", "webp", "gif"] {
                 let path = artwork_dir.join(format!("{name}.{extension}"));
-                if let Ok(metadata) = fs::symlink_metadata(&path) {
-                    if metadata.file_type().is_file() {
-                        return Some(path);
-                    }
+                if let Ok(metadata) = fs::symlink_metadata(&path)
+                    && metadata.file_type().is_file()
+                {
+                    return Some(path);
                 }
             }
         }
@@ -941,47 +941,11 @@ fn sweep_unreferenced_files(root: &Path, directory: &Path, keep: &HashSet<PathBu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use krotrek_core::{AppPaths, Database, DiscoveryLocation};
-    use tempfile::{tempdir, TempDir};
-
-    struct Fixture {
-        state: Arc<DaemonState>,
-        root: TempDir,
-        _peer: zbus::Connection,
-    }
+    use crate::test_support::Fixture;
+    use krotrek_core::DiscoveryLocation;
+    use tempfile::tempdir;
 
     impl Fixture {
-        async fn new() -> Self {
-            let root = tempdir().unwrap();
-            let paths = AppPaths {
-                config_dir: root.path().join("config"),
-                data_dir: root.path().join("data"),
-                cache_dir: root.path().join("cache"),
-                runtime_dir: root.path().join("runtime"),
-            };
-            let (server, client) = std::os::unix::net::UnixStream::pair().unwrap();
-            let (connection, peer) = tokio::try_join!(
-                zbus::connection::Builder::unix_stream(server)
-                    .server(zbus::Guid::generate())
-                    .p2p()
-                    .build(),
-                zbus::connection::Builder::unix_stream(client).p2p().build(),
-            )
-            .unwrap();
-            let state = DaemonState::new(
-                paths,
-                Default::default(),
-                Database::open_in_memory().unwrap(),
-                connection,
-            )
-            .unwrap();
-            Self {
-                state,
-                root,
-                _peer: peer,
-            }
-        }
-
         /// A Wine prefix holding GSE save directories for `app_ids`.
         fn prefix(&self, app_ids: &[&str]) -> PathBuf {
             let prefix = self.root.path().join("prefix");
@@ -1049,19 +1013,6 @@ mod tests {
             (memory, disk)
         }
 
-        /// Replaces the configuration directory with a file so saving fails.
-        fn break_config_store(&self) {
-            let config_dir = &self.state.paths.config_dir;
-            fs::remove_dir_all(config_dir).unwrap();
-            fs::write(config_dir, b"").unwrap();
-        }
-
-        fn repair_config_store(&self, saved: &krotrek_core::AppConfig) {
-            let config_dir = &self.state.paths.config_dir;
-            fs::remove_file(config_dir).unwrap();
-            self.state.config_store.save(saved).unwrap();
-        }
-
         fn last_scan_completed(&self, location_id: Uuid) -> Option<Timestamp> {
             self.state
                 .db
@@ -1110,13 +1061,14 @@ mod tests {
         let fixture = Fixture::new().await;
         let prefix = fixture.prefix(&["480"]);
         let location_id = fixture.add_location(prefix, DiscoveryMode::Manual, &["480"]);
-        let saved = fixture.state.config_store.load().unwrap();
 
-        fixture.break_config_store();
-        assert!(fixture
-            .state
-            .restore_ignored_app(&location_id.to_string(), "480")
-            .is_err());
+        let saved = fixture.break_config_store();
+        assert!(
+            fixture
+                .state
+                .restore_ignored_app(&location_id.to_string(), "480")
+                .is_err()
+        );
         assert_eq!(
             fixture.ignored(location_id).0,
             set(&["480"]),
@@ -1124,10 +1076,12 @@ mod tests {
         );
 
         fixture.repair_config_store(&saved);
-        assert!(fixture
-            .state
-            .restore_ignored_app(&location_id.to_string(), "480")
-            .unwrap());
+        assert!(
+            fixture
+                .state
+                .restore_ignored_app(&location_id.to_string(), "480")
+                .unwrap()
+        );
         assert_eq!(fixture.ignored(location_id), (set(&[]), Some(set(&[]))));
     }
 
@@ -1143,9 +1097,8 @@ mod tests {
         };
         scan().await;
         let profile_id = fixture.state.profiles().unwrap()[0].profile.id.to_string();
-        let saved = fixture.state.config_store.load().unwrap();
 
-        fixture.break_config_store();
+        let saved = fixture.break_config_store();
         assert!(fixture.state.remove_and_ignore(&profile_id).await.is_err());
         assert_eq!(fixture.ignored(location_id).0, set(&[]));
         assert_eq!(fixture.library_app_ids(), ["480"]);

@@ -1,11 +1,11 @@
 //! Short-lived process binding and one-time installation-folder fallback.
 
 use crate::DaemonState;
-use anyhow::{anyhow, Result};
-use krotrek_core::tracking::{
-    faugus_executable_for_prefix, resolve_wine_drive_path, ProcScanner, ProcessCandidate,
-};
+use anyhow::{Result, anyhow};
 use krotrek_core::Timestamp;
+use krotrek_core::tracking::{
+    ProcScanner, ProcessCandidate, faugus_executable_for_prefix, resolve_wine_drive_path,
+};
 use krotrek_core::{BindingMethod, GameProfile, ProcessMatcher};
 use std::collections::{HashMap, VecDeque};
 use std::fs;
@@ -151,22 +151,17 @@ impl DaemonState {
                 let matcher = choose_process(profile, &profiles, &candidates)
                     .map(matcher_from_process)
                     .or_else(|| choose_prefixless_process(profile, &profiles, &candidates));
-                if let Some(matcher) = matcher {
-                    if self
+                if let Some(matcher) = matcher
+                    && self
                         .db
                         .lock()
                         .map_err(|_| anyhow!("database lock is poisoned"))?
                         .bind_profile_if_unbound(*id, &matcher, BindingMethod::RunningProcess)?
-                    {
-                        info!(profile_id = %id, executable = %matcher.executable,
+                {
+                    info!(profile_id = %id, executable = %matcher.executable,
                             "bound newly discovered game to running executable");
-                        self.notify_binding_complete(
-                            profile,
-                            &matcher,
-                            BindingMethod::RunningProcess,
-                        )
+                    self.notify_binding_complete(profile, &matcher, BindingMethod::RunningProcess)
                         .await;
-                    }
                 }
             }
             if now >= *deadline
@@ -716,37 +711,43 @@ mod tests {
             Some(2)
         );
         assert!(choose_process(&game, &profiles, &[helper]).is_none());
-        assert!(choose_process(
-            &game,
-            &profiles,
-            &[
-                candidate(2, "One.exe", prefix),
-                candidate(3, "Two.exe", prefix)
-            ]
-        )
-        .is_none());
+        assert!(
+            choose_process(
+                &game,
+                &profiles,
+                &[
+                    candidate(2, "One.exe", prefix),
+                    candidate(3, "Two.exe", prefix)
+                ]
+            )
+            .is_none()
+        );
         let second = StoredProfile {
             profile: profile("Another Game", prefix),
             initial_scan_done: false,
         };
-        assert!(choose_process(
-            &game,
-            &[profiles[0].clone(), second],
-            &[candidate(4, "Unrelated.exe", prefix)]
-        )
-        .is_none());
-        assert!(choose_process(
-            &game,
-            &[
-                profiles[0].clone(),
-                StoredProfile {
-                    profile: profile("Another Game", prefix),
-                    initial_scan_done: false,
-                },
-            ],
-            &[candidate(5, "game.exe", prefix)]
-        )
-        .is_none());
+        assert!(
+            choose_process(
+                &game,
+                &[profiles[0].clone(), second],
+                &[candidate(4, "Unrelated.exe", prefix)]
+            )
+            .is_none()
+        );
+        assert!(
+            choose_process(
+                &game,
+                &[
+                    profiles[0].clone(),
+                    StoredProfile {
+                        profile: profile("Another Game", prefix),
+                        initial_scan_done: false,
+                    },
+                ],
+                &[candidate(5, "game.exe", prefix)]
+            )
+            .is_none()
+        );
     }
 
     #[test]

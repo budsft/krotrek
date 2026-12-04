@@ -1,0 +1,70 @@
+# Formatting, lints, tests, and a dependency audit for every pull request and
+# every push to main.
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  # A new push to a pull request supersedes its running checks; runs on main
+  # always finish so they can save the shared cache.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  # No debug info: faster builds and a much smaller cache. The test profile
+  # inherits this from dev.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  rust:
+    name: fmt, clippy, test
+    runs-on: ubuntu-latest
+    # The Release workflow builds the Debian package on the same image, so the
+    # Qt and Kirigami build dependencies match.
+    container: debian:trixie
+    timeout-minutes: 60
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git zstd g++ make mold pkg-config rustup \
+            qt6-base-dev qt6-declarative-dev qt6-tools-dev-tools qml6-module-org-kde-kirigami \
+            qml6-module-qtquick-controls qml6-module-qtquick-dialogs qml6-module-qtquick-layouts
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+      # Caches the Cargo registry and target directory. Only main saves; pull
+      # requests restore main's cache without evicting it.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Check formatting
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --workspace --locked
+
+  audit:
+    name: cargo audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      # Fails on vulnerabilities; unmaintained and yanked crates are reported
+      # as warnings.
+      - name: Audit dependencies
+        run: cargo audit

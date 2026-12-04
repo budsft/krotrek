@@ -1,3 +1,4 @@
+use crate::Timestamp;
 use crate::catalog::{AchievementCatalog, CatalogCompleteness};
 use crate::models::{
     AchievementObservation, AchievementParserKind, AchievementUnlock, ActiveSession, BindingMethod,
@@ -5,10 +6,9 @@ use crate::models::{
     LibraryGameDetail, LibraryGameSummary, LibrarySourceStatus, SourceHealth, SteamAppId,
     SyncAchievement, SyncSession, SyncState, SyncStatus,
 };
-use crate::Timestamp;
 use rusqlite::{
-    params, params_from_iter, Connection, ErrorCode, OptionalExtension, Transaction,
-    TransactionBehavior,
+    Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
+    params_from_iter,
 };
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -728,10 +728,10 @@ impl Database {
             if state == "blocked" || state == "synced" {
                 continue;
             }
-            if let Some(next_attempt_at) = next_attempt_at {
-                if parse_timestamp(&next_attempt_at)? > now {
-                    continue;
-                }
+            if let Some(next_attempt_at) = next_attempt_at
+                && parse_timestamp(&next_attempt_at)? > now
+            {
+                continue;
             }
             let catalog: AchievementCatalog = serde_json::from_str(&json).map_err(|error| {
                 DatabaseError::Profile(format!("stored catalog is invalid: {error}"))
@@ -778,10 +778,10 @@ impl Database {
             if state == "blocked" || state == "synced" {
                 continue;
             }
-            if let Some(next_attempt_at) = next_attempt_at {
-                if parse_timestamp(&next_attempt_at)? > now {
-                    continue;
-                }
+            if let Some(next_attempt_at) = next_attempt_at
+                && parse_timestamp(&next_attempt_at)? > now
+            {
+                continue;
             }
             pending.push(PendingAsset {
                 sha256,
@@ -2122,7 +2122,7 @@ impl Database {
                     _ => {
                         return Err(DatabaseError::Profile(format!(
                             "invalid sync state {state}"
-                        )))
+                        )));
                     }
                 },
                 next.map(|value| parse_timestamp(&value)).transpose()?,
@@ -3401,10 +3401,12 @@ mod tests {
                 "LOCKED_FALLBACK",
             ]
         );
-        assert!(!detail
-            .achievement_keys
-            .iter()
-            .any(|key| key == "CROSS_GAME"));
+        assert!(
+            !detail
+                .achievement_keys
+                .iter()
+                .any(|key| key == "CROSS_GAME")
+        );
         let achievement = |key: &str| {
             detail
                 .achievements
@@ -3500,8 +3502,8 @@ mod tests {
         let profile = profile();
         db.upsert_profile(&profile).unwrap();
         let now = Timestamp::now();
-        assert!(db
-            .record_achievement_snapshot(
+        assert!(
+            db.record_achievement_snapshot(
                 profile.id,
                 &[AchievementObservation {
                     achievement_key: "LATER".into(),
@@ -3510,7 +3512,8 @@ mod tests {
                 }],
             )
             .unwrap()
-            .is_empty());
+            .is_empty()
+        );
         let unlocks = db
             .record_achievement_snapshot(
                 profile.id,
@@ -3520,10 +3523,11 @@ mod tests {
         assert_eq!(unlocks.len(), 1);
 
         let active = db.begin_session(profile.id, "480", now).unwrap();
-        assert!(db
-            .close_session(active.session_id, 0, now)
-            .unwrap()
-            .is_none());
+        assert!(
+            db.close_session(active.session_id, 0, now)
+                .unwrap()
+                .is_none()
+        );
         assert!(db.active_sessions().unwrap().is_empty());
     }
 
@@ -3533,13 +3537,14 @@ mod tests {
         let profile = profile();
         db.upsert_profile(&profile).unwrap();
         let unlock_time = Timestamp::parse_rfc3339("2026-09-09T00:00:00Z").unwrap();
-        assert!(db
-            .record_achievement_snapshot(
+        assert!(
+            db.record_achievement_snapshot(
                 profile.id,
                 &[AchievementObservation::unlocked("FIRST", Some(unlock_time))],
             )
             .unwrap()
-            .is_empty());
+            .is_empty()
+        );
         let later = unlock_time + time::Duration::hours(1);
         assert_eq!(
             db.record_achievement_snapshot(
@@ -3552,8 +3557,8 @@ mod tests {
         );
         // A locked parser snapshot cannot relock FIRST, and an older unlock
         // timestamp wins when the source learns it later.
-        assert!(db
-            .record_achievement_snapshot(
+        assert!(
+            db.record_achievement_snapshot(
                 profile.id,
                 &[
                     AchievementObservation {
@@ -3568,7 +3573,8 @@ mod tests {
                 ],
             )
             .unwrap()
-            .is_empty());
+            .is_empty()
+        );
         let batch = db.pending_batch("480", 100, 100).unwrap().unwrap();
         assert_eq!(batch.payload.achievements.len(), 2);
         assert_eq!(batch.payload.achievements[0].achievement_key, "FIRST");
@@ -3840,9 +3846,10 @@ mod tests {
             db.profile_discovery_locations(profile_id).unwrap(),
             vec![location]
         );
-        assert!(db
-            .remove_game(profile_id, Path::new("/tmp/removed-game-480"))
-            .unwrap());
+        assert!(
+            db.remove_game(profile_id, Path::new("/tmp/removed-game-480"))
+                .unwrap()
+        );
 
         let mut readded = GameProfile::new(
             "480",
@@ -3854,10 +3861,11 @@ mod tests {
         readded.id = profile_id;
         db.upsert_profile(&readded).unwrap();
 
-        assert!(db
-            .profile_discovery_locations(profile_id)
-            .unwrap()
-            .is_empty());
+        assert!(
+            db.profile_discovery_locations(profile_id)
+                .unwrap()
+                .is_empty()
+        );
         let detail = db.library_detail(profile_id).unwrap().unwrap();
         assert_eq!(detail.profile.effective_sources().len(), 1);
         assert_eq!(detail.sources.len(), 1);
@@ -3931,10 +3939,11 @@ mod tests {
         );
 
         db.retain_discovery_locations(&[]).unwrap();
-        assert!(db
-            .profile_discovery_locations(profile_id)
-            .unwrap()
-            .is_empty());
+        assert!(
+            db.profile_discovery_locations(profile_id)
+                .unwrap()
+                .is_empty()
+        );
         assert!(db.discovery_scan_statuses().unwrap().is_empty());
         let retained = db.profile(profile_id).unwrap().unwrap();
         assert_eq!(retained.profile.effective_sources().len(), 1);
@@ -4003,20 +4012,22 @@ mod tests {
 
         db.remove_game(first.id, &root.path().join("games/480"))
             .unwrap();
-        assert!(db
-            .pending_cleanup_paths()
-            .unwrap()
-            .iter()
-            .all(|(_, path)| path != &asset_path));
+        assert!(
+            db.pending_cleanup_paths()
+                .unwrap()
+                .iter()
+                .all(|(_, path)| path != &asset_path)
+        );
         assert!(db.known_asset_paths().unwrap().contains(&asset_path));
 
         db.remove_game(second.id, &root.path().join("games/481"))
             .unwrap();
-        assert!(db
-            .pending_cleanup_paths()
-            .unwrap()
-            .iter()
-            .any(|(_, path)| path == &asset_path));
+        assert!(
+            db.pending_cleanup_paths()
+                .unwrap()
+                .iter()
+                .any(|(_, path)| path == &asset_path)
+        );
         assert!(!db.known_asset_paths().unwrap().contains(&asset_path));
     }
 
@@ -4086,13 +4097,14 @@ mod tests {
             db.library_detail(id).unwrap().unwrap().binding_method,
             Some(BindingMethod::ChosenProcess)
         );
-        assert!(!db
-            .bind_profile_if_unbound(
+        assert!(
+            !db.bind_profile_if_unbound(
                 id,
                 &ProcessMatcher::new("auto.exe"),
                 BindingMethod::RunningProcess
             )
-            .unwrap());
+            .unwrap()
+        );
         assert_eq!(
             db.profile(id).unwrap().unwrap().profile.matchers,
             vec![manual]
@@ -4110,20 +4122,22 @@ mod tests {
         {
             let mut db = Database::open(&path).unwrap();
             db.upsert_profile(&game).unwrap();
-            assert!(db
-                .bind_profile_if_unbound(
+            assert!(
+                db.bind_profile_if_unbound(
                     game.id,
                     &ProcessMatcher::new("game.exe"),
                     BindingMethod::FaugusLauncher
                 )
-                .unwrap());
-            assert!(!db
-                .bind_profile_if_unbound(
+                .unwrap()
+            );
+            assert!(
+                !db.bind_profile_if_unbound(
                     game.id,
                     &ProcessMatcher::new("other.exe"),
                     BindingMethod::RunningProcess
                 )
-                .unwrap());
+                .unwrap()
+            );
             assert_eq!(
                 db.library_detail(game.id).unwrap().unwrap().binding_method,
                 Some(BindingMethod::FaugusLauncher)
