@@ -369,10 +369,10 @@ fn command_line_suffix(command_line: &[String], wine_executable: Option<&str>) -
     if command_line.is_empty() {
         return String::new();
     }
-    if let Some(wine_executable) = wine_executable {
-        if let Some(index) = command_line.iter().position(|arg| arg == wine_executable) {
-            return command_line[index + 1..].join(" ");
-        }
+    if let Some(wine_executable) = wine_executable
+        && let Some(index) = command_line.iter().position(|arg| arg == wine_executable)
+    {
+        return command_line[index + 1..].join(" ");
     }
     command_line[1..].join(" ")
 }
@@ -385,10 +385,10 @@ fn read_wine_prefix(
     if let Ok(environ) = fs::read(process_dir.join("environ")) {
         for entry in environ.split(|byte| *byte == 0) {
             let entry = String::from_utf8_lossy(entry);
-            if let Some(prefix) = entry.strip_prefix("WINEPREFIX=") {
-                if !prefix.is_empty() {
-                    return Some(PathBuf::from(prefix));
-                }
+            if let Some(prefix) = entry.strip_prefix("WINEPREFIX=")
+                && !prefix.is_empty()
+            {
+                return Some(PathBuf::from(prefix));
             }
         }
     }
@@ -755,9 +755,11 @@ mod tests {
             PathBuf::from("deadcells.exe")
         );
         assert_eq!(candidates[0].wine_prefix, None);
-        assert!(ProcessMatcher::new("deadcells.exe")
-            .matches(&candidates[0])
-            .is_some());
+        assert!(
+            ProcessMatcher::new("deadcells.exe")
+                .matches(&candidates[0])
+                .is_some()
+        );
         fs::remove_dir_all(root).unwrap();
     }
 

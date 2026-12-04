@@ -1,9 +1,9 @@
 use crate::notifications::Notifier;
-use anyhow::{anyhow, Result};
-use krotrek_core::catalog::{is_valid_persisted_asset, persist_asset, CatalogFetcher};
+use anyhow::{Result, anyhow};
+use krotrek_core::Timestamp;
+use krotrek_core::catalog::{CatalogFetcher, is_valid_persisted_asset, persist_asset};
 use krotrek_core::credentials;
 use krotrek_core::tracking::AchievementDefinition;
-use krotrek_core::Timestamp;
 use krotrek_core::{
     AchievementObservation, AchievementUnlock, AppConfig, AppPaths, BindingMethod, ConfigStore,
     Database, GameProfile, ProcessMatcher, SyncClient, SyncError, SyncState, SyncStatus,
@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
     Arc, Mutex, RwLock,
+    atomic::{AtomicBool, Ordering},
 };
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tracing::{debug, info, warn};
@@ -576,10 +576,10 @@ impl DaemonState {
                 return Some(icon.to_owned());
             }
         }
-        if let Some((sha256, path, _)) = &stored {
-            if is_valid_persisted_asset(path, sha256) {
-                return Some(path.to_string_lossy().into_owned());
-            }
+        if let Some((sha256, path, _)) = &stored
+            && is_valid_persisted_asset(path, sha256)
+        {
+            return Some(path.to_string_lossy().into_owned());
         }
         let source_url = icon
             .filter(|value| url::Url::parse(value).is_ok())

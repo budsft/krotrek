@@ -11,18 +11,18 @@ mod process;
 mod session;
 
 pub use achievements::{
-    parse_achievement_file, parse_achievement_snapshot, parse_definition_file, parse_definitions,
     AchievementDefinition, AchievementObservation, AchievementParser, AchievementSnapshot,
-    ParseError,
+    ParseError, parse_achievement_file, parse_achievement_snapshot, parse_definition_file,
+    parse_definitions,
 };
 pub use discovery::{
+    AchievementSource, DiscoveredSource, DiscoveryIssue, DiscoveryReport, ParserKind,
     discover_selected_context, discover_selected_root, discover_selected_roots,
-    faugus_executable_for_prefix, AchievementSource, DiscoveredSource, DiscoveryIssue,
-    DiscoveryReport, ParserKind,
+    faugus_executable_for_prefix,
 };
 pub use process::{
-    resolve_wine_drive_path, ProcScanner, ProcessCandidate, ProcessIdentity, ProcessMatcher,
-    ProcessScanError,
+    ProcScanner, ProcessCandidate, ProcessIdentity, ProcessMatcher, ProcessScanError,
+    resolve_wine_drive_path,
 };
 pub use session::{
     CompletedSession, OpenSessionCheckpoint, SessionEvent, SessionTracker, SessionTrackerState,

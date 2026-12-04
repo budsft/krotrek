@@ -294,12 +294,12 @@ pub fn validate_api_url(value: &str, allow_insecure_http: bool) -> Result<Url, C
             return Err(ConfigError::InvalidApiUrl(
                 "HTTP is allowed only for an explicitly enabled loopback development server"
                     .to_owned(),
-            ))
+            ));
         }
         scheme => {
             return Err(ConfigError::InvalidApiUrl(format!(
                 "unsupported URL scheme: {scheme}"
-            )))
+            )));
         }
     }
     Ok(parsed)
@@ -558,10 +558,12 @@ mod tests {
             .save_fallback_token("https://krollect.example", &"t".repeat(32))
             .unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), "x");
-        assert!(!fs::symlink_metadata(&path)
-            .unwrap()
-            .file_type()
-            .is_symlink());
+        assert!(
+            !fs::symlink_metadata(&path)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
     }
 
     #[test]

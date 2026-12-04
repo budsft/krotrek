@@ -213,10 +213,10 @@ fn discover_selected_context_with_home(
         let Some(prefix) = candidate.wine_prefix.as_deref() else {
             continue;
         };
-        if path_is_within(&candidate.executable_path, &selected) {
-            if let Some(prefix) = canonical_wine_prefix(prefix) {
-                push_unique_path(&mut roots, prefix);
-            }
+        if path_is_within(&candidate.executable_path, &selected)
+            && let Some(prefix) = canonical_wine_prefix(prefix)
+        {
+            push_unique_path(&mut roots, prefix);
         }
     }
     if let Some(home) = home {
@@ -340,10 +340,10 @@ fn faugus_prefixes_for_selection(home: &Path, selected: &Path) -> Vec<PathBuf> {
             continue;
         };
         for game in games {
-            if path_is_within(&game.path, selected) {
-                if let Some(prefix) = canonical_wine_prefix(&game.prefix) {
-                    push_unique_path(&mut prefixes, prefix);
-                }
+            if path_is_within(&game.path, selected)
+                && let Some(prefix) = canonical_wine_prefix(&game.prefix)
+            {
+                push_unique_path(&mut prefixes, prefix);
             }
         }
     }
@@ -508,10 +508,10 @@ fn walk_selected_root(
 
     // A selected root can itself be the app-id directory.  This is useful
     // when a user picks a single save folder in a file chooser.
-    if depth == 0 {
-        if let Some(candidate) = direct_app_directory(dir, budget) {
-            found.extend(candidate);
-        }
+    if depth == 0
+        && let Some(candidate) = direct_app_directory(dir, budget)
+    {
+        found.extend(candidate);
     }
 
     let Ok(entries) = fs::read_dir(dir) else {
@@ -754,10 +754,12 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].app_id, "588650");
         assert!(!found[0].runtime_exists);
-        assert!(found[0]
-            .source
-            .runtime_path
-            .ends_with("GSE Saves/588650/achievements.json"));
+        assert!(
+            found[0]
+                .source
+                .runtime_path
+                .ends_with("GSE Saves/588650/achievements.json")
+        );
         fs::remove_dir_all(prefix).unwrap();
     }
 
@@ -853,9 +855,11 @@ mod tests {
         assert_eq!(report.sources.len(), 1);
         assert_eq!(report.sources[0].app_id, "588650");
         assert!(!report.sources[0].runtime_exists);
-        assert!(report
-            .searched_roots
-            .contains(&fs::canonicalize(&prefix).unwrap()));
+        assert!(
+            report
+                .searched_roots
+                .contains(&fs::canonicalize(&prefix).unwrap())
+        );
         fs::remove_dir_all(home).unwrap();
     }
 

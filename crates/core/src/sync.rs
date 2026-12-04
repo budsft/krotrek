@@ -1,8 +1,8 @@
+use crate::Timestamp;
 use crate::catalog::CatalogCompleteness;
-use crate::config::{validate_api_url, ConfigError};
+use crate::config::{ConfigError, validate_api_url};
 use crate::db::{Database, DatabaseError, PendingBatch, PendingCatalog};
 use crate::models::GameProgressSync;
-use crate::Timestamp;
 use futures_util::StreamExt;
 use reqwest::StatusCode;
 use serde::de::DeserializeOwned;
@@ -762,7 +762,8 @@ mod tests {
                 }
             }
             let response = format!(
-                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{extra_headers}\r\n{body}", body.len()
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{extra_headers}\r\n{body}",
+                body.len()
             );
             stream.write_all(response.as_bytes()).await.unwrap();
             String::from_utf8(request).unwrap()
@@ -873,12 +874,14 @@ mod tests {
             client.sync_pending(&database).await.unwrap(),
             SyncOutcome::default()
         );
-        assert!(database
-            .lock()
-            .unwrap()
-            .last_krollect_contact(client.endpoint().as_str())
-            .unwrap()
-            .is_none());
+        assert!(
+            database
+                .lock()
+                .unwrap()
+                .last_krollect_contact(client.endpoint().as_str())
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[tokio::test]

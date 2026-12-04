@@ -1,5 +1,5 @@
 use krotrek_core::emulator_inspection::{
-    inspect_target, inspect_target_with_limits, EmulatorFamily, InspectionError, ScanLimits,
+    EmulatorFamily, InspectionError, ScanLimits, inspect_target, inspect_target_with_limits,
 };
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -60,14 +60,18 @@ fn recognizes_codex_and_rune_without_writing_to_the_game() {
 
     let inspection = inspect_target(game.path()).unwrap();
     assert!(inspection.ambiguous);
-    assert!(inspection
-        .candidates
-        .iter()
-        .any(|candidate| candidate.family == EmulatorFamily::Codex));
-    assert!(inspection
-        .candidates
-        .iter()
-        .any(|candidate| candidate.family == EmulatorFamily::Rune));
+    assert!(
+        inspection
+            .candidates
+            .iter()
+            .any(|candidate| candidate.family == EmulatorFamily::Codex)
+    );
+    assert!(
+        inspection
+            .candidates
+            .iter()
+            .any(|candidate| candidate.family == EmulatorFamily::Rune)
+    );
 
     let limited = inspect_target_with_limits(
         game.path(),

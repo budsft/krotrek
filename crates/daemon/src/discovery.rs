@@ -1,8 +1,8 @@
 //! Persistent prefix discovery, automatic metadata acquisition, and cleanup.
 
 use crate::DaemonState;
-use anyhow::{anyhow, Result};
-use krotrek_core::catalog::{persist_asset, save_catalog, CatalogError};
+use anyhow::{Result, anyhow};
+use krotrek_core::catalog::{CatalogError, persist_asset, save_catalog};
 use krotrek_core::tracking::discover_selected_roots;
 use krotrek_core::{
     DiscoveryLocation, DiscoveryMode, DiscoveryScanStatus, LibraryGameDetail, Timestamp,
@@ -263,10 +263,10 @@ impl DaemonState {
         for name in names {
             for extension in ["jpg", "png", "webp", "gif"] {
                 let path = artwork_dir.join(format!("{name}.{extension}"));
-                if let Ok(metadata) = fs::symlink_metadata(&path) {
-                    if metadata.file_type().is_file() {
-                        return Some(path);
-                    }
+                if let Ok(metadata) = fs::symlink_metadata(&path)
+                    && metadata.file_type().is_file()
+                {
+                    return Some(path);
                 }
             }
         }
@@ -942,7 +942,7 @@ fn sweep_unreferenced_files(root: &Path, directory: &Path, keep: &HashSet<PathBu
 mod tests {
     use super::*;
     use krotrek_core::{AppPaths, Database, DiscoveryLocation};
-    use tempfile::{tempdir, TempDir};
+    use tempfile::{TempDir, tempdir};
 
     struct Fixture {
         state: Arc<DaemonState>,
@@ -1113,10 +1113,12 @@ mod tests {
         let saved = fixture.state.config_store.load().unwrap();
 
         fixture.break_config_store();
-        assert!(fixture
-            .state
-            .restore_ignored_app(&location_id.to_string(), "480")
-            .is_err());
+        assert!(
+            fixture
+                .state
+                .restore_ignored_app(&location_id.to_string(), "480")
+                .is_err()
+        );
         assert_eq!(
             fixture.ignored(location_id).0,
             set(&["480"]),
@@ -1124,10 +1126,12 @@ mod tests {
         );
 
         fixture.repair_config_store(&saved);
-        assert!(fixture
-            .state
-            .restore_ignored_app(&location_id.to_string(), "480")
-            .unwrap());
+        assert!(
+            fixture
+                .state
+                .restore_ignored_app(&location_id.to_string(), "480")
+                .unwrap()
+        );
         assert_eq!(fixture.ignored(location_id), (set(&[]), Some(set(&[]))));
     }
 

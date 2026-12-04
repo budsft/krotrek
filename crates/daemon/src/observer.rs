@@ -7,18 +7,17 @@
 //! or overflowed events.
 
 use anyhow::Result;
-use krotrek_core::tracking::{
-    parse_achievement_file, parse_definition_file,
-    AchievementObservation as ParsedAchievementObservation, AchievementParser, ParseError,
-    ProcScanner, SessionEvent, SessionTracker,
-};
 use krotrek_core::Timestamp;
+use krotrek_core::tracking::{
+    AchievementObservation as ParsedAchievementObservation, AchievementParser, ParseError,
+    ProcScanner, SessionEvent, SessionTracker, parse_achievement_file, parse_definition_file,
+};
 use krotrek_core::{AchievementObservation, AchievementParserKind, SourceHealth, StoredProfile};
 use notify::{Config, RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 use uuid::Uuid;
@@ -114,14 +113,13 @@ impl Observer {
                     {
                         warn!(error = %error, "could not persist session closed by profile change");
                     }
-                } else if let Some(session_id) = session_id {
-                    if let Err(error) = self
+                } else if let Some(session_id) = session_id
+                    && let Err(error) = self
                         .state
                         .session_finished(session_id, 0, Timestamp::now())
                         .await
-                    {
-                        warn!(error = %error, "could not discard zero-second session closed by profile change");
-                    }
+                {
+                    warn!(error = %error, "could not discard zero-second session closed by profile change");
                 }
             }
         }
@@ -151,14 +149,13 @@ impl Observer {
                     {
                         warn!(error = %error, "could not close session after app-id profile change");
                     }
-                } else if let Some(session_id) = session_id {
-                    if let Err(error) = self
+                } else if let Some(session_id) = session_id
+                    && let Err(error) = self
                         .state
                         .session_finished(session_id, 0, unix_to_utc(observed_at))
                         .await
-                    {
-                        warn!(error = %error, "could not discard zero-second session after app-id profile change");
-                    }
+                {
+                    warn!(error = %error, "could not discard zero-second session after app-id profile change");
                 }
                 *tracker = SessionTracker::new(profile.app_id.clone());
             }
@@ -178,14 +175,13 @@ impl Observer {
                         {
                             warn!(error = %error, "could not persist paused session");
                         }
-                    } else if let Some(session_id) = session_id {
-                        if let Err(error) = self
+                    } else if let Some(session_id) = session_id
+                        && let Err(error) = self
                             .state
                             .session_finished(session_id, 0, unix_to_utc(observed_at))
                             .await
-                        {
-                            warn!(error = %error, "could not discard zero-second paused session");
-                        }
+                    {
+                        warn!(error = %error, "could not discard zero-second paused session");
                     }
                 }
                 continue;
@@ -210,14 +206,13 @@ impl Observer {
             let identities = candidates.into_iter().map(|candidate| candidate.identity);
             let session_before = tracker.active_session_id();
             let Some(event) = tracker.observe(now, observed_at, identities) else {
-                if let Some(session_id) = session_before.filter(|_| !tracker.is_active()) {
-                    if let Err(error) = self
+                if let Some(session_id) = session_before.filter(|_| !tracker.is_active())
+                    && let Err(error) = self
                         .state
                         .session_finished(session_id, 0, unix_to_utc(observed_at))
                         .await
-                    {
-                        warn!(error = %error, "could not discard zero-second completed session");
-                    }
+                {
+                    warn!(error = %error, "could not discard zero-second completed session");
                 }
                 continue;
             };
@@ -267,14 +262,14 @@ impl Observer {
             self.last_checkpoint = now;
             let checkpoint_at = Timestamp::now();
             for tracker in self.trackers.values_mut() {
-                if let Some(checkpoint) = tracker.checkpoint(now, checkpoint_at.unix_timestamp()) {
-                    if let Err(error) = self.state.session_checkpoint(
+                if let Some(checkpoint) = tracker.checkpoint(now, checkpoint_at.unix_timestamp())
+                    && let Err(error) = self.state.session_checkpoint(
                         checkpoint.session_id,
                         checkpoint.duration_seconds(),
                         checkpoint_at,
-                    ) {
-                        warn!(error = %error, "could not persist active session checkpoint");
-                    }
+                    )
+                {
+                    warn!(error = %error, "could not persist active session checkpoint");
                 }
             }
         }
@@ -436,10 +431,10 @@ impl Observer {
         // files remain unbaselined and will still be ingested silently after
         // they become a trustworthy complete snapshot.
         if !stored.initial_scan_done && !sources.is_empty() && missing_sources == sources.len() {
-            if let Ok(mut database) = self.state.database().lock() {
-                if let Err(error) = database.mark_initial_scan_done(profile.id) {
-                    warn!(error = %error, app_id = %profile.app_id, "could not record empty achievement baseline");
-                }
+            if let Ok(mut database) = self.state.database().lock()
+                && let Err(error) = database.mark_initial_scan_done(profile.id)
+            {
+                warn!(error = %error, app_id = %profile.app_id, "could not record empty achievement baseline");
             }
             return;
         }
@@ -661,9 +656,11 @@ mod tests {
         watcher
             .dirty
             .insert(PathBuf::from("/tmp/achievements.json"), start);
-        assert!(watcher
-            .due_paths(start + Duration::from_millis(100))
-            .is_empty());
+        assert!(
+            watcher
+                .due_paths(start + Duration::from_millis(100))
+                .is_empty()
+        );
         assert_eq!(
             watcher.due_paths(start + Duration::from_millis(500)),
             vec![PathBuf::from("/tmp/achievements.json")]

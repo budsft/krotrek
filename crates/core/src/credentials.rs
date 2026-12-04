@@ -15,7 +15,7 @@ use keyring_core::{CredentialStore, Entry, Error as KeyringError};
 use tracing::warn;
 use url::Url;
 
-use crate::config::{validate_api_token, ConfigError, ConfigStore};
+use crate::config::{ConfigError, ConfigStore, validate_api_token};
 
 const SERVICE: &str = "krotrek";
 const ACCOUNT_PREFIX: &str = "krollect-api-token";

@@ -2,7 +2,7 @@ use anyhow::Result;
 use krotrek_core::Timestamp;
 use krotrek_core::{AppPaths, ConfigStore, Database};
 use krotrekd::{
-    dbus::{DbusApi, BUS_NAME, OBJECT_PATH},
+    dbus::{BUS_NAME, DbusApi, OBJECT_PATH},
     observer::Observer,
     state::DaemonState,
     tray::TrayItem,

@@ -5,7 +5,7 @@
 //! seconds in groups of 3, 6, or 9 digits, omitted when zero). JSON uses the same
 //! digits with a `Z` suffix.
 
-use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use std::fmt::{self, Write as _};
 use std::ops::{Add, Sub};
 use time::format_description::well_known::Rfc3339;
