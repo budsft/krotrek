@@ -311,13 +311,8 @@ impl DaemonState {
     }
 
     pub fn set_paused(&self, paused: bool) -> Result<()> {
+        self.update_config(|config| config.paused = paused)?;
         self.paused.store(paused, Ordering::Relaxed);
-        let mut config = self
-            .config
-            .write()
-            .map_err(|_| anyhow!("configuration lock is poisoned"))?;
-        config.paused = paused;
-        self.config_store.save(&config)?;
         if !paused {
             self.sync_wakeup.notify_one();
         }
@@ -383,22 +378,24 @@ impl DaemonState {
     }
 
     pub fn set_notifications_enabled(&self, enabled: bool) -> Result<()> {
-        let mut config = self
-            .config
-            .write()
-            .map_err(|_| anyhow!("configuration lock is poisoned"))?;
-        config.notifications_enabled = enabled;
-        self.config_store.save(&config)?;
-        Ok(())
+        self.update_config(|config| config.notifications_enabled = enabled)
     }
 
     pub fn mark_onboarding_complete(&self) -> Result<()> {
+        self.update_config(|config| config.onboarding_complete = true)
+    }
+
+    /// Saves an edited copy of the configuration and publishes it only after
+    /// the save succeeds, so a failed save changes nothing.
+    fn update_config(&self, edit: impl FnOnce(&mut AppConfig)) -> Result<()> {
         let mut config = self
             .config
             .write()
             .map_err(|_| anyhow!("configuration lock is poisoned"))?;
-        config.onboarding_complete = true;
-        self.config_store.save(&config)?;
+        let mut next = config.clone();
+        edit(&mut next);
+        self.config_store.save(&next)?;
+        *config = next;
         Ok(())
     }
 
@@ -784,6 +781,184 @@ fn make_sync_client(config_store: &ConfigStore, config: &AppConfig) -> Option<Sy
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::Fixture;
+    use krotrek_core::AchievementParserKind;
+
+    fn add_profile(fixture: &Fixture, app_id: &str) -> GameProfile {
+        let profile = GameProfile::new(
+            app_id,
+            "Spacewar",
+            AchievementParserKind::GoldbergJson,
+            fixture.root.path().join("achievements.json"),
+        )
+        .unwrap();
+        fixture
+            .state
+            .upsert_profile_json(&serde_json::to_string(&profile).unwrap())
+            .unwrap();
+        profile
+    }
+
+    fn at(value: &str) -> Timestamp {
+        Timestamp::parse_rfc3339(value).unwrap()
+    }
+
+    #[tokio::test]
+    async fn sessions_are_tracked_until_finished_and_queued_for_sync() {
+        let fixture = Fixture::new().await;
+        let profile = add_profile(&fixture, "480");
+        let state = &fixture.state;
+
+        let session_id = state
+            .session_started(profile.id, "480", at("2026-09-09T00:00:00Z"))
+            .unwrap();
+        assert_eq!(state.status().unwrap().active_sessions, 1);
+        state
+            .session_checkpoint(session_id, 15, at("2026-09-09T00:00:15Z"))
+            .unwrap();
+
+        // No sync client is configured, so finishing makes no network request.
+        state
+            .session_finished(session_id, 30, at("2026-09-09T00:00:30Z"))
+            .await
+            .unwrap();
+        let status = state.status().unwrap();
+        assert_eq!(status.active_sessions, 0);
+        assert_eq!(status.sync.pending_sessions, 1);
+        assert!(!status.configured);
+    }
+
+    #[tokio::test]
+    async fn sessions_left_open_by_a_restart_are_recovered() {
+        let fixture = Fixture::new().await;
+        let profile = add_profile(&fixture, "480");
+        let state = &fixture.state;
+        let session_id = state
+            .session_started(profile.id, "480", at("2026-09-09T00:00:00Z"))
+            .unwrap();
+        state
+            .session_checkpoint(session_id, 60, at("2026-09-09T00:01:00Z"))
+            .unwrap();
+
+        assert_eq!(
+            state.recover_sessions(at("2026-09-09T05:00:00Z")).unwrap(),
+            1
+        );
+        let status = state.status().unwrap();
+        assert_eq!(status.active_sessions, 0);
+        assert_eq!(status.sync.pending_sessions, 1);
+        assert_eq!(
+            state.recover_sessions(at("2026-09-09T06:00:00Z")).unwrap(),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn achievement_snapshots_report_only_new_unlocks_after_the_baseline() {
+        let fixture = Fixture::new().await;
+        let profile = add_profile(&fixture, "480");
+        let state = &fixture.state;
+        // The database reports unlocks only for profiles with notifications
+        // on. Turn them off globally: nothing serves notification calls on the
+        // fixture's D-Bus peer.
+        state.set_notifications_enabled(false).unwrap();
+        let snapshot = |unlocked: &[&str]| {
+            ["ONE", "TWO"]
+                .into_iter()
+                .map(|key| AchievementObservation {
+                    achievement_key: key.to_owned(),
+                    unlocked: unlocked.contains(&key),
+                    unlocked_at: None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let record = |observations: Vec<AchievementObservation>| async move {
+            state
+                .achievement_snapshot(
+                    profile.id,
+                    "Spacewar",
+                    profile.notifications_enabled,
+                    &observations,
+                    &BTreeMap::new(),
+                )
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|unlock| unlock.achievement_key)
+                .collect::<Vec<_>>()
+        };
+
+        assert!(
+            record(snapshot(&["ONE"])).await.is_empty(),
+            "the first scan is a silent baseline"
+        );
+        assert_eq!(record(snapshot(&["ONE", "TWO"])).await, ["TWO"]);
+        assert!(record(snapshot(&["ONE", "TWO"])).await.is_empty());
+        // A locked observation never relocks an unlocked achievement.
+        assert!(record(snapshot(&[])).await.is_empty());
+        assert_eq!(state.status().unwrap().sync.pending_achievements, 2);
+    }
+
+    #[tokio::test]
+    async fn config_setters_change_nothing_when_the_config_cannot_be_saved() {
+        let fixture = Fixture::new().await;
+        let state = &fixture.state;
+        let saved = fixture.break_config_store();
+
+        assert!(state.set_paused(true).is_err());
+        assert!(!state.is_paused());
+        assert!(state.set_notifications_enabled(false).is_err());
+        assert!(state.mark_onboarding_complete().is_err());
+        let memory = fixture.memory_config();
+        assert!(!memory.paused);
+        assert!(memory.notifications_enabled);
+        assert!(!memory.onboarding_complete);
+
+        fixture.repair_config_store(&saved);
+        state.set_paused(true).unwrap();
+        state.set_notifications_enabled(false).unwrap();
+        state.mark_onboarding_complete().unwrap();
+        assert!(state.is_paused() && state.status().unwrap().paused);
+        for config in [fixture.memory_config(), fixture.saved_config()] {
+            assert!(config.paused);
+            assert!(!config.notifications_enabled);
+            assert!(config.onboarding_complete);
+        }
+        state.set_paused(false).unwrap();
+        assert!(!state.is_paused() && !fixture.saved_config().paused);
+    }
+
+    #[tokio::test]
+    async fn rejected_endpoint_leaves_the_configuration_unchanged() {
+        let fixture = Fixture::new().await;
+        let state = &fixture.state;
+        // Remote servers must use HTTPS unless loopback HTTP is allowed.
+        assert!(
+            state
+                .set_endpoint("http://krollect.example", false)
+                .is_err()
+        );
+        assert!(state.set_endpoint("not a url", true).is_err());
+        assert_eq!(fixture.memory_config().server_url, "");
+        assert_eq!(fixture.saved_config().server_url, "");
+        assert!(!state.status().unwrap().configured);
+    }
+
+    #[tokio::test]
+    async fn rescan_requests_need_a_known_profile_and_are_taken_once() {
+        let fixture = Fixture::new().await;
+        let state = &fixture.state;
+        assert!(state.request_rescan("480").is_err());
+        add_profile(&fixture, "480");
+        state.request_rescan("480").unwrap();
+        // An empty AppID requests a rescan of every profile.
+        state.request_rescan("").unwrap();
+        assert_eq!(
+            state.take_rescan_requests(),
+            HashSet::from(["480".to_owned(), String::new()])
+        );
+        assert!(state.take_rescan_requests().is_empty());
+    }
 
     fn sync_status(pending_assets: u64) -> SyncStatus {
         SyncStatus {

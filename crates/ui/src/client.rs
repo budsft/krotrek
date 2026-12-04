@@ -698,6 +698,83 @@ mod tests {
     }
 
     #[test]
+    fn parses_status_built_from_the_daemon_models() {
+        // The daemon serializes core's SyncStatus and Timestamp; keep the UI's
+        // tolerant parser in step with that shape.
+        let contact = krotrek_core::Timestamp::parse_rfc3339("2026-09-26T12:00:00.5Z").unwrap();
+        let status = serde_json::json!({
+            "paused": false,
+            "configured": true,
+            "sync": krotrek_core::SyncStatus {
+                state: krotrek_core::SyncState::Retrying,
+                pending_sessions: 1,
+                pending_achievements: 2,
+                pending_catalogs: 3,
+                pending_assets: 4,
+                next_attempt_at: Some(contact),
+                last_error: Some("offline".to_owned()),
+            },
+            "active_sessions": 0,
+            "last_error": null,
+            "last_krollect_contact": contact,
+        });
+        let values = status_values(&status.to_string()).unwrap();
+        assert_eq!(values.last_krollect_contact, "2026-09-26T12:00:00.500Z");
+        assert_eq!(
+            [
+                values.pending_sessions,
+                values.pending_achievements,
+                values.pending_catalogs,
+                values.pending_assets
+            ],
+            [1, 2, 3, 4]
+        );
+        assert_eq!(values.last_error, "offline");
+    }
+
+    #[test]
+    fn sync_error_takes_precedence_over_the_daemon_error() {
+        let with_both = r#"{"sync": {"last_error": "sync"}, "last_error": "daemon"}"#;
+        assert_eq!(status_values(with_both).unwrap().last_error, "sync");
+        let daemon_only = r#"{"sync": {}, "last_error": "daemon"}"#;
+        assert_eq!(status_values(daemon_only).unwrap().last_error, "daemon");
+        assert_eq!(status_values("{}").unwrap().last_error, "");
+    }
+
+    #[test]
+    fn malformed_status_is_a_response_error() {
+        assert!(matches!(
+            status_values("not json"),
+            Err(ClientError::Response(_))
+        ));
+        assert!(matches!(
+            status_values(r#"{"paused": "yes"}"#),
+            Err(ClientError::Response(_))
+        ));
+    }
+
+    #[test]
+    fn invalid_server_url_is_rejected_before_any_save() {
+        let root = std::env::temp_dir().join(format!("krotrek-ui-test-{}", std::process::id()));
+        let mut client = ClientRust {
+            paths: AppPaths {
+                config_dir: root.join("config"),
+                data_dir: root.join("data"),
+                cache_dir: root.join("cache"),
+                runtime_dir: root.join("runtime"),
+            },
+            config: AppConfig::default(),
+            ..ClientRust::default()
+        };
+        // Validation fails before the keyring or the daemon is contacted.
+        for url in ["http://krollect.example", "not a url", ""] {
+            assert!(client.save_connection(url, Some("secret"), false).is_err());
+        }
+        assert_eq!(client.config(), &AppConfig::default());
+        assert!(!root.exists(), "nothing may be written for a rejected URL");
+    }
+
+    #[test]
     fn redacts_credential_markers() {
         assert_eq!(
             redact_error("Authorization: Bearer token; api-token"),
