@@ -600,7 +600,7 @@ pub fn test_connection(
             .test_connection()
             .await
             .map_err(|error| error.to_string())?;
-        Ok(chrono::Utc::now().to_rfc3339())
+        Ok(krotrek_core::Timestamp::now().to_rfc3339())
     })
 }
 

@@ -5,7 +5,7 @@ use crate::models::{
     LibraryGameDetail, LibraryGameSummary, LibrarySourceStatus, SourceHealth, SteamAppId,
     SyncAchievement, SyncSession, SyncState, SyncStatus,
 };
-use chrono::{DateTime, Utc};
+use crate::Timestamp;
 use rusqlite::{
     params, params_from_iter, Connection, ErrorCode, OptionalExtension, Transaction,
     TransactionBehavior,
@@ -394,7 +394,7 @@ impl Database {
     pub fn record_krollect_contact(
         &mut self,
         endpoint: &str,
-        connected_at: DateTime<Utc>,
+        connected_at: Timestamp,
     ) -> Result<(), DatabaseError> {
         self.conn.execute(
             "INSERT INTO krollect_contact (endpoint, connected_at) VALUES (?1, ?2)
@@ -407,7 +407,7 @@ impl Database {
     pub fn last_krollect_contact(
         &self,
         endpoint: &str,
-    ) -> Result<Option<DateTime<Utc>>, DatabaseError> {
+    ) -> Result<Option<Timestamp>, DatabaseError> {
         let value: Option<String> = self
             .conn
             .query_row(
@@ -521,7 +521,7 @@ impl Database {
         let json = serde_json::to_string(&catalog)
             .map_err(|error| DatabaseError::Profile(error.to_string()))?;
         let completeness = catalog_completeness_name(catalog.completeness);
-        let now = Utc::now().to_rfc3339();
+        let now = Timestamp::now().to_rfc3339();
         let mut stored_assets = HashSet::new();
         for entry in &catalog.achievements {
             for asset in [&entry.unlocked_asset, &entry.locked_asset]
@@ -699,7 +699,7 @@ impl Database {
 
     pub fn pending_krollect_catalogs(
         &self,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<Vec<PendingCatalog>, DatabaseError> {
         let mut statement = self.conn.prepare(
             "SELECT c.app_id, c.language, c.catalog_json,
@@ -750,7 +750,7 @@ impl Database {
 
     pub fn pending_krollect_assets(
         &self,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<Vec<PendingAsset>, DatabaseError> {
         let mut statement = self.conn.prepare(
             "SELECT a.sha256, a.mime_type, a.byte_length, a.local_path,
@@ -829,7 +829,7 @@ impl Database {
         &mut self,
         app_id: &str,
         language: &str,
-        next_attempt_at: DateTime<Utc>,
+        next_attempt_at: Timestamp,
         error: &str,
     ) -> Result<(), DatabaseError> {
         self.conn.execute(
@@ -850,7 +850,7 @@ impl Database {
     pub fn mark_krollect_asset_retry(
         &mut self,
         sha256: &str,
-        next_attempt_at: DateTime<Utc>,
+        next_attempt_at: Timestamp,
         error: &str,
     ) -> Result<(), DatabaseError> {
         self.conn.execute(
@@ -890,8 +890,8 @@ impl Database {
 
     pub fn krollect_next_attempt_at(
         &self,
-        now: DateTime<Utc>,
-    ) -> Result<Option<DateTime<Utc>>, DatabaseError> {
+        now: Timestamp,
+    ) -> Result<Option<Timestamp>, DatabaseError> {
         let catalog: Option<String> = self.conn.query_row(
             "SELECT MIN(next_attempt_at) FROM krollect_catalog_sync
               WHERE state = 'retrying' AND next_attempt_at IS NOT NULL",
@@ -1090,7 +1090,7 @@ impl Database {
         let method_changed = self
             .profile(profile.id)?
             .is_none_or(|stored| stored.profile.matchers != profile.matchers);
-        let now = Utc::now().to_rfc3339();
+        let now = Timestamp::now().to_rfc3339();
         let tx = self.conn.transaction()?;
         tx.execute(
             "INSERT INTO profiles (
@@ -1201,7 +1201,7 @@ impl Database {
             params![
                 profile_id.to_string(),
                 path.map(path_string),
-                Utc::now().to_rfc3339(),
+                Timestamp::now().to_rfc3339(),
             ],
         )?;
         if changed == 0 {
@@ -1212,7 +1212,7 @@ impl Database {
         Ok(())
     }
 
-    pub fn binding_watches(&self) -> Result<Vec<(Uuid, DateTime<Utc>, bool)>, DatabaseError> {
+    pub fn binding_watches(&self) -> Result<Vec<(Uuid, Timestamp, bool)>, DatabaseError> {
         let mut statement = self
             .conn
             .prepare("SELECT profile_id, deadline_at, completed FROM binding_watches")?;
@@ -1225,9 +1225,8 @@ impl Database {
         })?;
         rows.map(|row| {
             let (id, deadline, completed) = row?;
-            let deadline = DateTime::parse_from_rfc3339(&deadline)
-                .map_err(|_| DatabaseError::Timestamp(deadline))?
-                .with_timezone(&Utc);
+            let deadline = Timestamp::parse_rfc3339(&deadline)
+                .map_err(|_| DatabaseError::Timestamp(deadline))?;
             Ok((parse_uuid(&id)?, deadline, completed))
         })
         .collect()
@@ -1265,7 +1264,7 @@ impl Database {
             params![
                 profile_id.to_string(),
                 path_string(folder),
-                Utc::now().to_rfc3339()
+                Timestamp::now().to_rfc3339()
             ],
         )?;
         Ok(())
@@ -1369,7 +1368,7 @@ impl Database {
     ) -> Result<(Uuid, bool), DatabaseError> {
         crate::models::canonical_steam_app_id(app_id)
             .map_err(|error| DatabaseError::Profile(error.to_string()))?;
-        let now = Utc::now().to_rfc3339();
+        let now = Timestamp::now().to_rfc3339();
         let tx = self.conn.transaction()?;
         let existing: Option<String> = tx
             .query_row(
@@ -1459,7 +1458,7 @@ impl Database {
                  VALUES (?1, ?2)",
                 params![
                     profile_id,
-                    (Utc::now() + chrono::Duration::seconds(60)).to_rfc3339(),
+                    (Timestamp::now() + time::Duration::seconds(60)).to_rfc3339(),
                 ],
             )?;
         }
@@ -1625,7 +1624,7 @@ impl Database {
 
     pub fn metadata_due_app_ids(
         &self,
-        now: DateTime<Utc>,
+        now: Timestamp,
         limit: usize,
     ) -> Result<Vec<String>, DatabaseError> {
         let mut statement = self.conn.prepare(
@@ -1666,7 +1665,7 @@ impl Database {
         cover_url: Option<&str>,
         cover_path: Option<&Path>,
     ) -> Result<(), DatabaseError> {
-        let now = Utc::now().to_rfc3339();
+        let now = Timestamp::now().to_rfc3339();
         let tx = self.conn.transaction()?;
         tx.execute(
             "UPDATE game_metadata SET title = ?2, cover_url = ?3, cover_path = ?4,
@@ -1689,7 +1688,7 @@ impl Database {
         &mut self,
         app_id: &str,
         error: &str,
-        next_attempt_at: DateTime<Utc>,
+        next_attempt_at: Timestamp,
     ) -> Result<(), DatabaseError> {
         self.conn.execute(
             "UPDATE game_metadata SET state = 'retrying', attempts = attempts + 1,
@@ -1741,7 +1740,7 @@ impl Database {
             params![
                 profile_id,
                 path_string(definition_path),
-                Utc::now().to_rfc3339()
+                Timestamp::now().to_rfc3339()
             ],
         )?;
         tx.execute(
@@ -2013,7 +2012,7 @@ impl Database {
         Ok(achievements)
     }
 
-    fn last_played_at(&self, profile_id: Uuid) -> Result<Option<DateTime<Utc>>, DatabaseError> {
+    fn last_played_at(&self, profile_id: Uuid) -> Result<Option<Timestamp>, DatabaseError> {
         let mut statement = self.conn.prepare(
             "SELECT ended_at FROM completed_sessions WHERE profile_id = ?1
              UNION ALL
@@ -2307,7 +2306,7 @@ impl Database {
     pub fn mark_initial_scan_done(&mut self, profile_id: Uuid) -> Result<(), DatabaseError> {
         self.conn.execute(
             "UPDATE profiles SET initial_scan_done = 1, updated_at = ?2 WHERE id = ?1",
-            params![profile_id.to_string(), Utc::now().to_rfc3339()],
+            params![profile_id.to_string(), Timestamp::now().to_rfc3339()],
         )?;
         Ok(())
     }
@@ -2316,7 +2315,7 @@ impl Database {
         &mut self,
         profile_id: Uuid,
         app_id: &str,
-        started_at: DateTime<Utc>,
+        started_at: Timestamp,
     ) -> Result<ActiveSession, DatabaseError> {
         self.begin_session_with_id(Uuid::new_v4(), profile_id, app_id, started_at)
     }
@@ -2326,7 +2325,7 @@ impl Database {
         session_id: Uuid,
         profile_id: Uuid,
         app_id: &str,
-        started_at: DateTime<Utc>,
+        started_at: Timestamp,
     ) -> Result<ActiveSession, DatabaseError> {
         crate::models::canonical_steam_app_id(app_id)
             .map_err(|error| DatabaseError::Profile(error.to_string()))?;
@@ -2377,7 +2376,7 @@ impl Database {
         &mut self,
         session_id: Uuid,
         duration_seconds: u64,
-        checkpoint_at: DateTime<Utc>,
+        checkpoint_at: Timestamp,
     ) -> Result<Option<ActiveSession>, DatabaseError> {
         let duration_seconds = sqlite_i64(duration_seconds)?;
         self.conn.execute(
@@ -2416,7 +2415,7 @@ impl Database {
         &mut self,
         session_id: Uuid,
         duration_seconds: u64,
-        ended_at: DateTime<Utc>,
+        ended_at: Timestamp,
     ) -> Result<Option<CompletedSession>, DatabaseError> {
         let duration_seconds = sqlite_i64(duration_seconds)?;
         let tx = self.conn.transaction()?;
@@ -2481,7 +2480,7 @@ impl Database {
     /// invent playtime after a restart.
     pub fn recover_active_sessions(
         &mut self,
-        _ended_at: DateTime<Utc>,
+        _ended_at: Timestamp,
     ) -> Result<Vec<CompletedSession>, DatabaseError> {
         let active = self.active_sessions()?;
         let mut recovered = Vec::new();
@@ -2555,7 +2554,7 @@ impl Database {
                 .or_insert_with(|| observation.clone());
         }
 
-        let now = Utc::now();
+        let now = Timestamp::now();
         let tx = self.conn.transaction()?;
         let mut unlocks = Vec::new();
         for observation in merged.values() {
@@ -2666,14 +2665,14 @@ impl Database {
                 profile_id.to_string(),
                 path_string(source_path),
                 fingerprint,
-                Utc::now().to_rfc3339(),
+                Timestamp::now().to_rfc3339(),
                 last_error,
             ],
         )?;
         Ok(())
     }
 
-    pub fn pending_game_ids(&self, now: DateTime<Utc>) -> Result<Vec<SteamAppId>, DatabaseError> {
+    pub fn pending_game_ids(&self, now: Timestamp) -> Result<Vec<SteamAppId>, DatabaseError> {
         let mut statement = self.conn.prepare(
             "SELECT app_id FROM completed_sessions WHERE synced = 0
              UNION
@@ -2811,7 +2810,7 @@ impl Database {
     pub fn mark_sync_retry(
         &mut self,
         app_id: &str,
-        next_attempt_at: DateTime<Utc>,
+        next_attempt_at: Timestamp,
         error: &str,
     ) -> Result<(), DatabaseError> {
         self.conn.execute(
@@ -2886,7 +2885,7 @@ impl Database {
         Ok(())
     }
 
-    pub fn sync_status(&self, now: DateTime<Utc>) -> Result<SyncStatus, DatabaseError> {
+    pub fn sync_status(&self, now: Timestamp) -> Result<SyncStatus, DatabaseError> {
         let pending_sessions: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM completed_sessions WHERE synced = 0",
             [],
@@ -3003,16 +3002,11 @@ fn parse_uuid(value: &str) -> Result<Uuid, DatabaseError> {
     Uuid::parse_str(value).map_err(|error| DatabaseError::Uuid(error.to_string()))
 }
 
-fn parse_timestamp(value: &str) -> Result<DateTime<Utc>, DatabaseError> {
-    DateTime::parse_from_rfc3339(value)
-        .map(|value| value.with_timezone(&Utc))
-        .map_err(|error| DatabaseError::Timestamp(error.to_string()))
+fn parse_timestamp(value: &str) -> Result<Timestamp, DatabaseError> {
+    Timestamp::parse_rfc3339(value).map_err(|error| DatabaseError::Timestamp(error.to_string()))
 }
 
-fn earliest_time(
-    first: Option<DateTime<Utc>>,
-    second: Option<DateTime<Utc>>,
-) -> Option<DateTime<Utc>> {
+fn earliest_time(first: Option<Timestamp>, second: Option<Timestamp>) -> Option<Timestamp> {
     match (first, second) {
         (None, value) | (value, None) => value,
         (Some(first), Some(second)) => Some(first.min(second)),
@@ -3049,7 +3043,7 @@ fn enqueue_cleanup(tx: &Transaction<'_>, path: &Path, kind: &str) -> Result<(), 
             Uuid::new_v4().to_string(),
             path_string(path),
             kind,
-            Utc::now().to_rfc3339(),
+            Timestamp::now().to_rfc3339(),
         ],
     )?;
     Ok(())
@@ -3087,7 +3081,7 @@ mod tests {
         profile
     }
 
-    fn catalog(key: &str, fetched_at: DateTime<Utc>) -> AchievementCatalog {
+    fn catalog(key: &str, fetched_at: Timestamp) -> AchievementCatalog {
         AchievementCatalog {
             app_id: "480".to_owned(),
             language: "english".to_owned(),
@@ -3107,7 +3101,7 @@ mod tests {
     }
 
     fn catalog_with_asset(app_id: &str, key: &str, path: &Path, hash: &str) -> AchievementCatalog {
-        let mut value = catalog(key, Utc::now());
+        let mut value = catalog(key, Timestamp::now());
         value.app_id = app_id.to_owned();
         value.achievements[0].unlocked_asset = Some(AchievementAssetRef {
             sha256: Some(hash.to_owned()),
@@ -3140,10 +3134,8 @@ mod tests {
         }
     }
 
-    fn timestamp(value: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(value)
-            .unwrap()
-            .with_timezone(&Utc)
+    fn timestamp(value: &str) -> Timestamp {
+        Timestamp::parse_rfc3339(value).unwrap()
     }
 
     #[test]
@@ -3227,7 +3219,7 @@ mod tests {
     fn concurrent_catalog_refreshes_merge_under_the_write_lock() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("catalogs.sqlite3");
-        let now = Utc::now();
+        let now = Timestamp::now();
         Database::open(&path)
             .unwrap()
             .upsert_achievement_catalog(&catalog("BASE", now))
@@ -3244,7 +3236,7 @@ mod tests {
                     barrier.wait();
                     db.upsert_achievement_catalog(&catalog(
                         key,
-                        now + chrono::Duration::seconds(index as i64 + 1),
+                        now + time::Duration::seconds(index as i64 + 1),
                     ))
                     .unwrap();
                 })
@@ -3486,15 +3478,13 @@ mod tests {
         let mut db = Database::open_in_memory().unwrap();
         let profile = profile();
         db.upsert_profile(&profile).unwrap();
-        let start = DateTime::parse_from_rfc3339("2026-09-09T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let start = Timestamp::parse_rfc3339("2026-09-09T00:00:00Z").unwrap();
         let active = db.begin_session(profile.id, "480", start).unwrap();
-        let checkpoint = start + chrono::Duration::seconds(20);
+        let checkpoint = start + time::Duration::seconds(20);
         db.checkpoint_session(active.session_id, 20, checkpoint)
             .unwrap();
         let recovered = db
-            .recover_active_sessions(start + chrono::Duration::hours(2))
+            .recover_active_sessions(start + time::Duration::hours(2))
             .unwrap();
         assert_eq!(recovered.len(), 1);
         assert_eq!(recovered[0].duration_seconds, 20);
@@ -3509,7 +3499,7 @@ mod tests {
         let mut db = Database::open_in_memory().unwrap();
         let profile = profile();
         db.upsert_profile(&profile).unwrap();
-        let now = Utc::now();
+        let now = Timestamp::now();
         assert!(db
             .record_achievement_snapshot(
                 profile.id,
@@ -3542,9 +3532,7 @@ mod tests {
         let mut db = Database::open_in_memory().unwrap();
         let profile = profile();
         db.upsert_profile(&profile).unwrap();
-        let unlock_time = DateTime::parse_from_rfc3339("2026-09-09T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let unlock_time = Timestamp::parse_rfc3339("2026-09-09T00:00:00Z").unwrap();
         assert!(db
             .record_achievement_snapshot(
                 profile.id,
@@ -3552,7 +3540,7 @@ mod tests {
             )
             .unwrap()
             .is_empty());
-        let later = unlock_time + chrono::Duration::hours(1);
+        let later = unlock_time + time::Duration::hours(1);
         assert_eq!(
             db.record_achievement_snapshot(
                 profile.id,
@@ -3575,7 +3563,7 @@ mod tests {
                     },
                     AchievementObservation::unlocked(
                         "FIRST",
-                        Some(unlock_time - chrono::Duration::days(1))
+                        Some(unlock_time - time::Duration::days(1))
                     ),
                 ],
             )
@@ -3586,7 +3574,7 @@ mod tests {
         assert_eq!(batch.payload.achievements[0].achievement_key, "FIRST");
         assert_eq!(
             batch.payload.achievements[0].unlocked_at,
-            Some(unlock_time - chrono::Duration::days(1))
+            Some(unlock_time - time::Duration::days(1))
         );
     }
 
@@ -3595,11 +3583,11 @@ mod tests {
         let mut db = Database::open_in_memory().unwrap();
         let profile = profile();
         db.upsert_profile(&profile).unwrap();
-        let now = Utc::now();
+        let now = Timestamp::now();
         let active = db.begin_session(profile.id, "480", now).unwrap();
         db.close_session(active.session_id, 1, now).unwrap();
         let batch = db.pending_batch("480", 100, 100).unwrap().unwrap();
-        db.mark_sync_retry("480", now + chrono::Duration::seconds(30), "offline")
+        db.mark_sync_retry("480", now + time::Duration::seconds(30), "offline")
             .unwrap();
         assert_eq!(db.pending_game_ids(now).unwrap(), Vec::<String>::new());
         assert_eq!(db.sync_status(now).unwrap().state, SyncState::Retrying);
@@ -3612,7 +3600,7 @@ mod tests {
     #[test]
     fn krollect_catalog_queue_is_independent_and_idempotent() {
         let mut db = Database::open_in_memory().unwrap();
-        let now = Utc::now();
+        let now = Timestamp::now();
         db.upsert_achievement_catalog(&catalog("KROLLECT", now))
             .unwrap();
         let pending = db.pending_krollect_catalogs(now).unwrap();
@@ -3975,7 +3963,7 @@ mod tests {
         profile.sources.clear();
         db.upsert_profile(&profile).unwrap();
         db.request_metadata_refresh("480").unwrap();
-        db.upsert_achievement_catalog(&catalog("ACH_ONE", Utc::now()))
+        db.upsert_achievement_catalog(&catalog("ACH_ONE", Timestamp::now()))
             .unwrap();
 
         assert!(db.remove_game(profile.id, &game_dir).unwrap());
@@ -4041,7 +4029,7 @@ mod tests {
                 "INSERT INTO completed_sessions
                    (session_id, profile_id, app_id, duration_seconds, ended_at, created_at)
                  VALUES ('11111111-1111-4111-8111-111111111111', 'nope', '480', 1, ?1, ?1)",
-                [Utc::now().to_rfc3339()],
+                [Timestamp::now().to_rfc3339()],
             )
             .unwrap_err();
         assert!(error.to_string().to_lowercase().contains("foreign key"));
@@ -4070,7 +4058,7 @@ mod tests {
                 .unwrap();
             assert!(created);
             let deadline = db.binding_watches().unwrap()[0].1;
-            assert!(deadline > Utc::now());
+            assert!(deadline > Timestamp::now());
             let (_, created_again) = db
                 .merge_discovered_source(
                     "480",
@@ -4170,7 +4158,7 @@ mod tests {
                 .unwrap();
         }
         let endpoint = "https://krollect.example/";
-        let now = Utc::now();
+        let now = Timestamp::now();
         {
             let mut db = Database::open(&path).unwrap();
             assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
@@ -4179,7 +4167,7 @@ mod tests {
                 game.matchers
             );
             assert_eq!(db.last_krollect_contact(endpoint).unwrap(), None);
-            db.record_krollect_contact(endpoint, now - chrono::Duration::hours(1))
+            db.record_krollect_contact(endpoint, now - time::Duration::hours(1))
                 .unwrap();
             db.record_krollect_contact(endpoint, now).unwrap();
         }

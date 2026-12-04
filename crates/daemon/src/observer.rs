@@ -7,12 +7,12 @@
 //! or overflowed events.
 
 use anyhow::Result;
-use chrono::{DateTime, Utc};
 use krotrek_core::tracking::{
     parse_achievement_file, parse_definition_file,
     AchievementObservation as ParsedAchievementObservation, AchievementParser, ParseError,
     ProcScanner, SessionEvent, SessionTracker,
 };
+use krotrek_core::Timestamp;
 use krotrek_core::{AchievementObservation, AchievementParserKind, SourceHealth, StoredProfile};
 use notify::{Config, RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -100,7 +100,9 @@ impl Observer {
         for profile_id in removed {
             if let Some(mut tracker) = self.trackers.remove(&profile_id) {
                 let session_id = tracker.active_session_id();
-                if let Some(completed) = tracker.close(Instant::now(), Utc::now().timestamp()) {
+                if let Some(completed) =
+                    tracker.close(Instant::now(), Timestamp::now().unix_timestamp())
+                {
                     if let Err(error) = self
                         .state
                         .session_finished(
@@ -113,7 +115,10 @@ impl Observer {
                         warn!(error = %error, "could not persist session closed by profile change");
                     }
                 } else if let Some(session_id) = session_id {
-                    if let Err(error) = self.state.session_finished(session_id, 0, Utc::now()).await
+                    if let Err(error) = self
+                        .state
+                        .session_finished(session_id, 0, Timestamp::now())
+                        .await
                     {
                         warn!(error = %error, "could not discard zero-second session closed by profile change");
                     }
@@ -122,7 +127,7 @@ impl Observer {
         }
 
         let now = Instant::now();
-        let observed_at = Utc::now().timestamp();
+        let observed_at = Timestamp::now().unix_timestamp();
         for stored in enabled {
             let profile = &stored.profile;
             let tracker = self
@@ -260,9 +265,9 @@ impl Observer {
 
         if now.duration_since(self.last_checkpoint) >= CHECKPOINT_INTERVAL {
             self.last_checkpoint = now;
-            let checkpoint_at = Utc::now();
+            let checkpoint_at = Timestamp::now();
             for tracker in self.trackers.values_mut() {
-                if let Some(checkpoint) = tracker.checkpoint(now, checkpoint_at.timestamp()) {
+                if let Some(checkpoint) = tracker.checkpoint(now, checkpoint_at.unix_timestamp()) {
                     if let Err(error) = self.state.session_checkpoint(
                         checkpoint.session_id,
                         checkpoint.duration_seconds(),
@@ -485,14 +490,12 @@ fn to_core_observation(observation: ParsedAchievementObservation) -> Achievement
     AchievementObservation {
         achievement_key: observation.achievement_key,
         unlocked: observation.unlocked,
-        unlocked_at: observation
-            .unlocked_at
-            .and_then(|seconds| DateTime::<Utc>::from_timestamp(seconds, 0)),
+        unlocked_at: observation.unlocked_at.and_then(Timestamp::from_unix),
     }
 }
 
-fn unix_to_utc(seconds: i64) -> DateTime<Utc> {
-    DateTime::<Utc>::from_timestamp(seconds, 0).unwrap_or_else(Utc::now)
+fn unix_to_utc(seconds: i64) -> Timestamp {
+    Timestamp::from_unix(seconds).unwrap_or_else(Timestamp::now)
 }
 
 fn file_fingerprint(path: &Path) -> String {
@@ -648,7 +651,7 @@ mod tests {
             unlocked_at: Some(1_700_000_000),
         });
         assert_eq!(parsed.achievement_key, "A");
-        assert_eq!(parsed.unlocked_at.unwrap().timestamp(), 1_700_000_000);
+        assert_eq!(parsed.unlocked_at.unwrap().unix_timestamp(), 1_700_000_000);
     }
 
     #[test]

@@ -11,6 +11,7 @@ pub mod db;
 pub mod emulator_inspection;
 pub mod models;
 pub mod sync;
+pub mod timestamp;
 pub mod tracking;
 
 pub use config::{
@@ -19,3 +20,4 @@ pub use config::{
 pub use db::{Database, DatabaseError, PendingAsset, PendingBatch, PendingCatalog, StoredProfile};
 pub use models::*;
 pub use sync::{SyncClient, SyncError, SyncOutcome};
+pub use timestamp::Timestamp;

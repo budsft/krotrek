@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use crate::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use thiserror::Error;
@@ -172,7 +172,7 @@ pub struct LibrarySourceStatus {
     pub detection: String,
     pub health: SourceHealth,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_seen_at: Option<DateTime<Utc>>,
+    pub last_seen_at: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
 }
@@ -250,7 +250,7 @@ pub struct LibraryAchievement {
     #[serde(default)]
     pub rarity_percent: Option<f64>,
     pub unlocked: bool,
-    pub unlocked_at: Option<DateTime<Utc>>,
+    pub unlocked_at: Option<Timestamp>,
     pub icon_path: Option<PathBuf>,
 }
 
@@ -265,14 +265,14 @@ pub struct LibraryGameDetail {
     #[serde(default)]
     pub achievements: Vec<LibraryAchievement>,
     #[serde(default)]
-    pub last_played_at: Option<DateTime<Utc>>,
+    pub last_played_at: Option<Timestamp>,
     pub metadata_error: Option<String>,
     pub session_count: u64,
     pub recent_sessions: Vec<CompletedSession>,
     pub pending_sessions: u64,
     pub pending_achievements: u64,
     pub sync_state: SyncState,
-    pub sync_next_attempt_at: Option<DateTime<Utc>>,
+    pub sync_next_attempt_at: Option<Timestamp>,
     pub sync_error: Option<String>,
 }
 
@@ -280,8 +280,8 @@ pub struct LibraryGameDetail {
 pub struct DiscoveryScanStatus {
     pub location_id: Uuid,
     pub state: String,
-    pub started_at: Option<DateTime<Utc>>,
-    pub completed_at: Option<DateTime<Utc>>,
+    pub started_at: Option<Timestamp>,
+    pub completed_at: Option<Timestamp>,
     pub duration_ms: Option<u64>,
     pub directories_examined: u64,
     pub results_found: u64,
@@ -336,11 +336,11 @@ pub struct AchievementObservation {
     pub achievement_key: String,
     pub unlocked: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unlocked_at: Option<DateTime<Utc>>,
+    pub unlocked_at: Option<Timestamp>,
 }
 
 impl AchievementObservation {
-    pub fn unlocked(key: impl Into<String>, unlocked_at: Option<DateTime<Utc>>) -> Self {
+    pub fn unlocked(key: impl Into<String>, unlocked_at: Option<Timestamp>) -> Self {
         Self {
             achievement_key: key.into(),
             unlocked: true,
@@ -354,7 +354,7 @@ pub struct AchievementUnlock {
     pub profile_id: Uuid,
     pub app_id: SteamAppId,
     pub achievement_key: String,
-    pub unlocked_at: Option<DateTime<Utc>>,
+    pub unlocked_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -362,8 +362,8 @@ pub struct ActiveSession {
     pub session_id: Uuid,
     pub profile_id: Uuid,
     pub app_id: SteamAppId,
-    pub started_at: DateTime<Utc>,
-    pub last_checkpoint_at: DateTime<Utc>,
+    pub started_at: Timestamp,
+    pub last_checkpoint_at: Timestamp,
     /// Accumulated monotonic seconds.  It is persisted at checkpoints so a
     /// daemon restart never fabricates elapsed time from wall-clock values.
     pub duration_seconds: u64,
@@ -375,7 +375,7 @@ pub struct CompletedSession {
     pub profile_id: Uuid,
     pub app_id: SteamAppId,
     pub duration_seconds: u64,
-    pub ended_at: DateTime<Utc>,
+    pub ended_at: Timestamp,
     pub synced: bool,
 }
 
@@ -397,7 +397,7 @@ pub struct SyncStatus {
     #[serde(default)]
     pub pending_assets: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next_attempt_at: Option<DateTime<Utc>>,
+    pub next_attempt_at: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
 }
@@ -419,7 +419,7 @@ pub struct SyncSession {
     #[serde(rename = "durationSeconds")]
     pub duration_seconds: u64,
     #[serde(rename = "endedAt")]
-    pub ended_at: DateTime<Utc>,
+    pub ended_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -427,7 +427,7 @@ pub struct SyncAchievement {
     #[serde(rename = "achievementKey")]
     pub achievement_key: String,
     #[serde(rename = "unlockedAt", skip_serializing_if = "Option::is_none")]
-    pub unlocked_at: Option<DateTime<Utc>>,
+    pub unlocked_at: Option<Timestamp>,
 }
 
 impl GameProgressSync {
@@ -444,7 +444,7 @@ impl GameProgressSync {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetrySchedule {
     pub attempts: u32,
-    pub next_attempt_at: DateTime<Utc>,
+    pub next_attempt_at: Timestamp,
     pub error: String,
 }
 
@@ -469,9 +469,7 @@ mod tests {
         payload.sessions.push(SyncSession {
             session_id: Uuid::nil(),
             duration_seconds: 3,
-            ended_at: DateTime::parse_from_rfc3339("2026-09-09T00:00:00Z")
-                .unwrap()
-                .with_timezone(&Utc),
+            ended_at: Timestamp::parse_rfc3339("2026-09-09T00:00:00Z").unwrap(),
         });
         let json = serde_json::to_value(payload).unwrap();
         assert_eq!(json["source"], "steam");

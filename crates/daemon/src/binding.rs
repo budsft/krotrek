@@ -2,10 +2,10 @@
 
 use crate::DaemonState;
 use anyhow::{anyhow, Result};
-use chrono::Utc;
 use krotrek_core::tracking::{
     faugus_executable_for_prefix, resolve_wine_drive_path, ProcScanner, ProcessCandidate,
 };
+use krotrek_core::Timestamp;
 use krotrek_core::{BindingMethod, GameProfile, ProcessMatcher};
 use std::collections::{HashMap, VecDeque};
 use std::fs;
@@ -38,7 +38,7 @@ impl DaemonState {
             .map_err(|_| anyhow!("database lock is poisoned"))?
             .binding_watches()?
             .into_iter()
-            .filter(|(_, deadline, completed)| !completed && Utc::now() < *deadline)
+            .filter(|(_, deadline, completed)| !completed && Timestamp::now() < *deadline)
             .map(|(id, _, _)| id)
             .collect::<std::collections::HashSet<_>>();
         let profiles = self.profiles()?;
@@ -87,9 +87,7 @@ impl DaemonState {
                         .min()
                 })
                 .map(|deadline| {
-                    deadline
-                        .signed_duration_since(Utc::now())
-                        .to_std()
+                    Duration::try_from(deadline - Timestamp::now())
                         .unwrap_or_default()
                         .max(Duration::from_millis(1))
                 })
@@ -120,7 +118,7 @@ impl DaemonState {
             .iter()
             .map(|stored| (stored.profile.id, &stored.profile))
             .collect::<HashMap<_, _>>();
-        let now = Utc::now();
+        let now = Timestamp::now();
         let needs_scan = scan_processes
             && watches.iter().any(|(id, deadline, completed)| {
                 !completed
