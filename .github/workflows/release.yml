@@ -1,19 +1,68 @@
-# Manual release: builds the Arch and Debian packages for the version in
-# Cargo.toml and publishes them as a GitHub release. Tests run in the Checks
-# workflow; start a release only from a main commit whose checks passed.
+# Automatic release: when the Checks workflow passes for a push to main and
+# the version in Cargo.toml has no GitHub release yet, build the Arch and
+# Debian packages from that exact commit and publish them as release
+# v<version>, which also creates the tag. Merging a version bump is all a
+# release needs; other pushes stop after the version check. A manual run
+# releases the selected commit the same way.
 name: Release
 
-on: workflow_dispatch
+on:
+  workflow_run:
+    workflows: [Checks]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: write
 
+# One release at a time, and never cancel one half-way.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  # The commit Checks tested, or the commit chosen for a manual run.
+  RELEASE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+
 jobs:
+  version:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      release: ${{ steps.check.outputs.release }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.RELEASE_SHA }}
+      - name: Check for an unreleased version
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "v$version is already released; nothing to do."
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "v$version has no release yet; building it."
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+
   arch:
+    needs: version
+    if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     container: archlinux:base-devel
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.RELEASE_SHA }}
       - name: Build package
         run: |
           # rustup's official toolchain compiles Rust ~1.5x faster than Arch's rust package.
@@ -26,10 +75,14 @@ jobs:
           path: dist/*.pkg.tar.zst
 
   deb:
+    needs: version
+    if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     container: debian:trixie
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.RELEASE_SHA }}
       - name: Build package
         run: |
           apt-get update
@@ -44,10 +97,9 @@ jobs:
           path: dist/*.deb
 
   release:
-    needs: [arch, deb]
+    needs: [version, arch, deb]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           path: dist
@@ -55,6 +107,7 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
-          gh release create "v$version" dist/* --target "$GITHUB_SHA" --title "v$version" --generate-notes
+          gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" \
+            --target "$RELEASE_SHA" --title "v$VERSION" --generate-notes
