@@ -15,6 +15,17 @@ directory symlinks, and stop descending after recognizing a prefix. Discovered
 GSE/Goldberg, CODEX, and RUNE AppIDs are merged into the durable Library even
 before a runtime achievement file exists.
 
+Games played through the official Steam client are tracked by adding Steam's
+`appcache/stats` folder as a discovery location:
+`~/.local/share/Steam/appcache/stats`, or
+`~/.var/app/com.valvesoftware.Steam/.local/share/Steam/appcache/stats` for
+Flatpak Steam. Native and Proton games both write there. Each game's
+`UserGameStats_<account>_<appid>.bin` is decoded with the
+`UserGameStatsSchema_<appid>.bin` beside it, which Steam writes the first time
+the game runs. When several Steam accounts have played a game, Krotrek reads
+the account marked most recent in `config/loginusers.vdf`, otherwise the most
+recently written file.
+
 For playtime, the daemon observes the same-user process table and joins matching
 process lifetimes into one monotonic session. Newly discovered games get a
 60-second executable watch, checked every 10 seconds. The watch can use a
@@ -24,8 +35,8 @@ can bind the game without another process scan. If still unbound, saving a game
 install folder triggers one bounded, read-only executable search. Ambiguous
 cases remain available for manual selection. Achievement tracking does not
 require an active process: the daemon reads the discovered runtime snapshots.
-Goldberg/GBE JSON and CODEX/RUNE INI snapshots are normalized into the shared
-core model. Atomic file replacement, partial writes, inotify overflow, daemon
+Goldberg/GBE JSON, CODEX/RUNE INI, and Steam binary stats snapshots are
+normalized into the shared core model. Atomic file replacement, partial writes, inotify overflow, daemon
 restarts, and offline sync are handled without relocking a previously observed
 achievement.
 

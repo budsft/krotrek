@@ -34,6 +34,7 @@ pub enum AchievementParserKind {
     GbeForkJson,
     CodexIni,
     RuneIni,
+    SteamStats,
 }
 
 impl AchievementParserKind {
@@ -43,6 +44,7 @@ impl AchievementParserKind {
             Self::GbeForkJson => "gbe_fork_json",
             Self::CodexIni => "codex_ini",
             Self::RuneIni => "rune_ini",
+            Self::SteamStats => "steam_stats",
         }
     }
 }
@@ -56,6 +58,7 @@ impl std::str::FromStr for AchievementParserKind {
             "gbe_fork_json" => Ok(Self::GbeForkJson),
             "codex_ini" => Ok(Self::CodexIni),
             "rune_ini" => Ok(Self::RuneIni),
+            "steam_stats" => Ok(Self::SteamStats),
             _ => Err(format!("unsupported achievement parser: {value}")),
         }
     }

@@ -12,6 +12,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::steam;
+
 /// The supported on-disk runtime formats.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -25,6 +27,9 @@ pub enum AchievementParser {
     CodexIni,
     /// RUNE-compatible `achievements.ini` state files.
     RuneIni,
+    /// The official Steam client's binary `UserGameStats_<account>_<appid>.bin`,
+    /// decoded with the `UserGameStatsSchema_<appid>.bin` beside it.
+    SteamStats,
 }
 
 impl AchievementParser {
@@ -34,6 +39,7 @@ impl AchievementParser {
             Self::GbeForkJson => "gbe_fork_json",
             Self::CodexIni => "codex_ini",
             Self::RuneIni => "rune_ini",
+            Self::SteamStats => "steam_stats",
         }
     }
 }
@@ -47,6 +53,7 @@ impl std::str::FromStr for AchievementParser {
             "gbe_fork_json" => Ok(Self::GbeForkJson),
             "codex_ini" => Ok(Self::CodexIni),
             "rune_ini" => Ok(Self::RuneIni),
+            "steam_stats" => Ok(Self::SteamStats),
             _ => Err(format!("unsupported achievement parser: {value}")),
         }
     }
@@ -104,7 +111,14 @@ pub struct AchievementDefinition {
 pub enum ParseError {
     InvalidJson(String),
     InvalidShape(String),
-    InvalidIni { line: usize, message: String },
+    InvalidIni {
+        line: usize,
+        message: String,
+    },
+    InvalidBinary(String),
+    /// Steam writes a game's schema the first time it runs through Steam;
+    /// without it the user file's bits cannot be named.
+    MissingSchema(std::path::PathBuf),
     Io(std::io::Error),
 }
 
@@ -116,6 +130,12 @@ impl std::fmt::Display for ParseError {
             Self::InvalidIni { line, message } => {
                 write!(f, "invalid achievement INI at line {line}: {message}")
             }
+            Self::InvalidBinary(message) => write!(f, "invalid Steam stats file: {message}"),
+            Self::MissingSchema(path) => write!(
+                f,
+                "Steam has not written the achievement schema {} yet; launch the game through Steam once",
+                path.display()
+            ),
             Self::Io(error) => write!(f, "could not read achievement file: {error}"),
         }
     }
@@ -139,6 +159,12 @@ pub fn parse_achievement_snapshot(
             parse_goldberg_json(input)?
         }
         AchievementParser::CodexIni | AchievementParser::RuneIni => parse_emu_ini(input)?,
+        AchievementParser::SteamStats => {
+            return Err(ParseError::InvalidShape(
+                "Steam stats are binary and need their schema; use parse_achievement_file"
+                    .to_string(),
+            ));
+        }
     };
     Ok(AchievementSnapshot {
         parser,
@@ -151,8 +177,33 @@ pub fn parse_achievement_file(
     parser: AchievementParser,
     path: &Path,
 ) -> Result<AchievementSnapshot, ParseError> {
+    if parser == AchievementParser::SteamStats {
+        return parse_steam_stats_file(path);
+    }
     let input = read_bounded_regular_file(path)?;
     parse_achievement_snapshot(parser, &input)
+}
+
+fn parse_steam_stats_file(path: &Path) -> Result<AchievementSnapshot, ParseError> {
+    // Read the user file first so that its absence reports the source as
+    // missing, as for every other format.
+    let stats = read_bounded_regular_bytes(path)?;
+    let schema_path = steam::schema_path_for(path).ok_or_else(|| {
+        ParseError::InvalidShape(format!(
+            "`{}` is not named UserGameStats_<account>_<appid>.bin",
+            path.display()
+        ))
+    })?;
+    let schema = match read_bounded_regular_bytes(&schema_path) {
+        Err(ParseError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(ParseError::MissingSchema(schema_path));
+        }
+        result => result?,
+    };
+    Ok(AchievementSnapshot {
+        parser: AchievementParser::SteamStats,
+        achievements: steam::parse_steam_stats(&stats, &schema)?,
+    })
 }
 
 /// Largest runtime or definition file Krotrek will read.  Real files are far
@@ -163,6 +214,13 @@ pub const MAX_ACHIEVEMENT_FILE_BYTES: u64 = 16 * 1024 * 1024;
 /// non-blocking so a FIFO cannot hang the caller, only regular files are read
 /// (rejecting devices such as `/dev/zero`), and the read stops at the cap.
 fn read_bounded_regular_file(path: &Path) -> Result<String, ParseError> {
+    String::from_utf8(read_bounded_regular_bytes(path)?).map_err(|error| {
+        ParseError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+    })
+}
+
+/// Byte-oriented form of [`read_bounded_regular_file`] for binary formats.
+pub(crate) fn read_bounded_regular_bytes(path: &Path) -> Result<Vec<u8>, ParseError> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
 
@@ -177,9 +235,9 @@ fn read_bounded_regular_file(path: &Path) -> Result<String, ParseError> {
             "achievement path is not a regular file",
         )));
     }
-    let mut input = String::new();
+    let mut input = Vec::new();
     file.take(MAX_ACHIEVEMENT_FILE_BYTES + 1)
-        .read_to_string(&mut input)?;
+        .read_to_end(&mut input)?;
     if input.len() as u64 > MAX_ACHIEVEMENT_FILE_BYTES {
         return Err(ParseError::Io(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -532,6 +590,33 @@ fn normalize_epoch_seconds(value: i64) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_steam_stats_with_the_schema_beside_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let stats_path = dir.path().join("UserGameStats_7_480.bin");
+        let missing = parse_achievement_file(AchievementParser::SteamStats, &stats_path);
+        assert!(
+            matches!(missing, Err(ParseError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound)
+        );
+
+        fs::write(&stats_path, steam::test_support::user_stats_file()).unwrap();
+        let no_schema = parse_achievement_file(AchievementParser::SteamStats, &stats_path);
+        assert!(matches!(no_schema, Err(ParseError::MissingSchema(_))));
+
+        fs::write(
+            dir.path().join("UserGameStatsSchema_480.bin"),
+            steam::test_support::schema_file(),
+        )
+        .unwrap();
+        let snapshot = parse_achievement_file(AchievementParser::SteamStats, &stats_path).unwrap();
+        assert_eq!(snapshot.parser, AchievementParser::SteamStats);
+        assert_eq!(snapshot.unlocked().count(), 3);
+        assert!(
+            parse_achievement_snapshot(AchievementParser::SteamStats, "").is_err(),
+            "binary Steam stats cannot be parsed from text"
+        );
+    }
 
     #[test]
     fn parses_goldberg_wrapped_runtime_json() {

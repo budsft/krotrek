@@ -9,6 +9,7 @@ mod achievements;
 mod discovery;
 mod process;
 mod session;
+mod steam;
 
 pub use achievements::{
     AchievementDefinition, AchievementObservation, AchievementParser, AchievementSnapshot,

@@ -31,6 +31,13 @@ Kirigami.ScrollablePage {
         {
             name: qsTr("RUNE"),
             paths: ["PREFIX/drive_c/users/<USER>/Documents/Steam/RUNE/<APPID>/achievements.ini"]
+        },
+        {
+            name: qsTr("Steam (official client)"),
+            paths: [
+                "~/.local/share/Steam/appcache/stats/UserGameStats_<ACCOUNT>_<APPID>.bin",
+                "~/.var/app/com.valvesoftware.Steam/.local/share/Steam/appcache/stats/UserGameStats_<ACCOUNT>_<APPID>.bin"
+            ]
         }
     ]
 
@@ -39,14 +46,14 @@ Kirigami.ScrollablePage {
         spacing: Kirigami.Units.largeSpacing
 
         Kirigami.Heading {
-            text: qsTr("Known emulator runtime paths")
+            text: qsTr("Known achievement runtime paths")
             level: 2
         }
         Controls.Label {
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
             textFormat: Text.PlainText
-            text: qsTr("Known layouts supported by Krotrek. PREFIX is the Wine/Proton prefix, <USER> is its Windows user, and <APPID> is the Steam AppID. These paths are shown whether or not they exist on disk.")
+            text: qsTr("Known layouts supported by Krotrek. PREFIX is the Wine/Proton prefix, <USER> is its Windows user, and <APPID> is the Steam AppID. <ACCOUNT> is the Steam account ID; Steam games are read from the Steam client's own folder, not from a prefix. These paths are shown whether or not they exist on disk.")
             color: Kirigami.Theme.neutralTextColor
         }
 

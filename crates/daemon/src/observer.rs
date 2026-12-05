@@ -483,6 +483,7 @@ fn to_tracking_parser(parser: AchievementParserKind) -> AchievementParser {
         AchievementParserKind::GbeForkJson => AchievementParser::GbeForkJson,
         AchievementParserKind::CodexIni => AchievementParser::CodexIni,
         AchievementParserKind::RuneIni => AchievementParser::RuneIni,
+        AchievementParserKind::SteamStats => AchievementParser::SteamStats,
     }
 }
 
@@ -516,7 +517,10 @@ fn file_fingerprint(path: &Path) -> String {
 fn retryable_snapshot_error(error: &ParseError) -> bool {
     matches!(
         error,
-        ParseError::InvalidJson(_) | ParseError::InvalidShape(_) | ParseError::InvalidIni { .. }
+        ParseError::InvalidJson(_)
+            | ParseError::InvalidShape(_)
+            | ParseError::InvalidIni { .. }
+            | ParseError::InvalidBinary(_)
     )
 }
 

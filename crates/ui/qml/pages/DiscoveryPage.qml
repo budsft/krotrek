@@ -195,7 +195,7 @@ Kirigami.ScrollablePage {
 
     FolderDialog {
         id: folderDialog
-        title: qsTr("Choose a Wine prefix or a folder containing prefixes")
+        title: qsTr("Choose a Wine prefix, a folder containing prefixes, or Steam's appcache/stats folder")
         onAccepted: {
             var selected = selectedFolder.toString()
             if (selected.startsWith("file://")) selected = decodeURIComponent(selected.slice(7))

@@ -829,6 +829,9 @@ fn parser_kind(
         krotrek_core::tracking::AchievementParser::RuneIni => {
             krotrek_core::AchievementParserKind::RuneIni
         }
+        krotrek_core::tracking::AchievementParser::SteamStats => {
+            krotrek_core::AchievementParserKind::SteamStats
+        }
     }
 }
 

@@ -5,16 +5,18 @@
 //! or launcher directories on its own.  The daemon can present the returned
 //! candidates for confirmation before turning one into a tracked profile.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
-use super::achievements::AchievementParser;
+use super::achievements::{AchievementParser, read_bounded_regular_bytes};
 use super::process::ProcessCandidate;
+use super::steam;
 
 /// Alias used by discovery/profile code when it only needs the parser kind.
 pub type ParserKind = AchievementParser;
@@ -493,6 +495,11 @@ fn walk_selected_root(
         return;
     }
 
+    if is_steam_stats_dir(dir) {
+        found.extend(scan_steam_stats(dir, budget));
+        return;
+    }
+
     if let Some((parser, runtime_name, detection)) = known_layout(dir) {
         found.extend(scan_known_layout(
             dir,
@@ -559,6 +566,83 @@ fn known_layout(dir: &Path) -> Option<(AchievementParser, &'static str, &'static
         return Some((AchievementParser::RuneIni, "achievements.ini", "Steam/RUNE"));
     }
     None
+}
+
+/// The Steam client's `appcache/stats`, which holds the official per-account
+/// achievement state of every game played through Steam.
+fn is_steam_stats_dir(dir: &Path) -> bool {
+    dir.file_name()
+        .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("stats"))
+        && parent_named(dir, "appcache")
+}
+
+/// Choose one `UserGameStats_<account>_<appid>.bin` per AppID: the account
+/// Steam marks as most recently signed in when it has a file for the game,
+/// otherwise the most recently written file.
+fn scan_steam_stats(dir: &Path, budget: &mut WalkBudget) -> Vec<DiscoveredSource> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    budget.directories += 1;
+    let mut by_app: BTreeMap<u64, Vec<(u64, PathBuf, SystemTime)>> = BTreeMap::new();
+    for entry in entries.flatten() {
+        if !budget.visit_entry() {
+            break;
+        }
+        // `DirEntry` metadata does not follow symlinks.
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        let Some((account, app_id)) = entry
+            .file_name()
+            .to_str()
+            .and_then(steam::parse_user_stats_file_name)
+        else {
+            continue;
+        };
+        let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        by_app
+            .entry(app_id)
+            .or_default()
+            .push((account, entry.path(), modified));
+    }
+    if by_app.is_empty() {
+        return Vec::new();
+    }
+    let preferred = dir
+        .parent()
+        .and_then(Path::parent)
+        .and_then(|steam_root| {
+            read_bounded_regular_bytes(&steam_root.join("config/loginusers.vdf")).ok()
+        })
+        .and_then(|bytes| steam::most_recent_account_id(&String::from_utf8_lossy(&bytes)));
+    by_app
+        .into_iter()
+        .filter_map(|(app_id, files)| {
+            let (_, runtime_path, _) = files
+                .iter()
+                .find(|(account, _, _)| Some(*account) == preferred)
+                .or_else(|| {
+                    files.iter().max_by(|left, right| {
+                        left.2.cmp(&right.2).then_with(|| right.1.cmp(&left.1))
+                    })
+                })?;
+            Some(DiscoveredSource {
+                app_id: app_id.to_string(),
+                source: AchievementSource {
+                    parser: AchievementParser::SteamStats,
+                    runtime_path: runtime_path.clone(),
+                    definition_path: None,
+                },
+                detection: "Steam appcache/stats".to_owned(),
+                runtime_exists: true,
+                prefix_path: None,
+            })
+        })
+        .collect()
 }
 
 fn parent_named(path: &Path, expected: &str) -> bool {
@@ -861,6 +945,67 @@ mod tests {
                 .contains(&fs::canonicalize(&prefix).unwrap())
         );
         fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn steam_stats_choose_the_most_recent_login_or_newest_file() {
+        let root = temp_root();
+        let stats = root.join("Steam/appcache/stats");
+        let write_at = |name: &str, seconds: u64| {
+            let path = stats.join(name);
+            touch(&path);
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+                .unwrap();
+            path
+        };
+        let first_480 = write_at("UserGameStats_1_480.bin", 2_000);
+        let second_480 = write_at("UserGameStats_2_480.bin", 1_000);
+        let only_570 = write_at("UserGameStats_1_570.bin", 1_000);
+        write_at("UserGameStatsSchema_480.bin", 1_000);
+        write_at("UserGameStats_1_0.bin", 1_000);
+
+        let paths = |found: &[DiscoveredSource]| {
+            found
+                .iter()
+                .map(|source| {
+                    assert_eq!(source.source.parser, AchievementParser::SteamStats);
+                    (source.app_id.clone(), source.source.runtime_path.clone())
+                })
+                .collect::<Vec<_>>()
+        };
+        let canonical = |path: &Path| fs::canonicalize(path).unwrap();
+
+        // Without loginusers.vdf, the newest file wins.
+        let found = discover_selected_root(&root).unwrap();
+        assert_eq!(
+            paths(&found),
+            [
+                ("480".to_owned(), canonical(&first_480)),
+                ("570".to_owned(), canonical(&only_570)),
+            ]
+        );
+
+        // The most recent login wins where it has a file for the game.
+        let login_users = root.join("Steam/config/loginusers.vdf");
+        fs::create_dir_all(login_users.parent().unwrap()).unwrap();
+        fs::write(
+            &login_users,
+            "\"users\" { \"76561197960265730\" { \"MostRecent\" \"1\" } }",
+        )
+        .unwrap();
+        let found = discover_selected_root(&stats).unwrap();
+        assert_eq!(
+            paths(&found),
+            [
+                ("480".to_owned(), canonical(&second_480)),
+                ("570".to_owned(), canonical(&only_570)),
+            ]
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
