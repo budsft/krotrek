@@ -1,3 +1,17 @@
+krotrek (0.2.0) unstable; urgency=medium
+
+  * Add play history transfer: export sessions and achievement unlocks to a
+    file and import them on another Krotrek, including games that are not
+    installed there.
+  * Replace the Notify page with the Transfer page and move the game
+    notifications switch to Settings.
+  * Fix an achievement unlock time that changed during an upload never
+    reaching Krollect.
+  * Fix discovery scheduling; replace chrono with time and upgrade sha2.
+  * Upgrade the database schema to version 10; earlier releases cannot open it.
+
+ -- budsft <maintainers@krotrek.invalid>  Sat, 05 Dec 2026 03:15:24 -0700
+
 krotrek (0.1.9) unstable; urgency=medium
 
   * Add a Directory tab with known emulator runtime path templates.
