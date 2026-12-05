@@ -10,7 +10,8 @@ use anyhow::Result;
 use krotrek_core::Timestamp;
 use krotrek_core::tracking::{
     AchievementObservation as ParsedAchievementObservation, AchievementParser, ParseError,
-    ProcScanner, SessionEvent, SessionTracker, parse_achievement_file, parse_definition_file,
+    ProcScanner, ProcessCandidate, SessionEvent, SessionTracker, parse_achievement_file,
+    parse_definition_file,
 };
 use krotrek_core::{AchievementObservation, AchievementParserKind, SourceHealth, StoredProfile};
 use notify::{Config, RecommendedWatcher, RecursiveMode, Watcher};
@@ -124,6 +125,21 @@ impl Observer {
             }
         }
 
+        // Read the process table once per tick and match it against every
+        // enabled game, rather than once per game.
+        let processes = match &self.scanner {
+            Some(scanner) if !enabled.is_empty() && !self.state.is_paused() => {
+                match scanner.scan_processes() {
+                    Ok(processes) => Some(processes),
+                    Err(error) => {
+                        warn!(error = %error, "process scan failed");
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
+
         let now = Instant::now();
         let observed_at = Timestamp::now().unix_timestamp();
         for stored in enabled {
@@ -187,7 +203,7 @@ impl Observer {
                 continue;
             }
             tracker.resume();
-            let Some(scanner) = &self.scanner else {
+            let Some(processes) = &processes else {
                 continue;
             };
             let matchers = profile
@@ -195,15 +211,11 @@ impl Observer {
                 .iter()
                 .map(to_tracking_matcher)
                 .collect::<Vec<_>>();
-            let candidates = match scanner.scan(&matchers) {
-                Ok(candidates) => candidates,
-                Err(error) => {
-                    warn!(error = %error, app_id = %profile.app_id, "process scan failed");
-                    continue;
-                }
-            };
+            let candidates = game_processes(&profile.app_id, &matchers, processes);
             let matched_processes = candidates.len();
-            let identities = candidates.into_iter().map(|candidate| candidate.identity);
+            let identities = candidates
+                .into_iter()
+                .map(|candidate| candidate.identity.clone());
             let session_before = tracker.active_session_id();
             let Some(event) = tracker.observe(now, observed_at, identities) else {
                 if let Some(session_id) = session_before.filter(|_| !tracker.is_active())
@@ -477,6 +489,24 @@ fn to_tracking_matcher(
     }
 }
 
+/// A game's processes: those its executable matchers select, plus any the
+/// Steam client launched for its AppID.
+fn game_processes<'a>(
+    app_id: &str,
+    matchers: &[krotrek_core::tracking::ProcessMatcher],
+    processes: &'a [ProcessCandidate],
+) -> Vec<&'a ProcessCandidate> {
+    processes
+        .iter()
+        .filter(|candidate| {
+            candidate.steam_app_id.as_deref() == Some(app_id)
+                || matchers
+                    .iter()
+                    .any(|matcher| matcher.matches(candidate).is_some())
+        })
+        .collect()
+}
+
 fn to_tracking_parser(parser: AchievementParserKind) -> AchievementParser {
     match parser {
         AchievementParserKind::GoldbergJson => AchievementParser::GoldbergJson,
@@ -656,6 +686,42 @@ mod tests {
         });
         assert_eq!(parsed.achievement_key, "A");
         assert_eq!(parsed.unlocked_at.unwrap().unix_timestamp(), 1_700_000_000);
+    }
+
+    #[test]
+    fn games_match_by_executable_or_steam_app_id() {
+        let process = |pid: u32, name: &str, steam_app_id: Option<&str>| ProcessCandidate {
+            identity: krotrek_core::tracking::ProcessIdentity {
+                boot_id: "boot".into(),
+                pid,
+                start_ticks: 1,
+            },
+            host_executable_path: PathBuf::from(format!("/games/{name}")),
+            executable_path: PathBuf::from(format!("/games/{name}")),
+            executable_name: name.into(),
+            command_line: vec![name.into()],
+            command_line_suffix: String::new(),
+            wine_prefix: None,
+            is_wine: false,
+            steam_app_id: steam_app_id.map(Into::into),
+        };
+        let processes = [
+            process(1, "bound", None),
+            process(2, "steam-game", Some("480")),
+            process(3, "other-steam-game", Some("570")),
+            process(4, "unrelated", None),
+        ];
+        let pids = |matchers: &[krotrek_core::tracking::ProcessMatcher]| {
+            game_processes("480", matchers, &processes)
+                .iter()
+                .map(|candidate| candidate.identity.pid)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(pids(&[]), [2]);
+        assert_eq!(
+            pids(&[krotrek_core::tracking::ProcessMatcher::new("bound")]),
+            [1, 2]
+        );
     }
 
     #[test]

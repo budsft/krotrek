@@ -687,6 +687,7 @@ mod tests {
             command_line_suffix: String::new(),
             wine_prefix: Some(prefix.to_path_buf()),
             is_wine: true,
+            steam_app_id: None,
         }
     }
 

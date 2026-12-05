@@ -26,8 +26,12 @@ the game runs. When several Steam accounts have played a game, Krotrek reads
 the account marked most recent in `config/loginusers.vdf`, otherwise the most
 recently written file.
 
-For playtime, the daemon observes the same-user process table and joins matching
-process lifetimes into one monotonic session. Newly discovered games get a
+For playtime, the daemon reads the same-user process table once every three
+seconds, matches it against every enabled Library game, and joins matching
+process lifetimes into one monotonic session. A game launched by the Steam
+client is recognized by its AppID, from the `SteamAppId` environment variable
+or from Steam's `reaper SteamLaunch AppId=<appid>` wrapper, so it needs no
+executable binding; non-Steam shortcuts are ignored. Newly discovered games get a
 60-second executable watch, checked every 10 seconds. The watch can use a
 unique game executable in a running launch command when the process's Wine
 prefix is hidden. After the watch, an exact Faugus prefix-to-executable mapping
