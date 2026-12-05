@@ -318,10 +318,14 @@ impl GameProfile {
 
     /// Return explicitly configured sources, falling back to the legacy
     /// single runtime/definition pair when a profile was created by an older
-    /// UI or a hand-written config.
+    /// UI or a hand-written config.  An empty runtime path marks a game with
+    /// no local source yet, such as one added by importing play history.
     pub fn effective_sources(&self) -> Vec<AchievementSource> {
         if !self.sources.is_empty() {
             return self.sources.clone();
+        }
+        if self.runtime_state_path.as_os_str().is_empty() {
+            return Vec::new();
         }
         vec![AchievementSource {
             kind: self.parser,
@@ -493,5 +497,12 @@ mod tests {
             profile.effective_sources()[0].state_path,
             PathBuf::from("/tmp/achievements.json")
         );
+    }
+
+    #[test]
+    fn sourceless_profile_has_no_effective_sources() {
+        let profile =
+            GameProfile::new("480", "Example", AchievementParserKind::GoldbergJson, "").unwrap();
+        assert!(profile.effective_sources().is_empty());
     }
 }

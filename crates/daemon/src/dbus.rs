@@ -117,6 +117,41 @@ impl DbusApi {
         self.state.cleanup_status_json().map_err(fdo_error)
     }
 
+    async fn list_sessions(&self) -> zbus::fdo::Result<String> {
+        self.state.transfer_sessions_json().map_err(fdo_error)
+    }
+
+    async fn export_sessions(&self, request_json: String) -> zbus::fdo::Result<String> {
+        self.state
+            .build_session_export_json(&request_json)
+            .map_err(fdo_error)
+    }
+
+    async fn mark_sessions_exported(&self, session_ids_json: String) -> zbus::fdo::Result<()> {
+        self.state
+            .mark_sessions_exported_json(&session_ids_json)
+            .map_err(fdo_error)
+    }
+
+    async fn preview_session_import(&self, document_json: String) -> zbus::fdo::Result<String> {
+        self.state
+            .preview_session_import_json(&document_json)
+            .map_err(fdo_error)
+    }
+
+    async fn import_sessions(
+        &self,
+        document_json: String,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> zbus::fdo::Result<String> {
+        let report = self
+            .state
+            .import_sessions_json(&document_json)
+            .map_err(fdo_error)?;
+        self.signal_profiles(&emitter).await.map_err(fdo_error)?;
+        Ok(report)
+    }
+
     async fn bind_profile_process(
         &self,
         profile_id: String,

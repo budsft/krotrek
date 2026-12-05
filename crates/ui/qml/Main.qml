@@ -44,6 +44,11 @@ Controls.ApplicationWindow {
         selectedNavigationIndex = index
     }
 
+    function openTransfer(appId) {
+        transferPage.prepare(appId)
+        showPage(3)
+    }
+
     function openGame(profileId) {
         libraryGameDetailPage.prepare(profileId)
         contentStack.currentIndex = 6
@@ -224,9 +229,9 @@ Controls.ApplicationWindow {
                                 {label: qsTr("Library"), iconName: "folder-games-symbolic", pageIndex: 0},
                                 {label: qsTr("Discovery"), iconName: "map-flat-symbolic", pageIndex: 1},
                                 {label: qsTr("Connect"), iconName: "network-connect", pageIndex: 2},
-                                {label: qsTr("Notify"), iconName: "notifications-symbolic", pageIndex: 3},
                                 {label: qsTr("Status"), iconName: "dialog-information", pageIndex: 4},
-                                {label: qsTr("Directory"), iconName: "folder", pageIndex: 7}
+                                {label: qsTr("Directory"), iconName: "folder", pageIndex: 7},
+                                {label: qsTr("Transfer"), iconName: "document-swap-symbolic", pageIndex: 3}
                             ]
                             delegate: Controls.Button {
                                 id: navigationButton
@@ -348,9 +353,10 @@ Controls.ApplicationWindow {
                         id: connectionPage
                         client: daemonClient
                     }
-                    NotificationsPage {
-                        id: notificationsPage
+                    TransferPage {
+                        id: transferPage
                         client: daemonClient
+                        appWindow: window
                     }
                     DiagnosticsPage {
                         id: diagnosticsPage
@@ -367,6 +373,7 @@ Controls.ApplicationWindow {
                         client: daemonClient
                         appWindow: window
                         onBackToLibrary: window.showPage(0)
+                        onExportSessionsRequested: function(appId) { window.openTransfer(appId) }
                     }
                     DirectoryPage {}
                 }
