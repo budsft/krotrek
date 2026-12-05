@@ -6,12 +6,16 @@ use crate::models::{
     LibraryGameDetail, LibraryGameSummary, LibrarySourceStatus, SourceHealth, SteamAppId,
     SyncAchievement, SyncSession, SyncState, SyncStatus,
 };
+use crate::transfer::{
+    ExportAchievement, ExportGame, ExportOrigin, ExportRequest, ExportSession, ImportGameReport,
+    ImportReport, SessionExport, TransferSession,
+};
 use rusqlite::{
     Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
     params_from_iter,
 };
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::convert::TryFrom;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -19,7 +23,7 @@ use std::time::{Duration as StdDuration, Instant};
 use thiserror::Error;
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i32 = 9;
+const SCHEMA_VERSION: i32 = 10;
 
 #[derive(Debug, Error)]
 pub enum DatabaseError {
@@ -69,6 +73,9 @@ pub struct PendingAsset {
 }
 
 pub type CleanupStatusEntry = (Uuid, PathBuf, String, Option<String>);
+
+/// App id, title, duration, end time, origin instance id, and origin label.
+type ExportSessionRow = (String, String, i64, String, Option<String>, Option<String>);
 
 #[derive(Debug)]
 pub struct Database {
@@ -126,7 +133,7 @@ impl Database {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if !matches!(version, 0 | 6 | 7 | 8 | SCHEMA_VERSION) {
+        if !matches!(version, 0 | 6 | 7 | 8 | 9 | SCHEMA_VERSION) {
             return Err(DatabaseError::Profile(format!(
                 "database schema {version} is incompatible with this clean-start build; move or delete the Krotrek data directory and start again"
             )));
@@ -378,7 +385,34 @@ impl Database {
             "CREATE TABLE IF NOT EXISTS krollect_contact (
                endpoint TEXT PRIMARY KEY NOT NULL,
                connected_at TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS local_instance (
+               id TEXT PRIMARY KEY NOT NULL
              );",
+        )?;
+        // Version 10: play-history transfer.  NULL origin columns mean the
+        // session was recorded on this machine.
+        for column in [
+            "origin_instance_id",
+            "origin_label",
+            "imported_at",
+            "exported_at",
+        ] {
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('completed_sessions') WHERE name = ?1)",
+                [column],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                tx.execute_batch(&format!(
+                    "ALTER TABLE completed_sessions ADD COLUMN {column} TEXT;"
+                ))?;
+            }
+        }
+        tx.execute(
+            "INSERT INTO local_instance (id)
+             SELECT ?1 WHERE NOT EXISTS (SELECT 1 FROM local_instance)",
+            [Uuid::new_v4().to_string()],
         )?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
@@ -1081,11 +1115,8 @@ impl Database {
                 "game install path must be absolute".to_owned(),
             ));
         }
-        if profile.runtime_state_path.as_os_str().is_empty() {
-            return Err(DatabaseError::Profile(
-                "runtime state path cannot be empty".to_owned(),
-            ));
-        }
+        // An empty runtime path is allowed: it marks a game without a local
+        // achievement source, such as one added by importing play history.
         let id = profile.id.to_string();
         let method_changed = self
             .profile(profile.id)?
@@ -2775,11 +2806,15 @@ impl Database {
         }))
     }
 
+    /// Mark an uploaded batch as synced.  `achievements` are the unlocks as
+    /// they were sent: one whose time changed while the upload was in flight,
+    /// for example to an earlier time from an import, stays pending so the
+    /// new value is sent next.
     pub fn mark_sync_succeeded(
         &mut self,
         app_id: &str,
         session_ids: &[Uuid],
-        achievement_keys: &[String],
+        achievements: &[SyncAchievement],
     ) -> Result<(), DatabaseError> {
         let tx = self.conn.transaction()?;
         for session_id in session_ids {
@@ -2789,11 +2824,24 @@ impl Database {
                 params![app_id, session_id.to_string()],
             )?;
         }
-        for key in achievement_keys {
+        for achievement in achievements {
+            let stored: Option<Option<String>> = tx
+                .query_row(
+                    "SELECT unlocked_at FROM achievement_observations
+                      WHERE app_id = ?1 AND achievement_key = ?2",
+                    params![app_id, achievement.achievement_key],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(stored) = stored else { continue };
+            let stored = stored.map(|value| parse_timestamp(&value)).transpose()?;
+            if stored != achievement.unlocked_at {
+                continue;
+            }
             tx.execute(
                 "UPDATE achievement_observations SET synced = 1
                   WHERE app_id = ?1 AND achievement_key = ?2",
-                params![app_id, key],
+                params![app_id, achievement.achievement_key],
             )?;
         }
         tx.execute(
@@ -2954,6 +3002,409 @@ impl Database {
             next_attempt_at,
             last_error,
         })
+    }
+
+    /// This installation's stable identity, used as the origin of sessions
+    /// recorded here when they are exported.
+    pub fn local_instance_id(&self) -> Result<Uuid, DatabaseError> {
+        let id: String =
+            self.conn
+                .query_row("SELECT id FROM local_instance LIMIT 1", [], |row| {
+                    row.get(0)
+                })?;
+        parse_uuid(&id)
+    }
+
+    /// Every completed session, newest first, for the Transfer page.
+    pub fn transfer_sessions(&self) -> Result<Vec<TransferSession>, DatabaseError> {
+        let mut statement = self.conn.prepare(
+            "SELECT c.session_id, c.profile_id, c.app_id,
+                    COALESCE(m.title, p.display_name), c.duration_seconds, c.ended_at,
+                    c.origin_instance_id, c.origin_label, c.imported_at, c.exported_at
+               FROM completed_sessions c
+               JOIN profiles p ON p.id = c.profile_id
+               LEFT JOIN game_metadata m ON m.app_id = c.app_id
+              ORDER BY c.ended_at DESC, c.session_id",
+        )?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, Option<String>>(7)?,
+                    row.get::<_, Option<String>>(8)?,
+                    row.get::<_, Option<String>>(9)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter()
+            .map(
+                |(
+                    session_id,
+                    profile_id,
+                    app_id,
+                    title,
+                    duration,
+                    ended_at,
+                    origin_id,
+                    origin_label,
+                    imported_at,
+                    exported_at,
+                )| {
+                    Ok(TransferSession {
+                        session_id: parse_uuid(&session_id)?,
+                        profile_id: parse_uuid(&profile_id)?,
+                        app_id,
+                        title,
+                        duration_seconds: u64::try_from(duration)
+                            .map_err(|_| DatabaseError::IntegerRange)?,
+                        ended_at: parse_timestamp(&ended_at)?,
+                        origin_label: origin_id.map(|_| origin_label.unwrap_or_default()),
+                        imported_at: imported_at
+                            .map(|value| parse_timestamp(&value))
+                            .transpose()?,
+                        exported_at: exported_at
+                            .map(|value| parse_timestamp(&value))
+                            .transpose()?,
+                    })
+                },
+            )
+            .collect()
+    }
+
+    /// Build an export document.  Nothing is marked as exported here: the UI
+    /// does that with [`Self::mark_sessions_exported`] once the file is
+    /// safely written.
+    pub fn build_session_export(
+        &self,
+        request: &ExportRequest,
+        exporter_label: &str,
+    ) -> Result<SessionExport, DatabaseError> {
+        let local = ExportOrigin {
+            instance_id: self.local_instance_id()?,
+            label: exporter_label.to_owned(),
+        };
+        let mut export = SessionExport::new(local.clone());
+        let mut games = BTreeMap::<String, ExportGame>::new();
+        let mut seen = HashSet::new();
+        for session_id in &request.session_ids {
+            if !seen.insert(*session_id) {
+                continue;
+            }
+            let row: Option<ExportSessionRow> = self
+                .conn
+                .query_row(
+                    "SELECT c.app_id, COALESCE(m.title, p.display_name), c.duration_seconds,
+                            c.ended_at, c.origin_instance_id, c.origin_label
+                       FROM completed_sessions c
+                       JOIN profiles p ON p.id = c.profile_id
+                       LEFT JOIN game_metadata m ON m.app_id = c.app_id
+                      WHERE c.session_id = ?1",
+                    [session_id.to_string()],
+                    |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                            row.get(5)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            let Some((app_id, title, duration, ended_at, origin_id, origin_label)) = row else {
+                return Err(DatabaseError::Profile(format!(
+                    "session {session_id} no longer exists"
+                )));
+            };
+            let origin = match origin_id {
+                Some(id) => ExportOrigin {
+                    instance_id: parse_uuid(&id)?,
+                    label: origin_label.unwrap_or_default(),
+                },
+                None => local.clone(),
+            };
+            games
+                .entry(app_id.clone())
+                .or_insert_with(|| ExportGame {
+                    app_id,
+                    title,
+                    sessions: Vec::new(),
+                    achievements: Vec::new(),
+                })
+                .sessions
+                .push(ExportSession {
+                    session_id: *session_id,
+                    duration_seconds: u64::try_from(duration)
+                        .map_err(|_| DatabaseError::IntegerRange)?,
+                    ended_at: parse_timestamp(&ended_at)?,
+                    origin,
+                });
+        }
+        for app_id in &request.achievement_app_ids {
+            let profile: Option<(String, String)> = self
+                .conn
+                .query_row(
+                    "SELECT p.id, COALESCE(m.title, p.display_name)
+                       FROM profiles p LEFT JOIN game_metadata m ON m.app_id = p.app_id
+                      WHERE p.app_id = ?1",
+                    [app_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let Some((profile_id, title)) = profile else {
+                continue;
+            };
+            let mut statement = self.conn.prepare(
+                "SELECT achievement_key, unlocked_at FROM achievement_observations
+                  WHERE profile_id = ?1 AND unlocked = 1 ORDER BY achievement_key",
+            )?;
+            let achievements = statement
+                .query_map([&profile_id], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .map(|(achievement_key, unlocked_at)| {
+                    Ok(ExportAchievement {
+                        achievement_key,
+                        unlocked_at: unlocked_at
+                            .map(|value| parse_timestamp(&value))
+                            .transpose()?,
+                    })
+                })
+                .collect::<Result<Vec<_>, DatabaseError>>()?;
+            if achievements.is_empty() {
+                continue;
+            }
+            games
+                .entry(app_id.clone())
+                .or_insert_with(|| ExportGame {
+                    app_id: app_id.clone(),
+                    title,
+                    sessions: Vec::new(),
+                    achievements: Vec::new(),
+                })
+                .achievements = achievements;
+        }
+        for mut game in games.into_values() {
+            game.sessions
+                .sort_by_key(|session| (session.ended_at, session.session_id));
+            export.games.push(game);
+        }
+        Ok(export)
+    }
+
+    pub fn mark_sessions_exported(
+        &mut self,
+        session_ids: &[Uuid],
+        exported_at: Timestamp,
+    ) -> Result<(), DatabaseError> {
+        let tx = self.conn.transaction()?;
+        for session_id in session_ids {
+            tx.execute(
+                "UPDATE completed_sessions SET exported_at = ?2 WHERE session_id = ?1",
+                params![session_id.to_string(), exported_at.to_rfc3339()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Merge an export into this database.  With `dry_run` the same work is
+    /// done inside a transaction that is rolled back, so a preview always
+    /// matches the real import.  Sessions are keyed by UUID: identical ones
+    /// are duplicates, and any difference is a conflict that is skipped,
+    /// never overwritten, because Krollect rejects a changed session.
+    /// Imported unlocks never notify and never relock.
+    pub fn import_sessions(
+        &mut self,
+        export: &SessionExport,
+        dry_run: bool,
+    ) -> Result<ImportReport, DatabaseError> {
+        let local_id = self.local_instance_id()?;
+        let now = Timestamp::now().to_rfc3339();
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut report = ImportReport {
+            exporter_label: export.exporter.label.clone(),
+            exported_at: Some(export.exported_at),
+            ..ImportReport::default()
+        };
+        for game in &export.games {
+            if game.sessions.is_empty() && game.achievements.is_empty() {
+                continue;
+            }
+            let existing: Option<(String, String)> = tx
+                .query_row(
+                    "SELECT p.id, COALESCE(m.title, p.display_name)
+                       FROM profiles p LEFT JOIN game_metadata m ON m.app_id = p.app_id
+                      WHERE p.app_id = ?1",
+                    [&game.app_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let mut summary = ImportGameReport {
+                app_id: game.app_id.clone(),
+                title: game.title.clone(),
+                ..ImportGameReport::default()
+            };
+            let profile_id = match existing {
+                Some((id, title)) => {
+                    summary.title = title;
+                    id
+                }
+                None => {
+                    // A game that is not installed here: no sources or
+                    // matchers.  Discovery attaches to it by app id later.
+                    let id = Uuid::new_v4().to_string();
+                    tx.execute(
+                        "INSERT INTO profiles
+                           (id, app_id, display_name, enabled, notifications_enabled, parser,
+                            definition_path, runtime_state_path, initial_scan_done,
+                            created_at, updated_at)
+                         VALUES (?1, ?2, ?3, 1, 1, ?4, NULL, '', 0, ?5, ?5)",
+                        params![
+                            id,
+                            game.app_id,
+                            game.title,
+                            AchievementParserKind::GoldbergJson.as_str(),
+                            now,
+                        ],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO game_metadata (app_id, state, attempts)
+                         VALUES (?1, 'pending', 0) ON CONFLICT(app_id) DO NOTHING",
+                        [&game.app_id],
+                    )?;
+                    summary.creates_game = true;
+                    id
+                }
+            };
+            for session in &game.sessions {
+                let session_id = session.session_id.to_string();
+                let stored: Option<(String, i64, String)> = tx
+                    .query_row(
+                        "SELECT app_id, duration_seconds, ended_at
+                           FROM completed_sessions WHERE session_id = ?1",
+                        [&session_id],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    )
+                    .optional()?;
+                let duration = sqlite_i64(session.duration_seconds)?;
+                match stored {
+                    Some((app_id, stored_duration, ended_at))
+                        if app_id == game.app_id
+                            && stored_duration == duration
+                            && parse_timestamp(&ended_at)? == session.ended_at =>
+                    {
+                        summary.sessions_duplicate += 1;
+                    }
+                    Some(_) => summary.sessions_conflict += 1,
+                    None => {
+                        let active: bool = tx.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM active_sessions WHERE session_id = ?1)",
+                            [&session_id],
+                            |row| row.get(0),
+                        )?;
+                        if active {
+                            summary.sessions_conflict += 1;
+                            continue;
+                        }
+                        let (origin_id, origin_label) = if session.origin.instance_id == local_id {
+                            (None, None)
+                        } else {
+                            (
+                                Some(session.origin.instance_id.to_string()),
+                                Some(session.origin.label.clone()),
+                            )
+                        };
+                        tx.execute(
+                            "INSERT INTO completed_sessions
+                               (session_id, profile_id, app_id, duration_seconds, ended_at,
+                                synced, created_at, origin_instance_id, origin_label, imported_at)
+                             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7, ?8, ?6)",
+                            params![
+                                session_id,
+                                profile_id,
+                                game.app_id,
+                                duration,
+                                session.ended_at.to_rfc3339(),
+                                now,
+                                origin_id,
+                                origin_label,
+                            ],
+                        )?;
+                        summary.sessions_new += 1;
+                    }
+                }
+            }
+            for achievement in &game.achievements {
+                let stored: Option<(bool, Option<String>)> = tx
+                    .query_row(
+                        "SELECT unlocked, unlocked_at FROM achievement_observations
+                          WHERE profile_id = ?1 AND achievement_key = ?2",
+                        params![profile_id, achievement.achievement_key],
+                        |row| Ok((row.get::<_, i64>(0)? != 0, row.get(1)?)),
+                    )
+                    .optional()?;
+                match stored {
+                    None => {
+                        tx.execute(
+                            "INSERT INTO achievement_observations
+                               (profile_id, app_id, achievement_key, unlocked, unlocked_at,
+                                first_seen_at, notified, synced)
+                             VALUES (?1, ?2, ?3, 1, ?4, ?5, 1, 0)",
+                            params![
+                                profile_id,
+                                game.app_id,
+                                achievement.achievement_key,
+                                achievement.unlocked_at.map(|value| value.to_rfc3339()),
+                                now,
+                            ],
+                        )?;
+                        summary.unlocks_new += 1;
+                    }
+                    Some((unlocked, old_time)) => {
+                        let old_time = old_time.map(|value| parse_timestamp(&value)).transpose()?;
+                        let merged = earliest_time(old_time, achievement.unlocked_at);
+                        if unlocked && merged == old_time {
+                            summary.unlocks_unchanged += 1;
+                            continue;
+                        }
+                        tx.execute(
+                            "UPDATE achievement_observations
+                                SET unlocked = 1, unlocked_at = ?3, notified = 1, synced = 0
+                              WHERE profile_id = ?1 AND achievement_key = ?2",
+                            params![
+                                profile_id,
+                                achievement.achievement_key,
+                                merged.map(|value| value.to_rfc3339()),
+                            ],
+                        )?;
+                        if unlocked {
+                            summary.unlocks_updated += 1;
+                        } else {
+                            summary.unlocks_new += 1;
+                        }
+                    }
+                }
+            }
+            report.push(summary);
+        }
+        if dry_run {
+            tx.rollback()?;
+        } else {
+            tx.commit()?;
+        }
+        Ok(report)
     }
 
     #[cfg(test)]
@@ -3597,7 +4048,7 @@ mod tests {
             .unwrap();
         assert_eq!(db.pending_game_ids(now).unwrap(), Vec::<String>::new());
         assert_eq!(db.sync_status(now).unwrap().state, SyncState::Retrying);
-        db.mark_sync_succeeded("480", &batch.session_ids, &batch.achievement_keys)
+        db.mark_sync_succeeded("480", &batch.session_ids, &batch.payload.achievements)
             .unwrap();
         assert!(db.pending_batch("480", 100, 100).unwrap().is_none());
         assert_eq!(db.sync_status(now).unwrap().state, SyncState::Idle);
@@ -4242,5 +4693,428 @@ mod tests {
             existing.matchers
         );
         assert!(db.binding_watches().unwrap().is_empty());
+    }
+
+    fn play(db: &mut Database, profile: &GameProfile, ended: &str, seconds: u64) -> Uuid {
+        let ended_at = timestamp(ended);
+        let active = db
+            .begin_session(profile.id, &profile.app_id, ended_at)
+            .unwrap();
+        db.close_session(active.session_id, seconds, ended_at)
+            .unwrap()
+            .unwrap()
+            .session_id
+    }
+
+    fn unlocked(key: &str, at: &str) -> AchievementObservation {
+        AchievementObservation::unlocked(key, Some(timestamp(at)))
+    }
+
+    /// A source database with two sessions and two unlocks for game 480.
+    fn exporting_database() -> (Database, GameProfile, Vec<Uuid>) {
+        let mut db = Database::open_in_memory().unwrap();
+        let game = profile();
+        db.upsert_profile(&game).unwrap();
+        let first = play(&mut db, &game, "2026-12-01T20:00:00Z", 600);
+        let second = play(&mut db, &game, "2026-12-02T20:00:00Z", 1200);
+        db.record_achievement_snapshot(
+            game.id,
+            &[
+                unlocked("WIN", "2026-12-01T19:00:00Z"),
+                AchievementObservation {
+                    achievement_key: "LOSE".into(),
+                    unlocked: false,
+                    unlocked_at: None,
+                },
+                unlocked("FIRST", "2026-12-02T19:00:00Z"),
+            ],
+        )
+        .unwrap();
+        (db, game, vec![first, second])
+    }
+
+    fn export_all(db: &Database, sessions: &[Uuid]) -> SessionExport {
+        let request = ExportRequest {
+            session_ids: sessions.to_vec(),
+            achievement_app_ids: vec!["480".into()],
+        };
+        let export = db.build_session_export(&request, "laptop").unwrap();
+        // Every export must survive the file round trip and validation.
+        SessionExport::from_json(&serde_json::to_string(&export).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn exported_history_imports_into_an_instance_without_the_game() {
+        let (source, _, sessions) = exporting_database();
+        let export = export_all(&source, &sessions);
+        assert_eq!(export.games.len(), 1);
+        assert_eq!(export.games[0].sessions.len(), 2);
+        assert_eq!(export.games[0].achievements.len(), 2);
+        assert_eq!(
+            export.games[0].sessions[0].origin.instance_id,
+            source.local_instance_id().unwrap()
+        );
+
+        let mut target = Database::open_in_memory().unwrap();
+        assert_ne!(
+            target.local_instance_id().unwrap(),
+            source.local_instance_id().unwrap()
+        );
+        let report = target.import_sessions(&export, false).unwrap();
+        assert_eq!(report.games_created, 1);
+        assert_eq!(report.sessions_new, 2);
+        assert_eq!(report.unlocks_new, 2);
+
+        let profiles = target.list_profiles().unwrap();
+        assert_eq!(profiles.len(), 1);
+        let imported = &profiles[0].profile;
+        assert_eq!(imported.app_id, "480");
+        assert_eq!(imported.display_name, "Spacewar");
+        assert!(imported.effective_sources().is_empty());
+        assert!(imported.matchers.is_empty());
+        let summary = &target.library_summaries().unwrap()[0];
+        assert_eq!(summary.total_playtime_seconds, 1800);
+        assert_eq!(summary.unlocked_achievements, 2);
+        assert_eq!(
+            target.metadata_due_app_ids(Timestamp::now(), 10).unwrap(),
+            ["480"]
+        );
+
+        let listed = target.transfer_sessions().unwrap();
+        assert_eq!(listed.len(), 2);
+        assert!(
+            listed
+                .iter()
+                .all(|row| row.origin_label.as_deref() == Some("laptop"))
+        );
+        assert!(listed.iter().all(|row| row.imported_at.is_some()));
+        // Imported history is queued for Krollect like local history.
+        let batch = target.pending_batch("480", 100, 100).unwrap().unwrap();
+        assert_eq!(batch.payload.sessions.len(), 2);
+        assert_eq!(batch.payload.achievements.len(), 2);
+
+        // A sourceless game can still be edited from the profile form.
+        let mut edited = imported.clone();
+        edited.notifications_enabled = false;
+        target.upsert_profile(&edited).unwrap();
+        assert!(
+            target
+                .profile(edited.id)
+                .unwrap()
+                .unwrap()
+                .profile
+                .effective_sources()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn importing_twice_or_back_into_the_source_changes_nothing() {
+        let (mut source, _, sessions) = exporting_database();
+        let export = export_all(&source, &sessions);
+        let mut target = Database::open_in_memory().unwrap();
+        target.import_sessions(&export, false).unwrap();
+        let again = target.import_sessions(&export, false).unwrap();
+        assert_eq!(again.games_created, 0);
+        assert_eq!(again.sessions_new, 0);
+        assert_eq!(again.sessions_duplicate, 2);
+        assert_eq!(again.unlocks_new + again.unlocks_updated, 0);
+        assert_eq!(target.transfer_sessions().unwrap().len(), 2);
+
+        // Exporting from the target keeps the original origin, and the
+        // source recognizes both its own sessions and its own identity.
+        let target_ids = target
+            .transfer_sessions()
+            .unwrap()
+            .into_iter()
+            .map(|row| row.session_id)
+            .collect::<Vec<_>>();
+        let echoed = export_all(&target, &target_ids);
+        assert!(
+            echoed.games[0]
+                .sessions
+                .iter()
+                .all(|session| session.origin.instance_id == source.local_instance_id().unwrap())
+        );
+        let back = source.import_sessions(&echoed, false).unwrap();
+        assert_eq!(back.sessions_duplicate, 2);
+        assert_eq!(back.sessions_new, 0);
+    }
+
+    #[test]
+    fn changed_or_moved_sessions_are_conflicts_and_never_overwrite() {
+        let (source, _, sessions) = exporting_database();
+        let mut export = export_all(&source, &sessions);
+        let mut target = Database::open_in_memory().unwrap();
+        target.import_sessions(&export, false).unwrap();
+
+        export.games[0].sessions[0].duration_seconds += 1;
+        let moved = export.games[0].sessions[1].clone();
+        export.games[0].sessions.truncate(1);
+        export.games.push(ExportGame {
+            app_id: "620".into(),
+            title: "Portal 2".into(),
+            sessions: vec![moved],
+            achievements: Vec::new(),
+        });
+        let report = target.import_sessions(&export, false).unwrap();
+        assert_eq!(report.sessions_conflict, 2);
+        assert_eq!(report.sessions_new, 0);
+        let rows = target.transfer_sessions().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.app_id == "480"));
+        assert_eq!(
+            rows.iter().map(|row| row.duration_seconds).sum::<u64>(),
+            1800
+        );
+    }
+
+    #[test]
+    fn import_preview_matches_the_import_and_changes_nothing() {
+        let (source, _, sessions) = exporting_database();
+        let export = export_all(&source, &sessions);
+        let mut target = Database::open_in_memory().unwrap();
+        let preview = target.import_sessions(&export, true).unwrap();
+        assert!(target.list_profiles().unwrap().is_empty());
+        assert!(target.transfer_sessions().unwrap().is_empty());
+        assert!(
+            target
+                .metadata_due_app_ids(Timestamp::now(), 10)
+                .unwrap()
+                .is_empty()
+        );
+        let applied = target.import_sessions(&export, false).unwrap();
+        assert_eq!(preview, applied);
+    }
+
+    #[test]
+    fn imported_unlocks_merge_earliest_never_relock_and_never_notify() {
+        let mut target = Database::open_in_memory().unwrap();
+        let game = profile();
+        target.upsert_profile(&game).unwrap();
+        // Baseline: LOSE is locked, LATE is unlocked later than the import.
+        target
+            .record_achievement_snapshot(
+                game.id,
+                &[
+                    AchievementObservation {
+                        achievement_key: "LOSE".into(),
+                        unlocked: false,
+                        unlocked_at: None,
+                    },
+                    unlocked("LATE", "2026-12-05T00:00:00Z"),
+                ],
+            )
+            .unwrap();
+        let sent = target.pending_batch("480", 100, 100).unwrap().unwrap();
+        target
+            .mark_sync_succeeded("480", &[], &sent.payload.achievements)
+            .unwrap();
+
+        let mut export = SessionExport::new(ExportOrigin {
+            instance_id: Uuid::new_v4(),
+            label: "desk".into(),
+        });
+        export.games.push(ExportGame {
+            app_id: "480".into(),
+            title: "Spacewar".into(),
+            sessions: Vec::new(),
+            achievements: vec![
+                ExportAchievement {
+                    achievement_key: "LOSE".into(),
+                    unlocked_at: Some(timestamp("2026-12-03T00:00:00Z")),
+                },
+                ExportAchievement {
+                    achievement_key: "LATE".into(),
+                    unlocked_at: Some(timestamp("2026-12-01T00:00:00Z")),
+                },
+            ],
+        });
+        let report = target.import_sessions(&export, false).unwrap();
+        assert_eq!(report.unlocks_new, 1);
+        assert_eq!(report.unlocks_updated, 1);
+        let pending = target.pending_batch("480", 100, 100).unwrap().unwrap();
+        assert_eq!(pending.payload.achievements.len(), 2);
+        let late = pending
+            .payload
+            .achievements
+            .iter()
+            .find(|achievement| achievement.achievement_key == "LATE")
+            .unwrap();
+        assert_eq!(late.unlocked_at, Some(timestamp("2026-12-01T00:00:00Z")));
+
+        // The local file still says LOSE is locked: no relock, no notification.
+        let unlocks = target
+            .record_achievement_snapshot(
+                game.id,
+                &[AchievementObservation {
+                    achievement_key: "LOSE".into(),
+                    unlocked: false,
+                    unlocked_at: None,
+                }],
+            )
+            .unwrap();
+        assert!(unlocks.is_empty());
+        assert_eq!(
+            target.library_summaries().unwrap()[0].unlocked_achievements,
+            2
+        );
+    }
+
+    #[test]
+    fn an_unlock_lowered_during_an_upload_stays_pending_with_the_earlier_time() {
+        let mut db = Database::open_in_memory().unwrap();
+        let game = profile();
+        db.upsert_profile(&game).unwrap();
+        db.record_achievement_snapshot(game.id, &[unlocked("WIN", "2026-12-02T19:00:00Z")])
+            .unwrap();
+        // The upload is built with the later time...
+        let in_flight = db.pending_batch("480", 100, 100).unwrap().unwrap();
+        // ...an import lowers it before the upload finishes...
+        let mut export = SessionExport::new(ExportOrigin {
+            instance_id: Uuid::new_v4(),
+            label: "desk".into(),
+        });
+        export.games.push(ExportGame {
+            app_id: "480".into(),
+            title: "Spacewar".into(),
+            sessions: Vec::new(),
+            achievements: vec![ExportAchievement {
+                achievement_key: "WIN".into(),
+                unlocked_at: Some(timestamp("2026-12-01T19:00:00Z")),
+            }],
+        });
+        db.import_sessions(&export, false).unwrap();
+        db.mark_sync_succeeded("480", &[], &in_flight.payload.achievements)
+            .unwrap();
+        // ...so the earlier time is still waiting to be sent.
+        let next = db.pending_batch("480", 100, 100).unwrap().unwrap();
+        assert_eq!(
+            next.payload.achievements[0].unlocked_at,
+            Some(timestamp("2026-12-01T19:00:00Z"))
+        );
+        db.mark_sync_succeeded("480", &[], &next.payload.achievements)
+            .unwrap();
+        assert!(db.pending_batch("480", 100, 100).unwrap().is_none());
+    }
+
+    #[test]
+    fn discovery_attaches_to_an_imported_game_without_notifying() {
+        let (source, _, sessions) = exporting_database();
+        let export = export_all(&source, &sessions);
+        let mut target = Database::open_in_memory().unwrap();
+        target.import_sessions(&export, false).unwrap();
+        let imported_id = target.list_profiles().unwrap()[0].profile.id;
+
+        let (profile_id, created) = target
+            .merge_discovered_source(
+                "480",
+                AchievementParserKind::GoldbergJson,
+                Path::new("/prefix/achievements.json"),
+                None,
+                Uuid::new_v4(),
+                Some(Path::new("/prefix")),
+                "goldberg",
+                true,
+            )
+            .unwrap();
+        assert_eq!(profile_id, imported_id);
+        assert!(!created);
+        let stored = target.profile(profile_id).unwrap().unwrap();
+        assert_eq!(stored.profile.effective_sources().len(), 1);
+        assert!(!stored.initial_scan_done);
+        // The first scan of the new source is a silent baseline.
+        let unlocks = target
+            .record_achievement_snapshot(
+                profile_id,
+                &[
+                    unlocked("WIN", "2026-12-01T19:00:00Z"),
+                    unlocked("NEW", "2026-12-04T19:00:00Z"),
+                ],
+            )
+            .unwrap();
+        assert!(unlocks.is_empty());
+        assert_eq!(target.transfer_sessions().unwrap().len(), 2);
+        assert_eq!(target.list_profiles().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn export_marks_and_selection_are_explicit() {
+        let (mut source, _, sessions) = exporting_database();
+        assert!(
+            source
+                .transfer_sessions()
+                .unwrap()
+                .iter()
+                .all(|row| row.exported_at.is_none() && row.origin_label.is_none())
+        );
+        let only_first = source
+            .build_session_export(
+                &ExportRequest {
+                    session_ids: vec![sessions[0], sessions[0]],
+                    achievement_app_ids: Vec::new(),
+                },
+                "laptop",
+            )
+            .unwrap();
+        assert_eq!(only_first.games[0].sessions.len(), 1);
+        assert!(only_first.games[0].achievements.is_empty());
+
+        let at = timestamp("2026-12-05T12:00:00Z");
+        source.mark_sessions_exported(&sessions[..1], at).unwrap();
+        let rows = source.transfer_sessions().unwrap();
+        let first = rows
+            .iter()
+            .find(|row| row.session_id == sessions[0])
+            .unwrap();
+        let second = rows
+            .iter()
+            .find(|row| row.session_id == sessions[1])
+            .unwrap();
+        assert_eq!(first.exported_at, Some(at));
+        assert_eq!(second.exported_at, None);
+
+        let missing = source.build_session_export(
+            &ExportRequest {
+                session_ids: vec![Uuid::new_v4()],
+                achievement_app_ids: Vec::new(),
+            },
+            "laptop",
+        );
+        assert!(missing.is_err());
+    }
+
+    #[test]
+    fn version_nine_database_gains_transfer_columns_without_losing_sessions() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("library.db");
+        let game = profile();
+        let session_id;
+        {
+            let mut db = Database::open(&path).unwrap();
+            db.upsert_profile(&game).unwrap();
+            session_id = play(&mut db, &game, "2026-12-01T20:00:00Z", 60);
+            db.raw_connection()
+                .execute_batch(
+                    "ALTER TABLE completed_sessions DROP COLUMN origin_instance_id;
+                     ALTER TABLE completed_sessions DROP COLUMN origin_label;
+                     ALTER TABLE completed_sessions DROP COLUMN imported_at;
+                     ALTER TABLE completed_sessions DROP COLUMN exported_at;
+                     DROP TABLE local_instance;
+                     PRAGMA user_version = 9;",
+                )
+                .unwrap();
+        }
+        let db = Database::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+        let rows = db.transfer_sessions().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].session_id, session_id);
+        let instance = db.local_instance_id().unwrap();
+        drop(db);
+        assert_eq!(
+            Database::open(&path).unwrap().local_instance_id().unwrap(),
+            instance
+        );
     }
 }

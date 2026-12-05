@@ -52,6 +52,9 @@ mod ffi {
         #[qproperty(i32, pending_catalogs)]
         #[qproperty(i32, pending_assets)]
         #[qproperty(QString, emulator_inspection_json)]
+        #[qproperty(QString, sessions_json)]
+        #[qproperty(QString, import_preview_json)]
+        #[qproperty(QString, transfer_message)]
         type KrotrekClient = super::ClientRust;
 
         #[qinvokable]
@@ -137,6 +140,18 @@ mod ffi {
         fn remove_steamgriddb_key(self: Pin<&mut KrotrekClient>) -> bool;
         #[qinvokable]
         fn inspect_game_folder(self: Pin<&mut KrotrekClient>, path: QString);
+        #[qinvokable]
+        fn load_sessions(self: Pin<&mut KrotrekClient>);
+        #[qinvokable]
+        fn export_sessions(
+            self: Pin<&mut KrotrekClient>,
+            path: QString,
+            request_json: QString,
+        ) -> bool;
+        #[qinvokable]
+        fn preview_import(self: Pin<&mut KrotrekClient>, path: QString) -> bool;
+        #[qinvokable]
+        fn import_sessions(self: Pin<&mut KrotrekClient>, path: QString) -> bool;
     }
     impl cxx_qt::Threading for KrotrekClient {}
 }
@@ -147,6 +162,38 @@ fn qstring(value: &str) -> QString {
 
 fn string(value: &QString) -> String {
     value.to_string()
+}
+
+/// One sentence describing a finished import, from the daemon's report.
+fn import_summary(report_json: &str) -> String {
+    let report: serde_json::Value = serde_json::from_str(report_json).unwrap_or_default();
+    let count = |key: &str| report[key].as_u64().unwrap_or(0);
+    let sessions = count("sessions_new");
+    let unlocks = count("unlocks_new") + count("unlocks_updated");
+    let games = count("games_created");
+    let mut message = format!(
+        "Imported {sessions} {} and {unlocks} achievement {}",
+        if sessions == 1 { "session" } else { "sessions" },
+        if unlocks == 1 { "unlock" } else { "unlocks" },
+    );
+    if games > 0 {
+        message.push_str(&format!(
+            "; added {games} {} to the Library",
+            if games == 1 { "game" } else { "games" }
+        ));
+    }
+    message.push('.');
+    let skipped = count("sessions_duplicate");
+    if skipped > 0 {
+        message.push_str(&format!(" {skipped} already present."));
+    }
+    let conflicts = count("sessions_conflict");
+    if conflicts > 0 {
+        message.push_str(&format!(
+            " {conflicts} skipped because they differ from sessions already stored here."
+        ));
+    }
+    message
 }
 
 impl ffi::KrotrekClient {
@@ -456,6 +503,77 @@ impl ffi::KrotrekClient {
                     self.as_mut().set_last_krollect_contact(qstring(""));
                 }
                 self.as_mut().clear_error();
+                true
+            }
+            Err(message) => {
+                self.as_mut().set_error(message);
+                false
+            }
+        }
+    }
+
+    fn load_sessions(mut self: Pin<&mut Self>) {
+        match self.as_mut().rust_mut().list_sessions() {
+            Ok(json) => {
+                self.as_mut().set_sessions_json(qstring(&json));
+                self.as_mut().clear_error();
+            }
+            Err(message) => self.as_mut().set_error(message),
+        }
+    }
+
+    fn export_sessions(mut self: Pin<&mut Self>, path: QString, request_json: QString) -> bool {
+        let path = string(&path);
+        match self
+            .as_mut()
+            .rust_mut()
+            .export_sessions(&path, &string(&request_json))
+        {
+            Ok(written) => {
+                let count = serde_json::from_str::<serde_json::Value>(&string(&request_json))
+                    .ok()
+                    .and_then(|request| request["session_ids"].as_array().map(Vec::len))
+                    .unwrap_or(0);
+                let name = std::path::Path::new(&written)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or(written);
+                let noun = if count == 1 { "session" } else { "sessions" };
+                self.as_mut()
+                    .set_transfer_message(qstring(&format!("Exported {count} {noun} to {name}.")));
+                self.as_mut().load_sessions();
+                true
+            }
+            Err(message) => {
+                self.as_mut().set_error(message);
+                false
+            }
+        }
+    }
+
+    fn preview_import(mut self: Pin<&mut Self>, path: QString) -> bool {
+        match self.as_mut().rust_mut().preview_import(&string(&path)) {
+            Ok(json) => {
+                self.as_mut().set_import_preview_json(qstring(&json));
+                self.as_mut().clear_error();
+                true
+            }
+            Err(message) => {
+                self.as_mut().set_import_preview_json(qstring("{}"));
+                self.as_mut().set_error(message);
+                false
+            }
+        }
+    }
+
+    fn import_sessions(mut self: Pin<&mut Self>, path: QString) -> bool {
+        match self.as_mut().rust_mut().import_sessions(&string(&path)) {
+            Ok(json) => {
+                self.as_mut()
+                    .set_transfer_message(qstring(&import_summary(&json)));
+                self.as_mut().set_import_preview_json(qstring("{}"));
+                self.as_mut().refresh();
+                self.as_mut().load_sessions();
                 true
             }
             Err(message) => {

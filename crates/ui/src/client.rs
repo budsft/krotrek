@@ -10,8 +10,10 @@ use cxx_qt_lib::QString;
 use krotrek_core::config::validate_api_url;
 use krotrek_core::credentials;
 use krotrek_core::emulator_inspection::inspect_target;
+use krotrek_core::transfer::{ExportRequest, MAX_EXPORT_BYTES};
 use krotrek_core::{AppConfig, AppPaths, ConfigStore};
 use serde::Deserialize;
+use std::io::{Read as _, Write as _};
 use std::path::Path;
 use std::process::Command;
 use std::sync::OnceLock;
@@ -104,6 +106,9 @@ pub struct ClientRust {
     pub(crate) pending_catalogs: i32,
     pub(crate) pending_assets: i32,
     pub(crate) emulator_inspection_json: QString,
+    pub(crate) sessions_json: QString,
+    pub(crate) import_preview_json: QString,
+    pub(crate) transfer_message: QString,
 }
 
 #[derive(Debug, Default)]
@@ -167,6 +172,9 @@ impl Default for ClientRust {
             pending_catalogs: 0,
             pending_assets: 0,
             emulator_inspection_json: QString::from("{}"),
+            sessions_json: QString::from("[]"),
+            import_preview_json: QString::from("{}"),
+            transfer_message: QString::from(""),
         }
     }
 }
@@ -498,6 +506,41 @@ impl ClientRust {
             .map_err(|error| redact_error(&user_error(&error)))
     }
 
+    pub fn list_sessions(&mut self) -> Result<String, String> {
+        self.json_method("ListSessions")
+            .map_err(|error| redact_error(&user_error(&error)))
+    }
+
+    /// Write the selected history to `path`, with the `.krotrek.json`
+    /// extension enforced, and mark those sessions exported only after the
+    /// file is safely on disk.  Returns the path written.
+    pub fn export_sessions(&mut self, path: &str, request_json: &str) -> Result<String, String> {
+        let request: ExportRequest =
+            serde_json::from_str(request_json).map_err(|error| error.to_string())?;
+        let path = export_path(path);
+        let document = self
+            .json_method_arg("ExportSessions", request_json)
+            .map_err(|error| redact_error(&user_error(&error)))?;
+        write_atomically(Path::new(&path), document.as_bytes())
+            .map_err(|error| format!("could not write {path}: {error}"))?;
+        let ids = serde_json::to_string(&request.session_ids).map_err(|error| error.to_string())?;
+        self.unit_method_arg("MarkSessionsExported", &ids)
+            .map_err(|error| redact_error(&user_error(&error)))?;
+        Ok(path)
+    }
+
+    pub fn preview_import(&mut self, path: &str) -> Result<String, String> {
+        let document = read_export_file(Path::new(path))?;
+        self.json_method_arg("PreviewSessionImport", &document)
+            .map_err(|error| redact_error(&user_error(&error)))
+    }
+
+    pub fn import_sessions(&mut self, path: &str) -> Result<String, String> {
+        let document = read_export_file(Path::new(path))?;
+        self.json_method_arg("ImportSessions", &document)
+            .map_err(|error| redact_error(&user_error(&error)))
+    }
+
     pub fn rescan(&mut self, app_id: Option<&str>) -> Result<(), String> {
         self.daemon_rescan(app_id)
             .map_err(|error| redact_error(&user_error(&error)))
@@ -652,9 +695,91 @@ pub fn redact_error(value: &str) -> String {
     result
 }
 
+/// Export files always end in `.krotrek.json`; a plain `.json` extension,
+/// such as one a file dialog appended, is replaced.
+fn export_path(path: &str) -> String {
+    const SUFFIX: &str = ".krotrek.json";
+    if path.to_ascii_lowercase().ends_with(SUFFIX) {
+        return path.to_owned();
+    }
+    let stem = if path.to_ascii_lowercase().ends_with(".json") {
+        &path[..path.len() - ".json".len()]
+    } else {
+        path
+    };
+    format!("{stem}{SUFFIX}")
+}
+
+/// Replace `path` only once the complete file is written, so a failed export
+/// never leaves a truncated file behind.
+fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| std::io::Error::other("the export path has no file name"))?;
+    let mut temporary_name = std::ffi::OsString::from(".");
+    temporary_name.push(name);
+    temporary_name.push(format!(".{}.tmp", std::process::id()));
+    let temporary = path.with_file_name(temporary_name);
+    let result = (|| {
+        let mut file = std::fs::File::create(&temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&temporary, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
+}
+
+fn read_export_file(path: &Path) -> Result<String, String> {
+    let file = std::fs::File::open(path)
+        .map_err(|error| format!("could not open {}: {error}", path.display()))?;
+    let mut document = String::new();
+    file.take(MAX_EXPORT_BYTES + 1)
+        .read_to_string(&mut document)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    if document.len() as u64 > MAX_EXPORT_BYTES {
+        return Err("the export file is larger than 16 MiB".to_owned());
+    }
+    Ok(document)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn export_paths_always_end_in_krotrek_json() {
+        assert_eq!(export_path("/home/a/x"), "/home/a/x.krotrek.json");
+        assert_eq!(export_path("/home/a/x.json"), "/home/a/x.krotrek.json");
+        assert_eq!(export_path("/home/a/x.JSON"), "/home/a/x.krotrek.json");
+        assert_eq!(
+            export_path("/home/a/x.krotrek.json"),
+            "/home/a/x.krotrek.json"
+        );
+        assert_eq!(export_path("/home/a/x.v2"), "/home/a/x.v2.krotrek.json");
+    }
+
+    #[test]
+    fn export_files_are_replaced_whole_and_size_limited() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("history.krotrek.json");
+        std::fs::write(&path, "old").unwrap();
+        write_atomically(&path, b"{\"new\":true}").unwrap();
+        assert_eq!(read_export_file(&path).unwrap(), "{\"new\":true}");
+        let names = std::fs::read_dir(root.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["history.krotrek.json"]);
+
+        assert!(write_atomically(&root.path().join("missing/history.json"), b"{}").is_err());
+        let large = root.path().join("large.json");
+        let file = std::fs::File::create(&large).unwrap();
+        file.set_len(MAX_EXPORT_BYTES + 1).unwrap();
+        assert!(read_export_file(&large).is_err());
+    }
 
     #[test]
     fn parses_daemon_status_shape() {

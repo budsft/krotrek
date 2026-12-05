@@ -60,6 +60,11 @@ service `io.github.budsft.Krotrek1` at
 | `SyncNow` | — | — |
 | `SetEndpoint` | URL, allow-loopback-HTTP boolean | — |
 | `SetNotifications` | enabled boolean | — |
+| `ListSessions` | — | completed-session JSON array |
+| `ExportSessions` | export request JSON | session export document JSON |
+| `MarkSessionsExported` | session UUID JSON array | — |
+| `PreviewSessionImport` | session export document JSON | import report JSON |
+| `ImportSessions` | session export document JSON | import report JSON |
 
 Tokens are never D-Bus arguments. Each token is stored for the server origin
 (scheme, host, and port) it was entered for, so changing the endpoint never
@@ -70,6 +75,25 @@ Secret Service provider is available; a later successful keyring save removes
 that file. Tokens saved by earlier releases are bound to the configured server
 when the daemon starts. Configuration and SQLite state follow the normal XDG
 locations.
+
+## Transferring play history
+
+The Transfer page moves completed play sessions and achievement unlocks to
+Krotrek on another system through a versioned `*.krotrek.json` file. By
+default it lists sessions recorded on this machine that have not been exported
+yet. A date range, a game filter, and per-session checkboxes refine the
+selection, and a game's detail page opens Transfer filtered to that game. The
+window reads and writes the file itself; the daemon only builds and merges the
+JSON content.
+
+Importing shows a preview first and is idempotent. Sessions are keyed by
+their UUID, so a re-imported session is reported as already present. A
+session whose ID matches stored data that differs is skipped, never
+overwritten, because Krollect rejects a changed session. Unlocks keep the
+earliest known time, never relock, and never notify. A game that is not
+installed is added to the Library without achievement sources. Discovery
+attaches to that entry later. Imported history is queued for Krollect like
+local history.
 
 ## Automatic achievement metadata and emulator inspection
 

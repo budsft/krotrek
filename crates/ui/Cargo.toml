@@ -22,6 +22,9 @@ serde_json.workspace = true
 thiserror.workspace = true
 zbus = { version = "6" }
 
+[dev-dependencies]
+tempfile = "3"
+
 [build-dependencies]
 cxx-gen = "=0.7.205"
 cxx-qt-build = "0.10"

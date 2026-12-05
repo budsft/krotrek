@@ -4,6 +4,7 @@ use krotrek_core::Timestamp;
 use krotrek_core::catalog::{CatalogFetcher, is_valid_persisted_asset, persist_asset};
 use krotrek_core::credentials;
 use krotrek_core::tracking::AchievementDefinition;
+use krotrek_core::transfer::{ExportRequest, SessionExport};
 use krotrek_core::{
     AchievementObservation, AchievementUnlock, AppConfig, AppPaths, BindingMethod, ConfigStore,
     Database, GameProfile, ProcessMatcher, SyncClient, SyncError, SyncState, SyncStatus,
@@ -233,6 +234,66 @@ impl DaemonState {
             .set_game_install_path(profile_id, path)?;
         self.folder_binding_wakeup.notify_one();
         Ok(())
+    }
+
+    pub fn transfer_sessions_json(&self) -> Result<String> {
+        let sessions = self
+            .db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?
+            .transfer_sessions()?;
+        Ok(serde_json::to_string(&sessions)?)
+    }
+
+    pub fn build_session_export_json(&self, request_json: &str) -> Result<String> {
+        let request: ExportRequest = serde_json::from_str(request_json)?;
+        let export = self
+            .db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?
+            .build_session_export(&request, &host_label())?;
+        Ok(serde_json::to_string_pretty(&export)?)
+    }
+
+    pub fn mark_sessions_exported_json(&self, session_ids_json: &str) -> Result<()> {
+        let session_ids: Vec<Uuid> = serde_json::from_str(session_ids_json)?;
+        self.db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?
+            .mark_sessions_exported(&session_ids, Timestamp::now())?;
+        Ok(())
+    }
+
+    /// Validate an export file's content and report what importing it would
+    /// do, without changing anything.
+    pub fn preview_session_import_json(&self, document_json: &str) -> Result<String> {
+        let export = SessionExport::from_json(document_json)?;
+        let report = self
+            .db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?
+            .import_sessions(&export, true)?;
+        Ok(serde_json::to_string(&report)?)
+    }
+
+    pub fn import_sessions_json(&self, document_json: &str) -> Result<String> {
+        let export = SessionExport::from_json(document_json)?;
+        let report = self
+            .db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?
+            .import_sessions(&export, false)?;
+        info!(
+            games_created = report.games_created,
+            sessions = report.sessions_new,
+            unlocks = report.unlocks_new + report.unlocks_updated,
+            "imported play history"
+        );
+        // New history is queued for Krollect, and newly added games need
+        // their title, artwork, and achievement catalog.
+        self.sync_wakeup.notify_one();
+        self.discovery_wakeup.notify_one();
+        Ok(serde_json::to_string(&report)?)
     }
 
     pub async fn bind_profile_process_json(
@@ -748,6 +809,16 @@ impl DaemonState {
     }
 }
 
+/// The machine name written into export files so the receiving instance can
+/// show where sessions came from.
+fn host_label() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .ok()
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "Krotrek".to_owned())
+}
+
 fn pending_work(status: &SyncStatus) -> [u64; 4] {
     [
         status.pending_sessions,
@@ -826,6 +897,56 @@ mod tests {
         assert_eq!(status.active_sessions, 0);
         assert_eq!(status.sync.pending_sessions, 1);
         assert!(!status.configured);
+    }
+
+    #[tokio::test]
+    async fn imported_history_is_queued_for_sync_and_wakes_workers() {
+        let source = Fixture::new().await;
+        let profile = add_profile(&source, "480");
+        let session_id = source
+            .state
+            .session_started(profile.id, "480", at("2026-09-09T00:00:00Z"))
+            .unwrap();
+        source
+            .state
+            .session_finished(session_id, 30, at("2026-09-09T00:00:30Z"))
+            .await
+            .unwrap();
+        let request = serde_json::json!({
+            "session_ids": [session_id],
+            "achievement_app_ids": ["480"]
+        });
+        let document = source
+            .state
+            .build_session_export_json(&request.to_string())
+            .unwrap();
+        source
+            .state
+            .mark_sessions_exported_json(&serde_json::json!([session_id]).to_string())
+            .unwrap();
+        let listed: serde_json::Value =
+            serde_json::from_str(&source.state.transfer_sessions_json().unwrap()).unwrap();
+        assert!(listed[0]["exported_at"].is_string());
+
+        let target = Fixture::new().await;
+        let preview: serde_json::Value =
+            serde_json::from_str(&target.state.preview_session_import_json(&document).unwrap())
+                .unwrap();
+        assert_eq!(preview["games_created"], 1);
+        assert_eq!(target.state.status().unwrap().sync.pending_sessions, 0);
+
+        target.state.import_sessions_json(&document).unwrap();
+        assert_eq!(target.state.status().unwrap().sync.pending_sessions, 1);
+        assert_eq!(target.state.profiles().unwrap().len(), 1);
+        let woken = std::time::Duration::from_secs(1);
+        tokio::time::timeout(woken, target.state.sync_wakeup.notified())
+            .await
+            .expect("import wakes the sync scheduler");
+        tokio::time::timeout(woken, target.state.discovery_wakeup.notified())
+            .await
+            .expect("import wakes metadata fetching");
+
+        assert!(target.state.import_sessions_json("{}").is_err());
     }
 
     #[tokio::test]

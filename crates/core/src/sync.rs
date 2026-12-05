@@ -181,7 +181,7 @@ impl SyncClient {
                         database.mark_sync_succeeded(
                             &app_id,
                             &batch.session_ids,
-                            &batch.achievement_keys,
+                            &batch.payload.achievements,
                         )?;
                         database
                             .record_krollect_contact(self.base_url.as_str(), Timestamp::now())?;

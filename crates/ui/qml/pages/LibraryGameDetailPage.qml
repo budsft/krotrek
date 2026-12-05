@@ -19,6 +19,7 @@ Kirigami.ScrollablePage {
     property bool previewLockedFallback: true
     property real rareAchievementThreshold: 10
     signal backToLibrary()
+    signal exportSessionsRequested(string appId)
     title: detail.profile ? detail.profile.display_name : qsTr("Game details")
 
     function parse(value, fallback) {
@@ -959,6 +960,16 @@ Kirigami.ScrollablePage {
                             Item { Layout.fillWidth: true }
                         }
                         Item { Layout.fillHeight: true }
+        Kirigami.InlineMessage {
+            objectName: "importedOnlyMessage"
+            Layout.fillWidth: true
+            type: Kirigami.MessageType.Information
+            visible: !!page.detail.profile
+                && (!page.detail.profile.sources || page.detail.profile.sources.length === 0)
+                && !page.detail.profile.runtime_state_path
+            text: qsTr("Not found on this system — history was imported. Discovery attaches it automatically if the game is installed later.")
+        }
+
         RowLayout {
             objectName: "gameActions"
             Layout.fillWidth: true
@@ -1211,6 +1222,19 @@ Kirigami.ScrollablePage {
                 Layout.fillWidth: true
                 elide: Text.ElideRight
             }
+        }
+        Controls.Button {
+            id: exportSessionsButton
+            objectName: "exportSessionsButton"
+            text: qsTr("Export sessions…")
+            icon.name: "document-export-symbolic"
+            enabled: !!page.detail.summary
+            WideToolTip {
+                text: qsTr("Export this game's play sessions and achievement unlocks to a file for another Krotrek")
+                visible: exportSessionsButton.hovered
+                preferredWidth: 280
+            }
+            onClicked: page.exportSessionsRequested(page.detail.summary.app_id)
         }
 
         SectionDivider { objectName: "sessionsDivider" }

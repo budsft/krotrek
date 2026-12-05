@@ -13,6 +13,7 @@ pub mod models;
 pub mod sync;
 pub mod timestamp;
 pub mod tracking;
+pub mod transfer;
 
 pub use config::{
     AppConfig, AppPaths, ConfigError, ConfigStore, DiscoveryLocation, DiscoveryMode, FallbackToken,

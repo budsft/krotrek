@@ -10,7 +10,7 @@ fn main() {
             .qml_file("qml/pages/LibraryGameDetailPage.qml")
             .qml_file("qml/pages/DiscoveryPage.qml")
             .qml_file("qml/pages/SettingsPage.qml")
-            .qml_file("qml/pages/NotificationsPage.qml")
+            .qml_file("qml/pages/TransferPage.qml")
             .qml_file("qml/pages/DiagnosticsPage.qml")
             .qml_file("qml/pages/DirectoryPage.qml"),
     )

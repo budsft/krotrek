@@ -328,6 +328,11 @@ impl Observer {
     async fn reconcile_profile(&self, stored: &StoredProfile) {
         let profile = &stored.profile;
         let sources = profile.effective_sources();
+        if sources.is_empty() {
+            // A game added by importing play history has nothing to read
+            // until Discovery attaches a source.
+            return;
+        }
         let mut observations = Vec::new();
         let mut definitions = BTreeMap::new();
         let mut failures = 0usize;

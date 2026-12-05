@@ -41,6 +41,27 @@ Kirigami.ScrollablePage {
 
         Kirigami.Separator { Layout.fillWidth: true }
         Kirigami.Heading {
+            text: qsTr("Notifications")
+            level: 2
+        }
+        Controls.Switch {
+            id: notificationsSwitch
+            text: qsTr("Game notifications")
+            checked: page.client ? page.client.notifications_enabled : true
+            Accessible.name: qsTr("Game notifications")
+            onToggled: {
+                if (!page.client.save_notifications(checked)) checked = !checked
+            }
+        }
+        Controls.Label {
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            text: qsTr("When a configured game starts, krotrekd sends one native Plasma notification and begins tracking the play session. New achievement unlocks also notify, with the game name and achievement; a Goldberg-compatible definition file supplies a friendly name, description, and icon. Unlocks found on the first scan or imported from another Krotrek are recorded silently.")
+            color: Kirigami.Theme.neutralTextColor
+        }
+
+        Kirigami.Separator { Layout.fillWidth: true }
+        Kirigami.Heading {
             text: qsTr("SteamGridDB artwork")
             level: 2
         }
