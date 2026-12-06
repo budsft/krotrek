@@ -1,7 +1,7 @@
 # Krotrek
 
 Krotrek is a small Linux client for [Krollect](https://github.com/budsft/krollect).
-It maintains a local game Library, tracks playtime and offline achievement
+It maintains a local game Library, tracks playtime offline and offline achievement
 unlocks, and is not a launcher. `krotrekd` is the only resident process. The
 `krotrek` Qt 6 / Kirigami window opens the Library, settings, and diagnostics.
 
@@ -12,7 +12,7 @@ the user. Automatic locations are scanned at startup and at a configurable
 global interval (60 seconds by default, valid range 15 seconds to 24 hours);
 manual locations are scanned only on request. Scans are bounded, do not follow
 directory symlinks, and stop descending after recognizing a prefix. Discovered
-GSE/Goldberg, CODEX, and RUNE AppIDs are merged into the durable Library even
+prefix AppIDs are merged into the durable Library even
 before a runtime achievement file exists.
 
 Games played through the official Steam client are tracked by adding Steam's
@@ -36,7 +36,7 @@ achievement progress, and when they were last played, read from the local
 files without a network request, and each can be added there; adding brings
 in its full history. Unchanged files are not read again. Removed games stay
 out of the list until restored. Locations added before this version keep
-importing every game, and Goldberg, CODEX, and RUNE sources always are.
+importing every game, and prefix sources always are.
 
 For playtime, the daemon reads the same-user process table once per process
 scan interval (10 seconds by default, valid range 3 to 300 seconds), matches it
@@ -57,7 +57,7 @@ can bind the game without another process scan. If still unbound, saving a game
 install folder triggers one bounded, read-only executable search. Ambiguous
 cases remain available for manual selection. Achievement tracking does not
 require an active process: the daemon reads the discovered runtime snapshots.
-Goldberg/GBE JSON, CODEX/RUNE INI, and Steam binary stats snapshots are
+emulator JSON, INI, and Steam binary stats snapshots are
 normalized into the shared core model. Atomic file replacement, partial writes, inotify overflow, daemon
 restarts, and offline sync are handled without relocking a previously observed
 achievement.
@@ -124,9 +124,9 @@ locations.
 
 ## Transferring play history
 
-The Transfer page moves completed play sessions and achievement unlocks to
-Krotrek on another system through a versioned `*.krotrek.json` file. By
-default it lists sessions recorded on this machine that have not been exported
+The Transfer page moves completed play sessions and achievement unlocks offline to
+Krotrek on another system through a versioned `*.krotrek.json` file, without Krollect.
+By default it lists sessions recorded on this machine that have not been exported
 yet. A date range, a game filter, and per-session checkboxes refine the
 selection, and a game's detail page opens Transfer filtered to that game. The
 window reads and writes the file itself; the daemon only builds and merges the
@@ -176,12 +176,6 @@ until their final game reference is gone. Cleanup is committed to a retryable
 queue and is restricted to Krotrek's data directory; game installations, Wine
 prefixes, emulator schemas/saves/backups, and remote Krollect data are never
 removed.
-
-This development schema intentionally has no legacy migration path. A database
-with an older nonzero schema version is rejected. To start fresh, stop the
-daemon and manually remove `$XDG_DATA_HOME/krotrek/krotrek.sqlite3` together
-with the Krotrek data you no longer want; Krotrek never performs that reset
-automatically.
 
 Achievement catalogs and content-addressed images are uploaded to Krollect
 through an independent queue. Progress acknowledgements are never blocked by
