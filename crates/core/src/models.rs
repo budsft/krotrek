@@ -280,6 +280,10 @@ pub struct LibraryGameDetail {
     pub sync_state: SyncState,
     pub sync_next_attempt_at: Option<Timestamp>,
     pub sync_error: Option<String>,
+    /// All of the game's history came from another Krotrek instance: no
+    /// session was played here and none is running.
+    #[serde(default)]
+    pub imported_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

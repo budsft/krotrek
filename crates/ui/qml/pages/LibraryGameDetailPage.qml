@@ -1078,6 +1078,7 @@ Kirigami.ScrollablePage {
                 visible: !!page.detail.profile
                     && (!page.detail.profile.sources || page.detail.profile.sources.length === 0)
                     && !page.detail.profile.runtime_state_path
+                    && !!page.detail.imported_only
                 text: qsTr("Not found on this system — history was imported. Discovery attaches it automatically if the game is installed later.")
             }
             Kirigami.InlineMessage {

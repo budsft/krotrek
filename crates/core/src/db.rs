@@ -2336,6 +2336,17 @@ impl Database {
             )?
             .map(|value| value.parse().map_err(DatabaseError::Profile))
             .transpose()?;
+        // Achievements without a source of their own can only be imported.
+        let imported_only: bool = self.conn.query_row(
+            "SELECT NOT EXISTS (SELECT 1 FROM completed_sessions
+                                 WHERE profile_id = ?1 AND origin_instance_id IS NULL)
+                AND NOT EXISTS (SELECT 1 FROM active_sessions WHERE profile_id = ?1)
+                AND (EXISTS (SELECT 1 FROM completed_sessions
+                              WHERE profile_id = ?1 AND origin_instance_id IS NOT NULL)
+                     OR EXISTS (SELECT 1 FROM achievement_observations WHERE profile_id = ?1))",
+            [profile_id.to_string()],
+            |row| row.get(0),
+        )?;
         Ok(Some(LibraryGameDetail {
             summary,
             profile: stored.profile,
@@ -2354,6 +2365,7 @@ impl Database {
             sync_state,
             sync_next_attempt_at,
             sync_error,
+            imported_only,
         }))
     }
 
@@ -5048,6 +5060,51 @@ mod tests {
                 .profile
                 .effective_sources()
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn only_games_with_nothing_but_imported_history_are_marked_imported() {
+        let (source, _, sessions) = exporting_database();
+        let source_id = source.list_profiles().unwrap()[0].profile.id;
+        // Local history, though there is no achievement source.
+        assert!(
+            !source
+                .library_detail(source_id)
+                .unwrap()
+                .unwrap()
+                .imported_only
+        );
+
+        let mut target = Database::open_in_memory().unwrap();
+        target
+            .import_sessions(&export_all(&source, &sessions), false)
+            .unwrap();
+        let id = target.list_profiles().unwrap()[0].profile.id;
+        assert!(target.library_detail(id).unwrap().unwrap().imported_only);
+
+        // Played here: running, then finished.
+        let active = target.begin_session(id, "480", Timestamp::now()).unwrap();
+        assert!(!target.library_detail(id).unwrap().unwrap().imported_only);
+        target
+            .close_session(active.session_id, 60, Timestamp::now())
+            .unwrap();
+        assert!(!target.library_detail(id).unwrap().unwrap().imported_only);
+
+        // A Steam-launched game with nothing recorded yet.
+        target.add_launched_game("570", None).unwrap();
+        let launched = target
+            .list_profiles()
+            .unwrap()
+            .into_iter()
+            .find(|stored| stored.profile.app_id == "570")
+            .unwrap();
+        assert!(
+            !target
+                .library_detail(launched.profile.id)
+                .unwrap()
+                .unwrap()
+                .imported_only
         );
     }
 
