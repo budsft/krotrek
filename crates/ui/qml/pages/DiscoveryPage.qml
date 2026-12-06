@@ -13,6 +13,15 @@ Kirigami.ScrollablePage {
     readonly property bool steamLaunchDetection: settings.steam_launch_detection !== false
     readonly property int processScanInterval: settings.process_scan_interval_seconds || 10
     readonly property var ignoredLaunchedGames: settings.ignored_launched_games || ({})
+    // Steam games found but not imported, most recently played first.
+    readonly property var availableGames: settings.available_games || []
+    property string availableFilter: ""
+    readonly property var filteredAvailableGames: availableGames.filter(function(game) {
+        var filter = availableFilter.trim().toLowerCase()
+        return filter.length === 0
+            || String(game.title || "").toLowerCase().indexOf(filter) >= 0
+            || String(game.app_id).indexOf(filter) >= 0
+    })
     property var editingLocation: null
     property string selectedLocationId: ""
     property var selectedLocation: null
@@ -111,6 +120,27 @@ Kirigami.ScrollablePage {
         var daysAgo = Math.floor((today.getTime() - scannedDay.getTime()) / 86400000)
         if (daysAgo === 1) return qsTr("Yesterday")
         return scanned.getDate() + "/" + (scanned.getMonth() + 1)
+    }
+    function addAvailableGames(games) {
+        if (!client) return
+        var byLocation = {}
+        for (var i = 0; i < games.length; ++i) {
+            var game = games[i]
+            if (!byLocation[game.location_id]) byLocation[game.location_id] = []
+            byLocation[game.location_id].push(String(game.app_id))
+        }
+        for (var locationId in byLocation)
+            client.add_available_games(locationId, JSON.stringify(byLocation[locationId]))
+    }
+    function lastPlayedText(value) {
+        var timestamp = Date.parse(value)
+        if (isNaN(timestamp)) return qsTr("never played")
+        var days = Math.floor((Date.now() - timestamp) / 86400000)
+        if (days < 1) return qsTr("played today")
+        if (days === 1) return qsTr("played yesterday")
+        if (days < 60) return qsTr("played %1 days ago").arg(days)
+        if (days < 730) return qsTr("played %1 months ago").arg(Math.floor(days / 30.4))
+        return qsTr("played %1 years ago").arg(Math.floor(days / 365.25))
     }
     function formatScanTime(value) {
         var timestamp = Date.parse(value)
@@ -762,6 +792,78 @@ Kirigami.ScrollablePage {
                     border.width: addLocationButton.hovered ? 3 : 2
                 }
                 onClicked: { page.editingLocation = null; folderDialog.open() }
+            }
+        }
+
+        Kirigami.Separator {
+            Layout.fillWidth: true
+            visible: page.availableGames.length > 0
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            visible: page.availableGames.length > 0
+            Kirigami.Heading {
+                text: qsTr("Steam Games Not in the Library (%1)").arg(page.availableGames.length)
+                level: 2
+                Layout.fillWidth: true
+            }
+            Controls.Button {
+                objectName: "addAllAvailableGamesButton"
+                text: page.availableFilter.trim().length > 0
+                    ? qsTr("Add %1 shown").arg(page.filteredAvailableGames.length)
+                    : qsTr("Add all")
+                icon.name: "list-add"
+                enabled: page.filteredAvailableGames.length > 0
+                onClicked: page.addAvailableGames(page.filteredAvailableGames)
+            }
+        }
+        Controls.Label {
+            Layout.fillWidth: true
+            visible: page.availableGames.length > 0
+            wrapMode: Text.WordWrap
+            text: qsTr("Found in Steam's stats folder but not imported. A game joins the Library on its own when it unlocks a new achievement or starts from Steam; add any other here.")
+            color: Kirigami.Theme.neutralTextColor
+        }
+        Kirigami.SearchField {
+            objectName: "availableGamesSearchField"
+            Layout.fillWidth: true
+            visible: page.availableGames.length > 5
+            text: page.availableFilter
+            onTextChanged: page.availableFilter = text
+        }
+        Repeater {
+            model: page.filteredAvailableGames
+            delegate: RowLayout {
+                id: availableGame
+                required property var modelData
+                Layout.fillWidth: true
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 0
+                    Controls.Label {
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        text: availableGame.modelData.title
+                            || qsTr("Steam %1").arg(availableGame.modelData.app_id)
+                    }
+                    Controls.Label {
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
+                        text: qsTr("%1 / %2 achievements · %3")
+                            .arg(availableGame.modelData.unlocked_achievements)
+                            .arg(availableGame.modelData.total_achievements)
+                            .arg(page.lastPlayedText(availableGame.modelData.last_played))
+                        color: Kirigami.Theme.neutralTextColor
+                        font: Kirigami.Theme.smallFont
+                    }
+                }
+                Controls.Button {
+                    objectName: "addAvailableGameButton"
+                    text: qsTr("Add")
+                    icon.name: "list-add"
+                    onClicked: page.addAvailableGames([availableGame.modelData])
+                }
             }
         }
 

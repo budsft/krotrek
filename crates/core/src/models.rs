@@ -1,5 +1,6 @@
 use crate::Timestamp;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use thiserror::Error;
 use uuid::Uuid;
@@ -290,6 +291,24 @@ pub struct DiscoveryScanStatus {
     pub results_found: u64,
     pub truncated: bool,
     pub error: Option<String>,
+}
+
+/// A Steam game found in a discovery location that adds Steam games only on
+/// activity, with what the location's last scan read from its files.  The
+/// unlocked keys are the baseline a new unlock is measured against.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AvailableGame {
+    pub location_id: Uuid,
+    pub app_id: String,
+    pub title: Option<String>,
+    pub stats_path: PathBuf,
+    /// Changes whenever the stats file or its schema changes, so unchanged
+    /// files are not parsed again.
+    pub fingerprint: String,
+    pub unlocked_keys: BTreeSet<String>,
+    pub total_achievements: u64,
+    /// When the stats file was last written, a sign of when it was played.
+    pub last_played: Option<Timestamp>,
 }
 
 fn default_true() -> bool {

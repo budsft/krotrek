@@ -5,7 +5,8 @@ use anyhow::{Result, anyhow};
 use krotrek_core::catalog::{CatalogError, persist_asset, save_catalog, steam_schema_catalog};
 use krotrek_core::tracking::discover_selected_roots;
 use krotrek_core::{
-    DiscoveryLocation, DiscoveryMode, DiscoveryScanStatus, LibraryGameDetail, Timestamp,
+    AvailableGame, DiscoveryLocation, DiscoveryMode, DiscoveryScanStatus, LibraryGameDetail,
+    Timestamp,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -19,6 +20,16 @@ use tokio::task::JoinSet;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
+#[derive(Serialize)]
+struct AvailableGameView {
+    location_id: Uuid,
+    app_id: String,
+    title: Option<String>,
+    unlocked_achievements: usize,
+    total_achievements: u64,
+    last_played: Option<Timestamp>,
+}
+
 /// Language of the achievement catalogs Krotrek keeps.
 pub(crate) const CATALOG_LANGUAGE: &str = "english";
 
@@ -30,6 +41,9 @@ struct DiscoverySettingsView {
     steam_launch_detection: bool,
     process_scan_interval_seconds: u64,
     ignored_launched_games: BTreeMap<String, String>,
+    /// Steam games found by locations that add them on activity, not in the
+    /// Library and not ignored; most recently played first.
+    available_games: Vec<AvailableGameView>,
     scans: Vec<DiscoveryScanStatus>,
     cleanup: Vec<serde_json::Value>,
 }
@@ -55,6 +69,7 @@ impl DaemonState {
                 json!({"id": id, "path": path, "kind": kind, "last_error": last_error})
             })
             .collect();
+        let available_games = self.available_games_view(&config.discovery_locations)?;
         Ok(serde_json::to_string(&DiscoverySettingsView {
             locations: config.discovery_locations.clone(),
             auto_scan_interval_seconds: config.auto_scan_interval_seconds,
@@ -62,9 +77,189 @@ impl DaemonState {
             steam_launch_detection: config.steam_launch_detection,
             process_scan_interval_seconds: config.process_scan_interval_seconds,
             ignored_launched_games: config.ignored_launched_games.clone(),
+            available_games,
             scans,
             cleanup,
         })?)
+    }
+
+    fn available_games_view(
+        &self,
+        locations: &[DiscoveryLocation],
+    ) -> Result<Vec<AvailableGameView>> {
+        let known = self
+            .profiles()?
+            .into_iter()
+            .map(|stored| stored.profile.app_id)
+            .collect::<HashSet<_>>();
+        let database = self
+            .db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?;
+        let mut games = Vec::new();
+        let mut listed = HashSet::new();
+        for location in locations
+            .iter()
+            .filter(|location| location.steam_games_on_activity)
+        {
+            for game in database.available_games(location.id)? {
+                if known.contains(&game.app_id)
+                    || location.ignored_app_ids.contains(&game.app_id)
+                    || !listed.insert(game.app_id.clone())
+                {
+                    continue;
+                }
+                games.push(AvailableGameView {
+                    location_id: location.id,
+                    unlocked_achievements: game.unlocked_keys.len(),
+                    total_achievements: game.total_achievements,
+                    last_played: game.last_played,
+                    title: game.title,
+                    app_id: game.app_id,
+                });
+            }
+        }
+        games.sort_by_key(|game| std::cmp::Reverse(game.last_played));
+        Ok(games)
+    }
+
+    /// Import Steam games a location lists as available, by AppID.
+    /// Returns how many joined the Library.
+    pub fn add_available_games(&self, location_id: &str, app_ids: &[String]) -> Result<usize> {
+        let location_id = Uuid::parse_str(location_id)?;
+        let ignored = self
+            .config
+            .read()
+            .map_err(|_| anyhow!("configuration lock is poisoned"))?
+            .discovery_locations
+            .iter()
+            .find(|location| location.id == location_id)
+            .ok_or_else(|| anyhow!("discovery location does not exist"))?
+            .ignored_app_ids
+            .clone();
+        let mut added = Vec::new();
+        {
+            let mut database = self
+                .db
+                .lock()
+                .map_err(|_| anyhow!("database lock is poisoned"))?;
+            let games = database
+                .available_games(location_id)?
+                .into_iter()
+                .map(|game| (game.app_id.clone(), game))
+                .collect::<HashMap<_, _>>();
+            for app_id in app_ids {
+                let Some(game) = games.get(app_id).filter(|_| !ignored.contains(app_id)) else {
+                    continue;
+                };
+                let (_, created) = database.merge_discovered_source(
+                    app_id,
+                    krotrek_core::AchievementParserKind::SteamStats,
+                    &game.stats_path,
+                    None,
+                    location_id,
+                    None,
+                    STEAM_STATS_DETECTION,
+                    true,
+                )?;
+                if created {
+                    added.push(app_id.clone());
+                }
+            }
+        }
+        if !added.is_empty() {
+            info!(
+                games = added.len(),
+                "added available Steam games to the Library"
+            );
+            self.binding_wakeup.notify_one();
+            // Fetch the new games' titles, artwork, and achievement lists.
+            self.discovery_wakeup.notify_one();
+        }
+        for app_id in &added {
+            let _ = self.request_rescan(app_id);
+        }
+        Ok(added.len())
+    }
+
+    /// For a location that adds Steam games on activity: record every Steam
+    /// game it found and return the AppIDs to import.  Those are the games
+    /// already in the Library and the games with an achievement unlocked
+    /// since the location's first scan, which only records what each game
+    /// has.  Files that did not change since the last scan are not read.
+    async fn steam_activity_imports(
+        &self,
+        location: &DiscoveryLocation,
+        sources: &[krotrek_core::tracking::DiscoveredSource],
+    ) -> Result<HashSet<String>> {
+        let found = sources
+            .iter()
+            .filter(|source| {
+                source.source.parser == krotrek_core::tracking::AchievementParser::SteamStats
+                    && !location.ignored_app_ids.contains(&source.app_id)
+            })
+            .map(|source| (source.app_id.clone(), source.source.runtime_path.clone()))
+            .collect::<Vec<_>>();
+        if found.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let known = self
+            .profiles()?
+            .into_iter()
+            .map(|stored| stored.profile.app_id)
+            .collect::<HashSet<_>>();
+        let mut recorded = self
+            .db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?
+            .available_games(location.id)?
+            .into_iter()
+            .map(|game| (game.app_id.clone(), game))
+            .collect::<HashMap<_, _>>();
+        let first_scan = recorded.is_empty();
+        let location_id = location.id;
+        let reads = tokio::task::spawn_blocking(move || {
+            found
+                .into_iter()
+                .map(|(app_id, stats_path)| {
+                    let previous = recorded.remove(&app_id);
+                    let current =
+                        read_available_game(location_id, &app_id, &stats_path, previous.as_ref());
+                    (app_id, current, previous)
+                })
+                .collect::<Vec<_>>()
+        })
+        .await?;
+        let mut imports = HashSet::new();
+        let mut database = self
+            .db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?;
+        for (app_id, current, previous) in reads {
+            // An unreadable file keeps its last reading and is read again
+            // at the next scan; it is never a reason to import.
+            let Some(current) = current else {
+                if known.contains(&app_id) {
+                    imports.insert(app_id);
+                }
+                continue;
+            };
+            let new_unlock = match &previous {
+                Some(previous) => !current.unlocked_keys.is_subset(&previous.unlocked_keys),
+                None => !current.unlocked_keys.is_empty(),
+            };
+            if known.contains(&app_id) {
+                imports.insert(app_id.clone());
+            } else if !first_scan && new_unlock {
+                info!(
+                    app_id,
+                    "Steam game unlocked an achievement; adding it to the Library"
+                );
+                imports.insert(app_id.clone());
+            }
+            database.record_available_game(&current)?;
+        }
+        Ok(imports)
     }
 
     pub fn upsert_discovery_location_json(&self, json: &str) -> Result<String> {
@@ -97,6 +292,11 @@ impl DaemonState {
                     let old = &next.discovery_locations[index];
                     old.path != location.path || old.mode != location.mode
                 })
+                .unwrap_or(true);
+            // Not editable: new locations add Steam games on activity,
+            // existing ones keep what they had.
+            location.steam_games_on_activity = existing
+                .map(|index| next.discovery_locations[index].steam_games_on_activity)
                 .unwrap_or(true);
             if let Some(index) = existing {
                 location.ignored_app_ids.extend(
@@ -518,6 +718,20 @@ impl DaemonState {
                     continue;
                 }
             };
+            let steam_imports = if location.steam_games_on_activity {
+                match self
+                    .steam_activity_imports(&location, &report.sources)
+                    .await
+                {
+                    Ok(imports) => Some(imports),
+                    Err(error) => {
+                        warn!(%error, location = %location.path.display(), "could not check Steam games for new activity");
+                        Some(HashSet::new())
+                    }
+                }
+            } else {
+                None
+            };
             let mut imported = 0u64;
             let mut new_app_ids = Vec::new();
             let mut seen_profile_ids = HashSet::new();
@@ -553,6 +767,14 @@ impl DaemonState {
                     }
                     for source in &report.sources {
                         if current.ignored_app_ids.contains(&source.app_id) {
+                            continue;
+                        }
+                        if source.source.parser
+                            == krotrek_core::tracking::AchievementParser::SteamStats
+                            && steam_imports
+                                .as_ref()
+                                .is_some_and(|imports| !imports.contains(&source.app_id))
+                        {
                             continue;
                         }
                         if let Ok((profile_id, created)) = database.merge_discovered_source(
@@ -943,6 +1165,63 @@ fn parser_kind(
     }
 }
 
+const STEAM_STATS_DETECTION: &str = "Steam appcache/stats";
+
+/// Read a Steam game's unlocks, achievement count, and title, reusing the
+/// previous reading when neither the stats file nor its schema changed.
+/// `None` when the files cannot be read yet.
+fn read_available_game(
+    location_id: Uuid,
+    app_id: &str,
+    stats_path: &Path,
+    previous: Option<&AvailableGame>,
+) -> Option<AvailableGame> {
+    let schema_path = stats_path.with_file_name(format!("UserGameStatsSchema_{app_id}.bin"));
+    let modified = |path: &Path| fs::metadata(path).and_then(|meta| meta.modified()).ok();
+    let stamp = |time: Option<SystemTime>| {
+        time.and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+            .map_or(0, |since| since.as_nanos())
+    };
+    let stats_modified = modified(stats_path);
+    let fingerprint = format!(
+        "{}:{}:{}",
+        stamp(stats_modified),
+        fs::metadata(stats_path).map_or(0, |meta| meta.len()),
+        stamp(modified(&schema_path)),
+    );
+    if let Some(previous) = previous
+        && previous.fingerprint == fingerprint
+        && previous.stats_path == stats_path
+    {
+        return Some(previous.clone());
+    }
+    let snapshot = krotrek_core::tracking::parse_achievement_file(
+        krotrek_core::tracking::AchievementParser::SteamStats,
+        stats_path,
+    )
+    .ok()?;
+    let title = krotrek_core::tracking::read_steam_schema(&schema_path, CATALOG_LANGUAGE)
+        .ok()
+        .and_then(|schema| schema.game_name);
+    Some(AvailableGame {
+        location_id,
+        app_id: app_id.to_owned(),
+        title,
+        stats_path: stats_path.to_owned(),
+        fingerprint,
+        total_achievements: snapshot.achievements.len() as u64,
+        unlocked_keys: snapshot
+            .achievements
+            .into_iter()
+            .filter(|entry| entry.unlocked)
+            .map(|entry| entry.achievement_key)
+            .collect(),
+        last_played: stats_modified
+            .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+            .and_then(|since| Timestamp::from_unix(since.as_secs() as i64)),
+    })
+}
+
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path
         .parent()
@@ -1135,6 +1414,191 @@ mod tests {
                 .find(|status| status.location_id == location_id && status.state == "complete")
                 .and_then(|status| status.completed_at)
         }
+    }
+
+    /// A Valve binary KeyValues section.
+    fn kv_section(key: &str, children: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = vec![0x00];
+        out.extend_from_slice(key.as_bytes());
+        out.push(0);
+        for child in children {
+            out.extend_from_slice(child);
+        }
+        out.push(0x08);
+        out
+    }
+
+    fn kv_string(key: &str, value: &str) -> Vec<u8> {
+        let mut out = vec![0x01];
+        out.extend_from_slice(key.as_bytes());
+        out.push(0);
+        out.extend_from_slice(value.as_bytes());
+        out.push(0);
+        out
+    }
+
+    fn kv_int(key: &str, value: i32) -> Vec<u8> {
+        let mut out = vec![0x02];
+        out.extend_from_slice(key.as_bytes());
+        out.push(0);
+        out.extend_from_slice(&value.to_le_bytes());
+        out
+    }
+
+    /// Write a Steam schema with two achievements and a stats file whose
+    /// unlock bitfield is `unlocked`, dated `age` seconds in the future so
+    /// every write reads as a change.
+    fn write_steam_game(dir: &Path, app_id: &str, title: &str, unlocked: i32, age: u64) {
+        let bit = |index: &str, name: &str| {
+            kv_section(
+                index,
+                &[kv_string("name", name), kv_section("display", &[])],
+            )
+        };
+        let schema = kv_section(
+            app_id,
+            &[
+                kv_string("gamename", title),
+                kv_section(
+                    "stats",
+                    &[kv_section(
+                        "1",
+                        &[kv_section("bits", &[bit("0", "ACH_A"), bit("1", "ACH_B")])],
+                    )],
+                ),
+            ],
+        );
+        fs::write(
+            dir.join(format!("UserGameStatsSchema_{app_id}.bin")),
+            schema,
+        )
+        .unwrap();
+        let stats_path = dir.join(format!("UserGameStats_7_{app_id}.bin"));
+        let stats = kv_section("cache", &[kv_section("1", &[kv_int("data", unlocked)])]);
+        fs::write(&stats_path, stats).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&stats_path)
+            .unwrap()
+            .set_modified(SystemTime::now() + Duration::from_secs(age))
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn steam_games_join_the_library_on_new_unlocks_or_when_added() {
+        let fixture = Fixture::new().await;
+        let stats = fixture.root.path().join("Steam/appcache/stats");
+        fs::create_dir_all(&stats).unwrap();
+        write_steam_game(&stats, "480", "Spacewar", 0b01, 1);
+        write_steam_game(&stats, "570", "Dota 2", 0b00, 2);
+        let location_id = fixture.add_location(stats.clone(), DiscoveryMode::Manual, &[]);
+        let scan = || {
+            fixture
+                .state
+                .scan_locations(Some(HashSet::from([location_id])))
+        };
+        let available = |fixture: &Fixture| {
+            let settings: serde_json::Value =
+                serde_json::from_str(&fixture.state.discovery_settings_json().unwrap()).unwrap();
+            settings["available_games"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|game| {
+                    format!(
+                        "{} {} {}/{}",
+                        game["app_id"].as_str().unwrap(),
+                        game["title"].as_str().unwrap(),
+                        game["unlocked_achievements"],
+                        game["total_achievements"]
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+
+        // The first scan only records what each game has.
+        scan().await;
+        assert!(fixture.library_app_ids().is_empty());
+        assert_eq!(available(&fixture), ["570 Dota 2 0/2", "480 Spacewar 1/2"]);
+
+        // A rewritten file without a new unlock is not activity.
+        write_steam_game(&stats, "480", "Spacewar", 0b01, 3);
+        scan().await;
+        assert!(fixture.library_app_ids().is_empty());
+
+        // A new unlock adds the game; a game first seen after the first
+        // scan joins on its first unlock.
+        write_steam_game(&stats, "480", "Spacewar", 0b11, 4);
+        write_steam_game(&stats, "730", "Counter-Strike 2", 0b01, 5);
+        scan().await;
+        assert_eq!(fixture.library_app_ids(), ["480", "730"]);
+        assert_eq!(available(&fixture), ["570 Dota 2 0/2"]);
+
+        // Adding by hand imports a game with no activity.
+        assert_eq!(
+            fixture
+                .state
+                .add_available_games(
+                    &location_id.to_string(),
+                    &["570".to_owned(), "999".to_owned()]
+                )
+                .unwrap(),
+            1
+        );
+        assert_eq!(fixture.library_app_ids(), ["480", "570", "730"]);
+
+        // Removing ignores the game, so it is not listed; restoring it lists
+        // it again without importing it.
+        let profile_id = fixture
+            .state
+            .profiles()
+            .unwrap()
+            .into_iter()
+            .find(|stored| stored.profile.app_id == "480")
+            .unwrap()
+            .profile
+            .id
+            .to_string();
+        assert!(fixture.state.remove_profile(&profile_id).await.unwrap());
+        scan().await;
+        assert_eq!(fixture.library_app_ids(), ["570", "730"]);
+        assert!(available(&fixture).is_empty());
+        assert!(
+            fixture
+                .state
+                .restore_ignored_app(&location_id.to_string(), "480")
+                .unwrap()
+        );
+        scan().await;
+        assert_eq!(fixture.library_app_ids(), ["570", "730"]);
+        assert_eq!(available(&fixture), ["480 Spacewar 2/2"]);
+    }
+
+    #[tokio::test]
+    async fn locations_added_before_activity_import_keep_importing_every_steam_game() {
+        let fixture = Fixture::new().await;
+        let stats = fixture.root.path().join("Steam/appcache/stats");
+        fs::create_dir_all(&stats).unwrap();
+        write_steam_game(&stats, "480", "Spacewar", 0, 1);
+        let location_id = fixture.add_location(stats, DiscoveryMode::Manual, &[]);
+        fixture.state.config.write().unwrap().discovery_locations[0].steam_games_on_activity =
+            false;
+        fixture
+            .state
+            .scan_locations(Some(HashSet::from([location_id])))
+            .await;
+        assert_eq!(fixture.library_app_ids(), ["480"]);
+        // Editing such a location does not switch it over.
+        let mut edited = fixture.state.config.read().unwrap().discovery_locations[0].clone();
+        edited.label = Some("Steam".to_owned());
+        edited.steam_games_on_activity = true;
+        fixture
+            .state
+            .upsert_discovery_location_json(&serde_json::to_string(&edited).unwrap())
+            .unwrap();
+        assert!(
+            !fixture.state.config.read().unwrap().discovery_locations[0].steam_games_on_activity
+        );
     }
 
     fn set(app_ids: &[&str]) -> BTreeSet<String> {

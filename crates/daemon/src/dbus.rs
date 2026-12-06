@@ -72,6 +72,21 @@ impl DbusApi {
             .map_err(fdo_error)
     }
 
+    /// Import Steam games a location lists as available.  `app_ids_json` is
+    /// a JSON array of AppIDs; returns how many joined the Library.
+    async fn add_available_games(
+        &self,
+        location_id: String,
+        app_ids_json: String,
+    ) -> zbus::fdo::Result<u32> {
+        let app_ids: Vec<String> = serde_json::from_str(&app_ids_json).map_err(fdo_error)?;
+        let added = self
+            .state
+            .add_available_games(&location_id, &app_ids)
+            .map_err(fdo_error)?;
+        Ok(u32::try_from(added).unwrap_or(u32::MAX))
+    }
+
     async fn remove_discovery_location(&self, location_id: String) -> zbus::fdo::Result<bool> {
         self.state
             .remove_discovery_location(&location_id)

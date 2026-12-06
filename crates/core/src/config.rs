@@ -185,6 +185,12 @@ pub struct DiscoveryLocation {
     pub ignored_app_ids: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ignored_game_titles: BTreeMap<String, String>,
+    /// Import a Steam client game only once it unlocks an achievement it did
+    /// not have when the location was first scanned; the others are listed
+    /// as available.  Set for locations added since this existed, so older
+    /// locations keep importing every game.
+    #[serde(default)]
+    pub steam_games_on_activity: bool,
 }
 
 impl DiscoveryLocation {
@@ -196,6 +202,7 @@ impl DiscoveryLocation {
             mode: DiscoveryMode::Auto,
             ignored_app_ids: BTreeSet::new(),
             ignored_game_titles: BTreeMap::new(),
+            steam_games_on_activity: false,
         }
     }
 }

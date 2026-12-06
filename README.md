@@ -26,6 +26,18 @@ the game runs. When several Steam accounts have played a game, Krotrek reads
 the account marked most recent in `config/loginusers.vdf`, otherwise the most
 recently written file.
 
+That folder holds a file for every game the account has played, so a location
+added from this version on imports a Steam game only when there is a reason.
+Its first scan records which achievements each game already has and imports
+none. Afterwards a game joins the Library when it unlocks an achievement it
+did not have then, or when it starts from Steam (see Steam game detection
+below). The Discovery page lists the other games with their title,
+achievement progress, and when they were last played, read from the local
+files without a network request, and each can be added there; adding brings
+in its full history. Unchanged files are not read again. Removed games stay
+out of the list until restored. Locations added before this version keep
+importing every game, and Goldberg, CODEX, and RUNE sources always are.
+
 For playtime, the daemon reads the same-user process table once per process
 scan interval (10 seconds by default, valid range 3 to 300 seconds), matches it
 against every enabled Library game, and joins matching process lifetimes into
@@ -75,6 +87,7 @@ service `io.github.budsft.Krotrek1` at
 | `SetAutoScanInterval` | seconds | — |
 | `SetProcessScanning` | enabled, Steam detection booleans, interval seconds | — |
 | `RestoreIgnoredLaunchedGame` | AppID | boolean |
+| `AddAvailableGames` | location UUID, JSON array of AppIDs | number added |
 | `ScanDiscoveryLocation` | location UUID | queued acknowledgement JSON |
 | `ScanAllDiscoveryLocations` | — | number of queued locations |
 | `RestoreIgnoredGame` | location UUID, AppID | boolean |

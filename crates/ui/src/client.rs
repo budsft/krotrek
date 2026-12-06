@@ -516,6 +516,17 @@ impl ClientRust {
         .map_err(|error| redact_error(&user_error(&error)))
     }
 
+    /// Import Steam games a location lists as available; returns how many
+    /// joined the Library.
+    pub fn add_available_games(
+        &mut self,
+        location_id: &str,
+        app_ids_json: &str,
+    ) -> Result<u32, String> {
+        self.call("AddAvailableGames", &(location_id, app_ids_json))
+            .map_err(|error| redact_error(&user_error(&error)))
+    }
+
     pub fn restore_ignored_launched_game(&mut self, app_id: &str) -> Result<(), String> {
         self.bool_method_arg("RestoreIgnoredLaunchedGame", app_id)
             .map(|_| ())

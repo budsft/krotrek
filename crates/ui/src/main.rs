@@ -99,6 +99,12 @@ mod ffi {
         #[qinvokable]
         fn restore_ignored_launched_game(self: Pin<&mut KrotrekClient>, app_id: QString);
         #[qinvokable]
+        fn add_available_games(
+            self: Pin<&mut KrotrekClient>,
+            location_id: QString,
+            app_ids_json: QString,
+        ) -> i32;
+        #[qinvokable]
         fn restore_ignored_game(
             self: Pin<&mut KrotrekClient>,
             location_id: QString,
@@ -434,6 +440,27 @@ impl ffi::KrotrekClient {
             Err(message) => {
                 self.as_mut().set_error(message);
                 false
+            }
+        }
+    }
+
+    fn add_available_games(
+        mut self: Pin<&mut Self>,
+        location_id: QString,
+        app_ids_json: QString,
+    ) -> i32 {
+        match self
+            .as_mut()
+            .rust_mut()
+            .add_available_games(&string(&location_id), &string(&app_ids_json))
+        {
+            Ok(added) => {
+                self.as_mut().refresh();
+                i32::try_from(added).unwrap_or(i32::MAX)
+            }
+            Err(message) => {
+                self.as_mut().set_error(message);
+                -1
             }
         }
     }
