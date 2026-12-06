@@ -43,6 +43,9 @@ mod ffi {
         #[qproperty(bool, testing_connection)]
         #[qproperty(bool, connected)]
         #[qproperty(bool, paused)]
+        #[qproperty(bool, auto_sync)]
+        #[qproperty(bool, process_scanning)]
+        #[qproperty(bool, krollect_configured)]
         #[qproperty(bool, allow_insecure_http)]
         #[qproperty(bool, notifications_enabled)]
         #[qproperty(bool, token_configured)]
@@ -87,6 +90,15 @@ mod ffi {
         #[qinvokable]
         fn save_scan_interval(self: Pin<&mut KrotrekClient>, seconds: i32) -> bool;
         #[qinvokable]
+        fn save_process_scanning(
+            self: Pin<&mut KrotrekClient>,
+            enabled: bool,
+            steam_launch_detection: bool,
+            interval_seconds: i32,
+        ) -> bool;
+        #[qinvokable]
+        fn restore_ignored_launched_game(self: Pin<&mut KrotrekClient>, app_id: QString);
+        #[qinvokable]
         fn restore_ignored_game(
             self: Pin<&mut KrotrekClient>,
             location_id: QString,
@@ -121,6 +133,8 @@ mod ffi {
         ) -> bool;
         #[qinvokable]
         fn save_notifications(self: Pin<&mut KrotrekClient>, enabled: bool) -> bool;
+        #[qinvokable]
+        fn save_auto_sync(self: Pin<&mut KrotrekClient>, enabled: bool) -> bool;
         #[qinvokable]
         fn test_connection(
             self: Pin<&mut KrotrekClient>,
@@ -225,6 +239,11 @@ impl ffi::KrotrekClient {
                     .set_candidates_json(qstring(&snapshot.candidates_json));
                 this.as_mut().set_connected(snapshot.connected);
                 this.as_mut().set_paused(snapshot.paused);
+                this.as_mut().set_auto_sync(snapshot.auto_sync);
+                this.as_mut()
+                    .set_process_scanning(snapshot.process_scanning);
+                this.as_mut()
+                    .set_krollect_configured(snapshot.krollect_configured);
                 this.as_mut()
                     .set_allow_insecure_http(snapshot.allow_insecure_http);
                 this.as_mut().set_server_url(qstring(&snapshot.server_url));
@@ -389,6 +408,44 @@ impl ffi::KrotrekClient {
                 self.as_mut().set_error(message);
                 false
             }
+        }
+    }
+
+    fn save_process_scanning(
+        mut self: Pin<&mut Self>,
+        enabled: bool,
+        steam_launch_detection: bool,
+        interval_seconds: i32,
+    ) -> bool {
+        let result = u64::try_from(interval_seconds)
+            .map_err(|_| "scan interval cannot be negative".to_owned())
+            .and_then(|seconds| {
+                self.as_mut().rust_mut().save_process_scanning(
+                    enabled,
+                    steam_launch_detection,
+                    seconds,
+                )
+            });
+        match result {
+            Ok(()) => {
+                self.as_mut().refresh();
+                true
+            }
+            Err(message) => {
+                self.as_mut().set_error(message);
+                false
+            }
+        }
+    }
+
+    fn restore_ignored_launched_game(mut self: Pin<&mut Self>, app_id: QString) {
+        match self
+            .as_mut()
+            .rust_mut()
+            .restore_ignored_launched_game(&string(&app_id))
+        {
+            Ok(()) => self.as_mut().refresh(),
+            Err(message) => self.as_mut().set_error(message),
         }
     }
 
@@ -574,6 +631,20 @@ impl ffi::KrotrekClient {
                 self.as_mut().set_import_preview_json(qstring("{}"));
                 self.as_mut().refresh();
                 self.as_mut().load_sessions();
+                true
+            }
+            Err(message) => {
+                self.as_mut().set_error(message);
+                false
+            }
+        }
+    }
+
+    fn save_auto_sync(mut self: Pin<&mut Self>, enabled: bool) -> bool {
+        match self.as_mut().rust_mut().save_auto_sync(enabled) {
+            Ok(()) => {
+                self.as_mut().set_auto_sync(enabled);
+                self.as_mut().clear_error();
                 true
             }
             Err(message) => {

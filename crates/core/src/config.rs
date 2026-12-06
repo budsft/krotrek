@@ -23,6 +23,10 @@ pub enum ConfigError {
     InvalidApiUrl(String),
     #[error("automatic discovery interval must be between 15 and 86400 seconds")]
     InvalidDiscoveryInterval,
+    #[error("process scan interval must be between 3 and 300 seconds")]
+    InvalidProcessScanInterval,
+    #[error("ignored Steam game is invalid: {0}")]
+    InvalidIgnoredLaunchedGame(String),
     #[error("discovery location is invalid: {0}")]
     InvalidDiscoveryLocation(String),
     #[error("SteamGridDB API key must be 16 to 256 visible ASCII characters")]
@@ -208,10 +212,26 @@ pub struct AppConfig {
     /// endpoint.  This is intentionally not inferred from the hostname.
     pub allow_insecure_http: bool,
     pub onboarding_complete: bool,
+    /// Pauses all of the daemon's automatic work: process, folder, and
+    /// achievement scans, metadata fetches, and automatic sync.
     pub paused: bool,
     pub notifications_enabled: bool,
+    /// Send queued sessions and unlocks to Krollect as they are recorded.
+    /// Off leaves them queued until a manual sync.
+    pub auto_sync_enabled: bool,
     pub discovery_locations: Vec<DiscoveryLocation>,
     pub auto_scan_interval_seconds: u64,
+    /// Watch running processes for playtime.  Off stops all playtime
+    /// tracking, including executable binding of newly discovered games.
+    pub process_scan_enabled: bool,
+    /// Match processes the Steam client launched by their AppID, and add
+    /// such games to the Library when they are not there yet.
+    pub steam_launch_detection: bool,
+    pub process_scan_interval_seconds: u64,
+    /// Games removed and ignored, by AppID with their last known title, that
+    /// Steam launch detection must not add back.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub ignored_launched_games: BTreeMap<String, String>,
 }
 
 impl Default for AppConfig {
@@ -222,8 +242,13 @@ impl Default for AppConfig {
             onboarding_complete: false,
             paused: false,
             notifications_enabled: true,
+            auto_sync_enabled: true,
             discovery_locations: Vec::new(),
             auto_scan_interval_seconds: 60,
+            process_scan_enabled: true,
+            steam_launch_detection: true,
+            process_scan_interval_seconds: 10,
+            ignored_launched_games: BTreeMap::new(),
         }
     }
 }
@@ -236,6 +261,13 @@ impl AppConfig {
     pub fn validate_discovery(&self) -> Result<(), ConfigError> {
         if !(15..=86_400).contains(&self.auto_scan_interval_seconds) {
             return Err(ConfigError::InvalidDiscoveryInterval);
+        }
+        if !(3..=300).contains(&self.process_scan_interval_seconds) {
+            return Err(ConfigError::InvalidProcessScanInterval);
+        }
+        for app_id in self.ignored_launched_games.keys() {
+            crate::models::canonical_steam_app_id(app_id)
+                .map_err(|error| ConfigError::InvalidIgnoredLaunchedGame(error.to_string()))?;
         }
         let mut ids = BTreeSet::new();
         for location in &self.discovery_locations {
@@ -611,6 +643,27 @@ mod tests {
         assert!(matches!(
             config.validate_discovery(),
             Err(ConfigError::InvalidDiscoveryInterval)
+        ));
+    }
+
+    #[test]
+    fn process_scan_defaults_and_interval_are_validated() {
+        let mut config: AppConfig = serde_json::from_str("{}").unwrap();
+        assert!(config.auto_sync_enabled);
+        assert!(config.process_scan_enabled);
+        assert!(config.steam_launch_detection);
+        assert_eq!(config.process_scan_interval_seconds, 10);
+        for (seconds, valid) in [(2, false), (3, true), (300, true), (301, false)] {
+            config.process_scan_interval_seconds = seconds;
+            assert_eq!(config.validate_discovery().is_ok(), valid, "{seconds}");
+        }
+        config.process_scan_interval_seconds = 10;
+        config
+            .ignored_launched_games
+            .insert("0480".into(), "Bad".into());
+        assert!(matches!(
+            config.validate_discovery(),
+            Err(ConfigError::InvalidIgnoredLaunchedGame(_))
         ));
     }
 }

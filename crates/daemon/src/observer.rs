@@ -1,10 +1,11 @@
 //! Resident process and achievement observers.
 //!
 //! Process polling is intentionally small and pull-based: `/proc` has no
-//! portable event stream and a three-second scan is cheap for a single-user
-//! daemon.  Achievement state is event-driven through inotify (via `notify`)
-//! with a 500ms stability debounce and a 60s reconciliation pass for missed
-//! or overflowed events.
+//! portable event stream, and one scan every few seconds (ten by default,
+//! configurable) is cheap for a single-user daemon.  Achievement state is
+//! event-driven through inotify (via `notify`) with a 500ms stability
+//! debounce and a 60s reconciliation pass for missed or overflowed events.
+//! Pausing the daemon stops both; resuming reconciles every game.
 
 use anyhow::Result;
 use krotrek_core::Timestamp;
@@ -15,7 +16,7 @@ use krotrek_core::tracking::{
 };
 use krotrek_core::{AchievementObservation, AchievementParserKind, SourceHealth, StoredProfile};
 use notify::{Config, RecommendedWatcher, RecursiveMode, Watcher};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -23,7 +24,6 @@ use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
-const PROCESS_INTERVAL: Duration = Duration::from_secs(3);
 const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(15);
 const FILE_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const FILE_DEBOUNCE: Duration = Duration::from_millis(500);
@@ -57,22 +57,106 @@ impl Observer {
 
     pub async fn run(mut self) -> Result<()> {
         // A first scan establishes initial achievement baselines and catches
-        // games that were configured before the daemon started.
-        self.reconcile_all().await;
-        let mut process_tick = tokio::time::interval(PROCESS_INTERVAL);
+        // games that were configured before the daemon started.  While the
+        // daemon is paused it waits for resume, which catches up the same way.
+        let mut was_paused = self.state.is_paused();
+        if !was_paused {
+            self.reconcile_all().await;
+        }
+        let mut last_process_tick: Option<tokio::time::Instant> = None;
         let mut file_tick = tokio::time::interval(FILE_POLL_INTERVAL);
         let mut reconcile_tick = tokio::time::interval(RECONCILE_INTERVAL);
         loop {
+            // Anchored to the previous pass and recomputed on every wakeup,
+            // so an interval edit applies within one file poll.
+            let next_process_tick = last_process_tick
+                .map(|last| last + self.process_scan_settings().interval)
+                .unwrap_or_else(tokio::time::Instant::now);
             tokio::select! {
-                _ = process_tick.tick() => self.process_tick().await,
-                _ = file_tick.tick() => self.file_tick().await,
-                _ = reconcile_tick.tick() => self.reconcile_all().await,
+                _ = tokio::time::sleep_until(next_process_tick) => {
+                    self.process_tick().await;
+                    last_process_tick = Some(tokio::time::Instant::now());
+                }
+                _ = file_tick.tick() => {
+                    let paused = self.state.is_paused();
+                    if was_paused && !paused {
+                        // Pick up unlocks written while paused.
+                        self.reconcile_all().await;
+                    }
+                    was_paused = paused;
+                    self.file_tick(paused).await;
+                }
+                _ = reconcile_tick.tick() => {
+                    if !self.state.is_paused() {
+                        self.reconcile_all().await;
+                    }
+                }
             }
         }
     }
 
+    fn process_scan_settings(&self) -> ProcessScanSettings {
+        match self.state.config.read() {
+            Ok(config) => ProcessScanSettings {
+                enabled: config.process_scan_enabled,
+                steam_launch_detection: config.process_scan_enabled
+                    && config.steam_launch_detection,
+                interval: Duration::from_secs(config.process_scan_interval_seconds),
+                ignored_launched_games: config.ignored_launched_games.keys().cloned().collect(),
+            },
+            Err(_) => ProcessScanSettings {
+                enabled: false,
+                steam_launch_detection: false,
+                interval: Duration::from_secs(10),
+                ignored_launched_games: HashSet::new(),
+            },
+        }
+    }
+
+    /// Add Steam-launched games that are not in the Library yet.  Returns
+    /// whether any was added.
+    fn add_launched_games(
+        &self,
+        processes: &[ProcessCandidate],
+        profiles: &[StoredProfile],
+        ignored: &HashSet<String>,
+    ) -> bool {
+        let known = profiles
+            .iter()
+            .map(|stored| stored.profile.app_id.as_str())
+            .collect::<HashSet<_>>();
+        let launched = processes
+            .iter()
+            .filter_map(|candidate| candidate.steam_app_id.as_deref())
+            .filter(|app_id| !known.contains(app_id) && !ignored.contains(*app_id))
+            .collect::<BTreeSet<_>>();
+        let mut added = false;
+        for app_id in launched {
+            let result = match self.state.database().lock() {
+                Ok(mut database) => database.add_launched_game(app_id),
+                Err(_) => return added,
+            };
+            match result {
+                Ok(true) => {
+                    info!(app_id, "added Steam-launched game to the Library");
+                    added = true;
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    warn!(error = %error, app_id, "could not add Steam-launched game");
+                }
+            }
+        }
+        if added {
+            // Fetch the new games' titles, artwork, and achievement catalogs.
+            self.state.discovery_wakeup.notify_one();
+        }
+        added
+    }
+
     async fn process_tick(&mut self) {
-        let profiles = match self.state.profiles() {
+        let settings = self.process_scan_settings();
+        let mut profiles = match self.state.profiles() {
             Ok(profiles) => profiles,
             Err(error) => {
                 warn!(error = %error, "could not load tracking profiles");
@@ -126,19 +210,47 @@ impl Observer {
         }
 
         // Read the process table once per tick and match it against every
-        // enabled game, rather than once per game.
+        // enabled game, rather than once per game.  Without Steam launch
+        // detection, only games bound to an executable can match.
+        let needs_scan = settings.steam_launch_detection
+            || enabled
+                .iter()
+                .any(|stored| !stored.profile.matchers.is_empty());
         let processes = match &self.scanner {
-            Some(scanner) if !enabled.is_empty() && !self.state.is_paused() => {
-                match scanner.scan_processes() {
-                    Ok(processes) => Some(processes),
-                    Err(error) => {
-                        warn!(error = %error, "process scan failed");
-                        None
+            Some(scanner) if settings.enabled && !self.state.is_paused() => {
+                if !needs_scan {
+                    // Nothing can match, so sessions still open (for example
+                    // after Steam launch detection was switched off) end.
+                    Some(Vec::new())
+                } else {
+                    match scanner.scan_processes() {
+                        Ok(processes) => Some(processes),
+                        Err(error) => {
+                            warn!(error = %error, "process scan failed");
+                            None
+                        }
                     }
                 }
             }
             _ => None,
         };
+        let mut enabled = enabled;
+        if settings.steam_launch_detection
+            && let Some(processes) = &processes
+            && self.add_launched_games(processes, &profiles, &settings.ignored_launched_games)
+        {
+            // Start tracking the new games in this same pass.
+            match self.state.profiles() {
+                Ok(reloaded) => {
+                    profiles = reloaded;
+                    enabled = profiles
+                        .iter()
+                        .filter(|profile| profile.profile.enabled)
+                        .collect();
+                }
+                Err(error) => warn!(error = %error, "could not reload tracking profiles"),
+            }
+        }
 
         let now = Instant::now();
         let observed_at = Timestamp::now().unix_timestamp();
@@ -176,7 +288,8 @@ impl Observer {
                 *tracker = SessionTracker::new(profile.app_id.clone());
             }
 
-            if self.state.is_paused() {
+            // Turning process scanning off ends running sessions as a pause does.
+            if self.state.is_paused() || !settings.enabled {
                 if !tracker.is_paused() {
                     let session_id = tracker.active_session_id();
                     if let Some(completed) = tracker.pause(now, observed_at) {
@@ -211,7 +324,12 @@ impl Observer {
                 .iter()
                 .map(to_tracking_matcher)
                 .collect::<Vec<_>>();
-            let candidates = game_processes(&profile.app_id, &matchers, processes);
+            let candidates = game_processes(
+                &profile.app_id,
+                settings.steam_launch_detection,
+                &matchers,
+                processes,
+            );
             let matched_processes = candidates.len();
             let identities = candidates
                 .into_iter()
@@ -287,9 +405,14 @@ impl Observer {
         }
     }
 
-    async fn file_tick(&mut self) {
+    /// While paused only explicit rescans run; file events are dropped
+    /// because resuming reconciles every game.
+    async fn file_tick(&mut self, paused: bool) {
         let requested = self.state.take_rescan_requests();
-        let paths = self.files.due_paths(Instant::now());
+        let mut paths = self.files.due_paths(Instant::now());
+        if paused {
+            paths.clear();
+        }
         if paths.is_empty() && requested.is_empty() {
             return;
         }
@@ -493,13 +616,14 @@ fn to_tracking_matcher(
 /// Steam client launched for its AppID.
 fn game_processes<'a>(
     app_id: &str,
+    steam_launch_detection: bool,
     matchers: &[krotrek_core::tracking::ProcessMatcher],
     processes: &'a [ProcessCandidate],
 ) -> Vec<&'a ProcessCandidate> {
     processes
         .iter()
         .filter(|candidate| {
-            candidate.steam_app_id.as_deref() == Some(app_id)
+            (steam_launch_detection && candidate.steam_app_id.as_deref() == Some(app_id))
                 || matchers
                     .iter()
                     .any(|matcher| matcher.matches(candidate).is_some())
@@ -566,6 +690,14 @@ fn path_affects_source(event_path: &Path, source_path: &Path) -> bool {
                 .is_some_and(|source_parent| event_parent == source_parent)
         })
         || event_path == source_path.parent().unwrap_or(source_path)
+}
+
+struct ProcessScanSettings {
+    enabled: bool,
+    /// Already false when process scanning is off.
+    steam_launch_detection: bool,
+    interval: Duration,
+    ignored_launched_games: HashSet<String>,
 }
 
 struct AchievementWatcher {
@@ -712,7 +844,7 @@ mod tests {
             process(4, "unrelated", None),
         ];
         let pids = |matchers: &[krotrek_core::tracking::ProcessMatcher]| {
-            game_processes("480", matchers, &processes)
+            game_processes("480", true, matchers, &processes)
                 .iter()
                 .map(|candidate| candidate.identity.pid)
                 .collect::<Vec<_>>()
@@ -722,6 +854,43 @@ mod tests {
             pids(&[krotrek_core::tracking::ProcessMatcher::new("bound")]),
             [1, 2]
         );
+        assert!(game_processes("480", false, &[], &processes).is_empty());
+    }
+
+    #[tokio::test]
+    async fn steam_launched_games_join_the_library_unless_ignored() {
+        let fixture = crate::test_support::Fixture::new().await;
+        let observer = Observer::new(fixture.state.clone());
+        let process = |pid: u32, steam_app_id: Option<&str>| ProcessCandidate {
+            identity: krotrek_core::tracking::ProcessIdentity {
+                boot_id: "boot".into(),
+                pid,
+                start_ticks: 1,
+            },
+            host_executable_path: PathBuf::from("/games/game"),
+            executable_path: PathBuf::from("/games/game"),
+            executable_name: "game".into(),
+            command_line: vec!["game".into()],
+            command_line_suffix: String::new(),
+            wine_prefix: None,
+            is_wine: false,
+            steam_app_id: steam_app_id.map(Into::into),
+        };
+        let processes = [
+            process(1, Some("480")),
+            process(2, Some("480")),
+            process(3, Some("570")),
+            process(4, None),
+        ];
+        let ignored = HashSet::from(["570".to_owned()]);
+        assert!(observer.add_launched_games(&processes, &[], &ignored));
+        let profiles = fixture.state.profiles().unwrap();
+        let app_ids = profiles
+            .iter()
+            .map(|stored| stored.profile.app_id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(app_ids, ["480"]);
+        assert!(!observer.add_launched_games(&processes, &profiles, &ignored));
     }
 
     #[test]

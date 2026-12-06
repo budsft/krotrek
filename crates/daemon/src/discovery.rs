@@ -9,7 +9,7 @@ use krotrek_core::{
 };
 use serde::Serialize;
 use serde_json::json;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -23,6 +23,10 @@ use uuid::Uuid;
 struct DiscoverySettingsView {
     locations: Vec<DiscoveryLocation>,
     auto_scan_interval_seconds: u64,
+    process_scan_enabled: bool,
+    steam_launch_detection: bool,
+    process_scan_interval_seconds: u64,
+    ignored_launched_games: BTreeMap<String, String>,
     scans: Vec<DiscoveryScanStatus>,
     cleanup: Vec<serde_json::Value>,
 }
@@ -51,6 +55,10 @@ impl DaemonState {
         Ok(serde_json::to_string(&DiscoverySettingsView {
             locations: config.discovery_locations.clone(),
             auto_scan_interval_seconds: config.auto_scan_interval_seconds,
+            process_scan_enabled: config.process_scan_enabled,
+            steam_launch_detection: config.steam_launch_detection,
+            process_scan_interval_seconds: config.process_scan_interval_seconds,
+            ignored_launched_games: config.ignored_launched_games.clone(),
             scans,
             cleanup,
         })?)
@@ -163,6 +171,44 @@ impl DaemonState {
         Ok(())
     }
 
+    /// Save the process scan switches and interval together.  The observer
+    /// reads them on its next pass.
+    pub fn set_process_scanning(
+        &self,
+        enabled: bool,
+        steam_launch_detection: bool,
+        interval_seconds: u64,
+    ) -> Result<()> {
+        let mut config = self
+            .config
+            .write()
+            .map_err(|_| anyhow!("configuration lock is poisoned"))?;
+        let mut next = config.clone();
+        next.process_scan_enabled = enabled;
+        next.steam_launch_detection = steam_launch_detection;
+        next.process_scan_interval_seconds = interval_seconds;
+        next.validate_discovery()?;
+        self.config_store.save(&next)?;
+        *config = next;
+        Ok(())
+    }
+
+    /// Let Steam launch detection add a removed game again.
+    pub fn restore_ignored_launched_game(&self, app_id: &str) -> Result<bool> {
+        krotrek_core::canonical_steam_app_id(app_id)?;
+        let mut config = self
+            .config
+            .write()
+            .map_err(|_| anyhow!("configuration lock is poisoned"))?;
+        let mut next = config.clone();
+        let restored = next.ignored_launched_games.remove(app_id).is_some();
+        if restored {
+            self.config_store.save(&next)?;
+            *config = next;
+        }
+        Ok(restored)
+    }
+
     pub fn queue_discovery_scan(&self, location_id: Uuid) -> Result<()> {
         let exists = self
             .config
@@ -218,6 +264,8 @@ impl DaemonState {
             let restored = location.ignored_app_ids.remove(app_id);
             if restored {
                 location.ignored_game_titles.remove(app_id);
+                // Restoring a game brings it back however it was found.
+                next.ignored_launched_games.remove(app_id);
                 self.config_store.save(&next)?;
                 *config = next;
             }
@@ -330,6 +378,9 @@ impl DaemonState {
                 .write()
                 .map_err(|_| anyhow!("configuration lock is poisoned"))?;
             let mut next = config.clone();
+            // Keep Steam launch detection from adding the game back.
+            next.ignored_launched_games
+                .insert(detail.summary.app_id.clone(), detail.summary.title.clone());
             for location in &mut next.discovery_locations {
                 if location_ids.contains(&location.id) {
                     location
@@ -358,10 +409,15 @@ impl DaemonState {
     pub async fn run_discovery_scheduler(self: Arc<Self>) -> Result<()> {
         self.process_cleanup_queue()?;
         self.sweep_orphans()?;
-        self.scan_locations(None).await;
-        self.queue_metadata_fetch();
+        if !self.is_paused() {
+            self.scan_locations(None).await;
+            self.queue_metadata_fetch();
+        }
         let mut last_auto_scan = tokio::time::Instant::now();
         loop {
+            // While paused only explicitly requested scans run; resuming
+            // wakes this loop and an overdue automatic scan runs at once.
+            let paused = self.is_paused();
             let interval = self
                 .config
                 .read()
@@ -371,7 +427,7 @@ impl DaemonState {
             // wakeups do not postpone it and an interval edit applies at once.
             let next_auto_scan = last_auto_scan + Duration::from_secs(interval);
             tokio::select! {
-                _ = tokio::time::sleep_until(next_auto_scan) => {
+                _ = tokio::time::sleep_until(next_auto_scan), if !paused => {
                     self.scan_locations(None).await;
                     last_auto_scan = tokio::time::Instant::now();
                 }
@@ -382,7 +438,9 @@ impl DaemonState {
                     }
                 }
             }
-            self.queue_metadata_fetch();
+            if !self.is_paused() {
+                self.queue_metadata_fetch();
+            }
             self.process_cleanup_queue()?;
         }
     }
@@ -1114,6 +1172,64 @@ mod tests {
         );
         scan().await;
         assert!(fixture.library_app_ids().is_empty());
+    }
+
+    #[tokio::test]
+    async fn removed_games_stay_ignored_by_steam_launch_detection_until_restored() {
+        let fixture = Fixture::new().await;
+        let prefix = fixture.prefix(&["480"]);
+        let location_id = fixture.add_location(prefix, DiscoveryMode::Manual, &[]);
+        fixture
+            .state
+            .scan_locations(Some(HashSet::from([location_id])))
+            .await;
+        let profile_id = fixture.state.profiles().unwrap()[0].profile.id.to_string();
+        assert!(fixture.state.remove_and_ignore(&profile_id).await.unwrap());
+        let ignored = |fixture: &Fixture| {
+            fixture
+                .saved_config()
+                .ignored_launched_games
+                .into_keys()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ignored(&fixture), ["480"]);
+
+        // Restoring from a location clears the Steam launch ignore as well.
+        assert!(
+            fixture
+                .state
+                .restore_ignored_app(&location_id.to_string(), "480")
+                .unwrap()
+        );
+        assert!(ignored(&fixture).is_empty());
+        fixture
+            .state
+            .scan_locations(Some(HashSet::from([location_id])))
+            .await;
+        let profile_id = fixture.state.profiles().unwrap()[0].profile.id.to_string();
+
+        // Restoring only the Steam launch ignore leaves the location's.
+        assert!(fixture.state.remove_and_ignore(&profile_id).await.unwrap());
+        assert!(fixture.state.restore_ignored_launched_game("480").unwrap());
+        assert!(!fixture.state.restore_ignored_launched_game("480").unwrap());
+        assert!(ignored(&fixture).is_empty());
+        assert_eq!(fixture.ignored(location_id).0, set(&["480"]));
+    }
+
+    #[tokio::test]
+    async fn process_scanning_settings_are_validated_and_saved() {
+        let fixture = Fixture::new().await;
+        assert!(fixture.state.set_process_scanning(true, false, 2).is_err());
+        assert!(fixture.saved_config().steam_launch_detection);
+        fixture
+            .state
+            .set_process_scanning(false, false, 30)
+            .unwrap();
+        let saved = fixture.saved_config();
+        assert!(!saved.process_scan_enabled);
+        assert!(!saved.steam_launch_detection);
+        assert_eq!(saved.process_scan_interval_seconds, 30);
+        assert_eq!(saved, fixture.memory_config());
     }
 
     #[tokio::test(start_paused = true)]

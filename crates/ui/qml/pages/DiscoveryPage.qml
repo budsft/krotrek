@@ -9,12 +9,18 @@ Kirigami.ScrollablePage {
     property var client
     property var appWindow
     property var settings: ({locations: [], auto_scan_interval_seconds: 60, scans: []})
+    readonly property bool processScanEnabled: settings.process_scan_enabled !== false
+    readonly property bool steamLaunchDetection: settings.steam_launch_detection !== false
+    readonly property int processScanInterval: settings.process_scan_interval_seconds || 10
+    readonly property var ignoredLaunchedGames: settings.ignored_launched_games || ({})
     property var editingLocation: null
     property string selectedLocationId: ""
     property var selectedLocation: null
     property string labelEditLocationId: ""
     property string labelEditDraft: ""
     property int intervalDraft: 60
+    // "folder" for discovery locations, "process" for playtime scanning.
+    property string intervalTarget: "folder"
     property int relativeTimeTick: 0
     title: qsTr("Discovery")
 
@@ -71,14 +77,23 @@ Kirigami.ScrollablePage {
         labelEditorDialog.close()
         return true
     }
-    function openIntervalEditor() {
-        intervalDraft = settings.auto_scan_interval_seconds || 60
+    function openIntervalEditor(target) {
+        intervalTarget = target
+        intervalDraft = target === "process"
+            ? processScanInterval : settings.auto_scan_interval_seconds || 60
         intervalEditorDialog.open()
     }
     function confirmIntervalEdit() {
-        if (!client || client.save_scan_interval(intervalDraft) !== true) return false
+        if (!client) return false
+        var saved = intervalTarget === "process"
+            ? saveProcessScanning(processScanEnabled, steamLaunchDetection, intervalDraft)
+            : client.save_scan_interval(intervalDraft) === true
+        if (!saved) return false
         intervalEditorDialog.close()
         return true
+    }
+    function saveProcessScanning(enabled, steamDetection, seconds) {
+        return !!client && client.save_process_scanning(enabled, steamDetection, seconds) === true
     }
     function relativeTime(value) {
         var timestamp = Date.parse(value)
@@ -264,7 +279,8 @@ Kirigami.ScrollablePage {
         objectName: "scanIntervalDialog"
         closeButtonObjectName: "scanIntervalCloseButton"
         parent: page.appWindow ? page.appWindow.contentItem : page
-        headingText: qsTr("Edit interval")
+        headingText: page.intervalTarget === "process"
+            ? qsTr("Process scan interval") : qsTr("Folder scan interval")
         width: Math.max(1, Math.min(247, parent.width - 32))
         height: Math.min(parent.height * 0.8,
                          Math.max(150, intervalEditorContent.implicitHeight
@@ -288,8 +304,8 @@ Kirigami.ScrollablePage {
                 Controls.SpinBox {
                     id: intervalEditBox
                     objectName: "scanIntervalBox"
-                    from: 15
-                    to: 86400
+                    from: page.intervalTarget === "process" ? 3 : 15
+                    to: page.intervalTarget === "process" ? 300 : 86400
                     value: page.intervalDraft
                     editable: true
                     onValueModified: page.intervalDraft = value
@@ -537,7 +553,7 @@ Kirigami.ScrollablePage {
         }
         RowLayout {
             Layout.fillWidth: true
-            Controls.Label { text: qsTr("Automatic Scan Interval: ") }
+            Controls.Label { text: qsTr("Folder Scan Interval: ") }
             Controls.Label {
                 objectName: "currentScanIntervalLabel"
                 text: qsTr("%1 seconds").arg(page.settings.auto_scan_interval_seconds || 60)
@@ -546,7 +562,7 @@ Kirigami.ScrollablePage {
             Controls.Button {
                 objectName: "editScanIntervalButton"
                 text: qsTr("Edit Interval")
-                onClicked: page.openIntervalEditor()
+                onClicked: page.openIntervalEditor("folder")
             }
             Item { Layout.fillWidth: true }
         }
@@ -746,6 +762,108 @@ Kirigami.ScrollablePage {
                     border.width: addLocationButton.hovered ? 3 : 2
                 }
                 onClicked: { page.editingLocation = null; folderDialog.open() }
+            }
+        }
+
+        Kirigami.Separator { Layout.fillWidth: true }
+        RowLayout {
+            Layout.fillWidth: true
+            Kirigami.Heading { text: qsTr("Process Scanning"); level: 2; Layout.fillWidth: true }
+            Controls.Switch {
+                id: processScanSwitch
+                objectName: "processScanSwitch"
+                Accessible.name: qsTr("Process scanning")
+                checked: page.processScanEnabled
+                onClicked: {
+                    page.saveProcessScanning(checked, page.steamLaunchDetection,
+                                             page.processScanInterval)
+                    checked = Qt.binding(function() { return page.processScanEnabled })
+                }
+            }
+        }
+        Controls.Label {
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            text: qsTr("Tracks playtime by checking running processes. Turning it off stops playtime tracking for every game until you turn it back on; to stop everything for a while, pause the daemon on the Status page instead.")
+            color: Kirigami.Theme.neutralTextColor
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            enabled: page.processScanEnabled
+            Controls.Label { text: qsTr("Process Scan Interval: ") }
+            Controls.Label {
+                objectName: "currentProcessScanIntervalLabel"
+                text: qsTr("%1 seconds").arg(page.processScanInterval)
+                color: Kirigami.Theme.positiveTextColor
+            }
+            Controls.Button {
+                objectName: "editProcessScanIntervalButton"
+                text: qsTr("Edit Interval")
+                onClicked: page.openIntervalEditor("process")
+            }
+            Item { Layout.fillWidth: true }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.leftMargin: Kirigami.Units.gridUnit
+            enabled: page.processScanEnabled
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 0
+                Controls.Label { text: qsTr("Steam game detection"); font.bold: true }
+                Controls.Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: qsTr("Tracks games started by Steam by their AppID, without binding an executable, and adds them to the Library when they are not there yet.")
+                    color: Kirigami.Theme.neutralTextColor
+                }
+            }
+            Controls.Switch {
+                id: steamDetectionSwitch
+                objectName: "steamLaunchDetectionSwitch"
+                Accessible.name: qsTr("Steam game detection")
+                checked: page.steamLaunchDetection
+                onClicked: {
+                    page.saveProcessScanning(page.processScanEnabled, checked,
+                                             page.processScanInterval)
+                    checked = Qt.binding(function() { return page.steamLaunchDetection })
+                }
+            }
+        }
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.leftMargin: Kirigami.Units.gridUnit
+            visible: Object.keys(page.ignoredLaunchedGames).length > 0
+            Controls.Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: qsTr("Removed and ignored games that Steam game detection will not add back:")
+                color: Kirigami.Theme.neutralTextColor
+            }
+            Repeater {
+                model: Object.keys(page.ignoredLaunchedGames)
+                delegate: RowLayout {
+                    id: ignoredLaunchedGame
+                    required property string modelData
+                    Layout.fillWidth: true
+                    Controls.Label {
+                        textFormat: Text.PlainText
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        wrapMode: Text.Wrap
+                        text: qsTr("%1 · AppID %2")
+                            .arg(page.ignoredLaunchedGames[ignoredLaunchedGame.modelData]
+                                 || qsTr("Unknown game"))
+                            .arg(ignoredLaunchedGame.modelData)
+                    }
+                    Controls.Button {
+                        objectName: "restoreIgnoredLaunchedGameButton"
+                        text: qsTr("Restore")
+                        icon.name: "edit-undo"
+                        onClicked: page.client.restore_ignored_launched_game(
+                            ignoredLaunchedGame.modelData)
+                    }
+                }
             }
         }
     }

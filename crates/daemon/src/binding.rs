@@ -119,7 +119,14 @@ impl DaemonState {
             .map(|stored| (stored.profile.id, &stored.profile))
             .collect::<HashMap<_, _>>();
         let now = Timestamp::now();
+        let process_scan_enabled = self
+            .config
+            .read()
+            .map_err(|_| anyhow!("configuration lock is poisoned"))?
+            .process_scan_enabled;
         let needs_scan = scan_processes
+            && process_scan_enabled
+            && !self.is_paused()
             && watches.iter().any(|(id, deadline, completed)| {
                 !completed
                     && now <= *deadline

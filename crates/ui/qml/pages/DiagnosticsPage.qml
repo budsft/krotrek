@@ -33,9 +33,19 @@ Kirigami.ScrollablePage {
                     ? qsTr("Connected") : qsTr("Unavailable")
             }
             Controls.Label {
-                Kirigami.FormData.label: qsTr("Tracking:")
+                Kirigami.FormData.label: qsTr("Daemon:")
                 text: page.client && page.client.paused
-                    ? qsTr("Paused") : qsTr("Active")
+                    ? qsTr("Paused") : qsTr("Running")
+            }
+            Controls.Label {
+                Kirigami.FormData.label: qsTr("Process scanning:")
+                text: page.client && page.client.process_scanning
+                    ? qsTr("On") : qsTr("Off")
+            }
+            Controls.Label {
+                Kirigami.FormData.label: qsTr("Auto sync:")
+                text: page.client && page.client.auto_sync
+                    ? qsTr("On") : qsTr("Off")
             }
             Controls.Label {
                 Kirigami.FormData.label: qsTr("Queued sessions:")
@@ -65,7 +75,9 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             Controls.Button {
                 text: page.client && page.client.paused
-                    ? qsTr("Resume tracking") : qsTr("Pause tracking")
+                    ? qsTr("Resume daemon") : qsTr("Pause daemon")
+                Controls.ToolTip.visible: hovered
+                Controls.ToolTip.text: qsTr("Pausing stops process, folder, and achievement scans, artwork fetches, and automatic sync. Buttons such as Sync now still work.")
                 icon.name: page.client && page.client.paused
                     ? "media-playback-start" : "media-playback-pause"
                 onClicked: page.client.change_paused(!page.client.paused)

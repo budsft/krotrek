@@ -84,6 +84,23 @@ impl DbusApi {
             .map_err(fdo_error)
     }
 
+    async fn set_process_scanning(
+        &self,
+        enabled: bool,
+        steam_launch_detection: bool,
+        interval_seconds: u64,
+    ) -> zbus::fdo::Result<()> {
+        self.state
+            .set_process_scanning(enabled, steam_launch_detection, interval_seconds)
+            .map_err(fdo_error)
+    }
+
+    async fn restore_ignored_launched_game(&self, app_id: String) -> zbus::fdo::Result<bool> {
+        self.state
+            .restore_ignored_launched_game(&app_id)
+            .map_err(fdo_error)
+    }
+
     async fn scan_discovery_location(&self, location_id: String) -> zbus::fdo::Result<String> {
         let location_id = uuid::Uuid::parse_str(&location_id).map_err(fdo_error)?;
         self.state
@@ -267,6 +284,15 @@ impl DbusApi {
         self.state
             .set_endpoint(&endpoint, allow_insecure_http)
             .map_err(fdo_error)?;
+        self.signal_status(&emitter).await.map_err(fdo_error)
+    }
+
+    async fn set_auto_sync(
+        &self,
+        enabled: bool,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> zbus::fdo::Result<()> {
+        self.state.set_auto_sync(enabled).map_err(fdo_error)?;
         self.signal_status(&emitter).await.map_err(fdo_error)
     }
 

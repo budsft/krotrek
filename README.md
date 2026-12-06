@@ -26,12 +26,18 @@ the game runs. When several Steam accounts have played a game, Krotrek reads
 the account marked most recent in `config/loginusers.vdf`, otherwise the most
 recently written file.
 
-For playtime, the daemon reads the same-user process table once every three
-seconds, matches it against every enabled Library game, and joins matching
-process lifetimes into one monotonic session. A game launched by the Steam
-client is recognized by its AppID, from the `SteamAppId` environment variable
-or from Steam's `reaper SteamLaunch AppId=<appid>` wrapper, so it needs no
-executable binding; non-Steam shortcuts are ignored. Newly discovered games get a
+For playtime, the daemon reads the same-user process table once per process
+scan interval (10 seconds by default, valid range 3 to 300 seconds), matches it
+against every enabled Library game, and joins matching process lifetimes into
+one monotonic session. The Discovery page's **Process Scanning** switch turns
+all of this off, including the executable watch below. With its **Steam game
+detection** sub-switch on, a game launched by the Steam client is recognized by
+its AppID, from the `SteamAppId` environment variable or from Steam's
+`reaper SteamLaunch AppId=<appid>` wrapper, so it needs no executable binding;
+non-Steam shortcuts are ignored. A Steam-launched game that is not in the
+Library yet is added to it, so games without achievements get playtime too.
+Removing such a game with **Remove and ignore** keeps detection from adding it
+back until it is restored on the Discovery page. Newly discovered games get a
 60-second executable watch, checked every 10 seconds. The watch can use a
 unique game executable in a running launch command when the process's Wine
 prefix is hidden. After the watch, an exact Faugus prefix-to-executable mapping
@@ -43,6 +49,15 @@ Goldberg/GBE JSON, CODEX/RUNE INI, and Steam binary stats snapshots are
 normalized into the shared core model. Atomic file replacement, partial writes, inotify overflow, daemon
 restarts, and offline sync are handled without relocking a previously observed
 achievement.
+
+Queued sessions and unlocks are sent to Krollect as they are recorded while
+**Auto Sync** is on (the default, on the Connection page); with it off they
+wait until **Sync now**. **Pause daemon** on the Status page stops all
+automatic work until resumed: process, folder, and achievement scans, artwork
+and catalog fetches, and automatic sync. Running sessions end, and explicit
+requests such as Sync now, Scan now, and Rescan still run. Resuming runs any
+overdue scan and reconciles every game's achievements, so unlocks written while
+paused are recorded then. The pause persists across daemon restarts.
 
 The settings window communicates with the daemon through the per-user D-Bus
 service `io.github.budsft.Krotrek1` at
@@ -58,6 +73,8 @@ service `io.github.budsft.Krotrek1` at
 | `UpsertDiscoveryLocation` | location JSON | saved location JSON |
 | `RemoveDiscoveryLocation` | location UUID | boolean |
 | `SetAutoScanInterval` | seconds | — |
+| `SetProcessScanning` | enabled, Steam detection booleans, interval seconds | — |
+| `RestoreIgnoredLaunchedGame` | AppID | boolean |
 | `ScanDiscoveryLocation` | location UUID | queued acknowledgement JSON |
 | `ScanAllDiscoveryLocations` | — | number of queued locations |
 | `RestoreIgnoredGame` | location UUID, AppID | boolean |
@@ -73,6 +90,7 @@ service `io.github.budsft.Krotrek1` at
 | `Rescan` | Steam app ID, or empty for all profiles | queued acknowledgement JSON |
 | `Pause` / `Resume` | — | — |
 | `SyncNow` | — | — |
+| `SetAutoSync` | enabled boolean | — |
 | `SetEndpoint` | URL, allow-loopback-HTTP boolean | — |
 | `SetNotifications` | enabled boolean | — |
 | `ListSessions` | — | completed-session JSON array |

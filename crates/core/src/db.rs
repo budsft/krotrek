@@ -1383,6 +1383,39 @@ impl Database {
         Ok(())
     }
 
+    /// Add a game the Steam client launched to the Library, with no sources
+    /// or matchers; it is tracked by AppID.  Returns false when the AppID is
+    /// already in the Library.
+    pub fn add_launched_game(&mut self, app_id: &str) -> Result<bool, DatabaseError> {
+        crate::models::canonical_steam_app_id(app_id)
+            .map_err(|error| DatabaseError::Profile(error.to_string()))?;
+        let now = Timestamp::now().to_rfc3339();
+        let tx = self.conn.transaction()?;
+        let inserted = tx.execute(
+            "INSERT INTO profiles
+               (id, app_id, display_name, enabled, notifications_enabled, parser,
+                definition_path, runtime_state_path, initial_scan_done, created_at, updated_at)
+             SELECT ?1, ?2, ?3, 1, 1, ?4, NULL, '', 0, ?5, ?5
+              WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE app_id = ?2)",
+            params![
+                Uuid::new_v4().to_string(),
+                app_id,
+                format!("Steam {app_id}"),
+                AchievementParserKind::GoldbergJson.as_str(),
+                now,
+            ],
+        )? > 0;
+        if inserted {
+            tx.execute(
+                "INSERT INTO game_metadata (app_id, state, attempts)
+                 VALUES (?1, 'pending', 0) ON CONFLICT(app_id) DO NOTHING",
+                [app_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(inserted)
+    }
+
     /// Merge one daemon-discovered runtime source without replacing any
     /// user-managed matcher, toggle, name, or existing source.
     #[allow(clippy::too_many_arguments)]
@@ -3924,6 +3957,23 @@ mod tests {
         let legacy_detail: LibraryGameDetail = serde_json::from_value(legacy_json).unwrap();
         assert!(legacy_detail.achievements.is_empty());
         assert_eq!(legacy_detail.last_played_at, None);
+    }
+
+    #[test]
+    fn launched_games_join_the_library_once_without_sources() {
+        let mut db = Database::open_in_memory().unwrap();
+        assert!(db.add_launched_game("570").unwrap());
+        assert!(!db.add_launched_game("570").unwrap());
+        assert!(db.add_launched_game("0570").is_err());
+        let profiles = db.list_profiles().unwrap();
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].profile.app_id, "570");
+        assert!(profiles[0].profile.effective_sources().is_empty());
+        assert!(profiles[0].profile.matchers.is_empty());
+        assert_eq!(
+            db.metadata_due_app_ids(Timestamp::now(), 16).unwrap(),
+            ["570"]
+        );
     }
 
     #[test]
