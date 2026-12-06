@@ -224,16 +224,19 @@ impl DaemonState {
             .filter(|app_id| !settled.contains(app_id))
             .collect::<Vec<_>>();
         let mut ordered = self.most_recent_first(candidates);
-        let priority = self
-            .icon_priority
-            .lock()
-            .ok()
-            .and_then(|value| value.clone());
-        if let Some(position) =
-            priority.and_then(|priority| ordered.iter().position(|app_id| *app_id == priority))
+        if let Ok(mut priority) = self.icon_priority.lock()
+            && let Some(app_id) = priority.as_deref()
         {
-            let app_id = ordered.remove(position);
-            ordered.insert(0, app_id);
+            if let Some(position) = ordered.iter().position(|candidate| candidate == app_id) {
+                let app_id = ordered.remove(position);
+                ordered.insert(0, app_id);
+            } else {
+                // A game with nothing to fetch must not stay the priority:
+                // `priority_moved_from` would stop every other game's
+                // downloads before their first await, and the scheduler
+                // would spin without yielding.
+                *priority = None;
+            }
         }
         let Some(app_id) = ordered.into_iter().next() else {
             return Ok(None);
@@ -305,5 +308,29 @@ mod tests {
                 (2, IconSlot::Locked),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn opening_a_game_with_nothing_to_fetch_does_not_stop_other_downloads() {
+        let fixture = crate::test_support::Fixture::new().await;
+        let state = &fixture.state;
+        state
+            .store_catalog(&AchievementCatalog {
+                app_id: "480".to_owned(),
+                language: CATALOG_LANGUAGE.to_owned(),
+                source: CatalogSource::Local,
+                fetched_at: Timestamp::now(),
+                completeness: CatalogCompleteness::Complete,
+                achievements: vec![entry("PENDING", None)],
+            })
+            .unwrap();
+        // The window shows a game without icons left to download.
+        state.prioritize_icons("570");
+
+        let next = state.next_icon_game(&HashSet::new()).unwrap().unwrap();
+        assert_eq!(next.app_id, "480");
+        // Otherwise the scheduler breaks out of 480's downloads before any
+        // await and picks 480 again, forever.
+        assert!(!state.priority_moved_from("480"));
     }
 }
