@@ -191,6 +191,8 @@ pub struct LibraryGameSummary {
     pub running: bool,
     pub playtime_configured: bool,
     pub total_playtime_seconds: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_played_at: Option<Timestamp>,
     pub unlocked_achievements: u64,
     pub total_achievements: u64,
     pub source_health: SourceHealth,

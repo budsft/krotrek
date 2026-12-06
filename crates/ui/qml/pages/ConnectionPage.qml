@@ -16,6 +16,10 @@ Kirigami.ScrollablePage {
     property double relativeTimeReference: Date.now()
     property string testingServerUrl: ""
     title: qsTr("Connection")
+    leftPadding: Kirigami.Units.gridUnit * 1.5
+    rightPadding: Kirigami.Units.gridUnit * 1.5
+    topPadding: Kirigami.Units.gridUnit * 1.5
+    bottomPadding: Kirigami.Units.gridUnit * 1.5
     onVisibleChanged: {
         if (visible) relativeTimeReference = Date.now()
     }
@@ -90,175 +94,215 @@ Kirigami.ScrollablePage {
         type: Kirigami.MessageType.Error
     }
 
+    component FieldCaption: Controls.Label {
+        font.pixelSize: 10
+        font.weight: Font.DemiBold
+        font.letterSpacing: 1.3
+        font.capitalization: Font.AllUppercase
+        color: Kirigami.Theme.disabledTextColor
+    }
+
     ColumnLayout {
+        id: content
+        readonly property bool wide: width >= 860
+        readonly property int waiting: page.client
+            ? (page.client.pending_sessions || 0) + (page.client.pending_achievements || 0) : 0
         width: page.availableWidth
-        spacing: Kirigami.Units.largeSpacing
+        spacing: Kirigami.Units.gridUnit
+
+        PageHeader {
+            eyebrow: qsTr("Sync")
+            title: qsTr("Krollect")
+            description: qsTr("Krotrek records offline play and achievements locally, then sends the durable queues to your Krollect server. The daemon continues tracking when this window is closed.")
+        }
 
         RowLayout {
+            objectName: "connectionStats"
             Layout.fillWidth: true
-
-            Kirigami.Heading {
-                text: qsTr("Krollect server")
-                level: 2
-            }
-
-            Controls.Label {
-                id: lastContactLabel
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                horizontalAlignment: Text.AlignRight
-                elide: Text.ElideRight
-                text: page.hasLastSuccessfulContact()
+            spacing: Kirigami.Units.gridUnit * 2
+            StatBlock {
+                objectName: "lastContactStat"
+                label: qsTr("Last connected")
+                value: page.hasLastSuccessfulContact() ? page.lastSuccessfulContactText() : qsTr("Never")
+                valueColor: page.hasLastSuccessfulContact()
+                    ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.neutralTextColor
+                tip: page.hasLastSuccessfulContact()
                     ? qsTr("Last connected to Krollect %1").arg(page.lastSuccessfulContactText())
                     : page.lastSuccessfulContactText()
-                color: page.hasLastSuccessfulContact()
-                    ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.neutralTextColor
-                Controls.ToolTip.visible: lastContactHover.hovered && lastContactLabel.truncated
-                Controls.ToolTip.text: lastContactLabel.text
-                HoverHandler { id: lastContactHover }
             }
+            StatBlock {
+                label: qsTr("Waiting to sync")
+                value: String(content.waiting)
+                valueColor: content.waiting > 0 ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.textColor
+                tip: page.client ? qsTr("%1 sessions · %2 achievements")
+                    .arg(page.client.pending_sessions || 0).arg(page.client.pending_achievements || 0) : ""
+            }
+            StatBlock {
+                label: qsTr("Auto sync")
+                value: page.client && page.client.auto_sync ? qsTr("On") : qsTr("Off")
+                valueColor: page.client && page.client.auto_sync
+                    ? Kirigami.Theme.textColor : Kirigami.Theme.neutralTextColor
+            }
+            Item { Layout.fillWidth: true }
         }
 
-        Controls.Label {
+        GridLayout {
             Layout.fillWidth: true
-            wrapMode: Text.WordWrap
-            text: qsTr("Krotrek records offline play and achievements locally, then sends the durable queues to your Krollect server. The daemon continues tracking when this window is closed.")
-            color: Kirigami.Theme.neutralTextColor
-        }
+            columns: content.wide ? 2 : 1
+            columnSpacing: Kirigami.Units.gridUnit
+            rowSpacing: Kirigami.Units.gridUnit
 
-        Kirigami.FormLayout {
-            Layout.fillWidth: true
-
-            Controls.TextField {
-                id: serverField
-                Kirigami.FormData.label: qsTr("Krollect base URL:")
-                Layout.fillWidth: true
-                text: page.client && !page.serverUrlEdited
-                    ? page.client.server_url : page.serverUrlDraft
-                placeholderText: "https://krollect.example"
-                inputMethodHints: Qt.ImhUrlCharactersOnly
-                onTextEdited: {
-                    page.serverUrlDraft = text
-                    page.serverUrlEdited = true
-                    page.testResultStale = true
+            SectionCard {
+                objectName: "serverSection"
+                heading: qsTr("Server")
+                symbol: "network-server"
+                actions: [
+                    StatusPill {
+                        text: page.client && page.client.krollect_configured
+                            ? qsTr("Configured") : qsTr("Not set up")
+                        tone: page.client && page.client.krollect_configured
+                            ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.neutralTextColor
+                    }
+                ]
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    FieldCaption { text: qsTr("Base URL") }
+                    Controls.TextField {
+                        id: serverField
+                        Layout.fillWidth: true
+                        text: page.client && !page.serverUrlEdited
+                            ? page.client.server_url : page.serverUrlDraft
+                        placeholderText: "https://krollect.example"
+                        inputMethodHints: Qt.ImhUrlCharactersOnly
+                        Accessible.name: qsTr("Krollect base URL")
+                        onTextEdited: {
+                            page.serverUrlDraft = text
+                            page.serverUrlEdited = true
+                            page.testResultStale = true
+                        }
+                    }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    FieldCaption { text: qsTr("API token") }
+                    Controls.TextField {
+                        id: tokenField
+                        Layout.fillWidth: true
+                        echoMode: TextInput.Password
+                        placeholderText: page.client && page.client.token_configured
+                            ? qsTr("Leave blank to keep the saved token")
+                            : qsTr("Paste the token configured on Krollect")
+                        Accessible.name: qsTr("Krollect API token")
+                        onTextEdited: page.testResultStale = true
+                    }
+                }
+                Controls.CheckBox {
+                    id: insecureField
+                    text: qsTr("Allow HTTP for localhost only (development)")
+                    checked: page.client ? page.client.allow_insecure_http : false
+                    onClicked: page.testResultStale = true
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Controls.Button {
+                        text: qsTr("Test connection")
+                        icon.name: "network-connect"
+                        enabled: page.client && !page.client.testing_connection && serverField.text.length > 0
+                        onClicked: {
+                            page.testResultStale = false
+                            page.testingServerUrl = serverField.text.trim()
+                            page.client.test_connection(serverField.text, tokenField.text, insecureField.checked)
+                            testMessage.visible = true
+                        }
+                    }
+                    Controls.Button {
+                        text: qsTr("Save connection")
+                        icon.name: "document-save"
+                        highlighted: true
+                        enabled: serverField.text.length > 0
+                        onClicked: {
+                            if (page.client.save_connection(
+                                    serverField.text, tokenField.text, insecureField.checked)) {
+                                tokenField.clear()
+                                page.serverUrlEdited = false
+                                savedMessage.visible = true
+                                page.testResultStale = true
+                            }
+                        }
+                    }
+                }
+                Kirigami.InlineMessage {
+                    id: testMessage
+                    objectName: "connectionTestMessage"
+                    Layout.fillWidth: true
+                    visible: false
+                    text: !page.client ? "" : (page.client.testing_connection
+                        ? qsTr("Testing connection…") : page.client.connection_test_message)
+                    type: page.client && page.client.testing_connection
+                        ? Kirigami.MessageType.Information
+                        : (page.client && page.client.connection_test_succeeded
+                            ? Kirigami.MessageType.Positive : Kirigami.MessageType.Error)
+                    showCloseButton: page.client && !page.client.testing_connection
+                }
+                Kirigami.InlineMessage {
+                    id: savedMessage
+                    Layout.fillWidth: true
+                    visible: false
+                    text: qsTr("Connection saved. The daemon will use the new settings on its next sync.")
+                    type: Kirigami.MessageType.Positive
+                    showCloseButton: true
                 }
             }
 
-            Controls.CheckBox {
-                id: insecureField
-                Kirigami.FormData.label: qsTr("Development transport:")
-                text: qsTr("Allow HTTP for localhost only")
-                checked: page.client ? page.client.allow_insecure_http : false
-                onClicked: page.testResultStale = true
-            }
-
-            Controls.TextField {
-                id: tokenField
-                Kirigami.FormData.label: qsTr("API token:")
+            ColumnLayout {
                 Layout.fillWidth: true
-                echoMode: TextInput.Password
-                placeholderText: page.client && page.client.token_configured
-                    ? qsTr("Leave blank to keep the saved token")
-                    : qsTr("Paste the token configured on Krollect")
-                Accessible.name: qsTr("Krollect API token")
-                onTextEdited: page.testResultStale = true
-            }
-        }
+                Layout.preferredWidth: 1
+                Layout.alignment: Qt.AlignTop
+                spacing: Kirigami.Units.gridUnit
 
-        RowLayout {
-            Layout.alignment: Qt.AlignHCenter
-
-            Controls.Button {
-                text: qsTr("Test connection")
-                icon.name: "network-connect"
-                enabled: page.client && !page.client.testing_connection && serverField.text.length > 0
-                onClicked: {
-                    page.testResultStale = false
-                    page.testingServerUrl = serverField.text.trim()
-                    page.client.test_connection(serverField.text, tokenField.text, insecureField.checked)
-                    testMessage.visible = true
+                SectionCard {
+                    objectName: "autoSyncSection"
+                    heading: qsTr("Auto Sync")
+                    symbol: "view-refresh"
+                    actions: [
+                        Controls.Switch {
+                            id: autoSyncSwitch
+                            objectName: "autoSyncSwitch"
+                            Accessible.name: qsTr("Auto sync")
+                            checked: page.client ? page.client.auto_sync : true
+                            onClicked: {
+                                page.client.save_auto_sync(checked)
+                                checked = Qt.binding(function() { return page.client ? page.client.auto_sync : true })
+                            }
+                        }
+                    ]
+                    Controls.Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        text: qsTr("Sends new sessions and unlocks to Krollect as they are recorded. When off, they wait in the queue until you sync manually.")
+                        color: Kirigami.Theme.disabledTextColor
+                    }
+                    Controls.Button {
+                        text: qsTr("Sync now")
+                        icon.name: "view-refresh"
+                        enabled: page.client && page.client.connected && page.client.krollect_configured
+                        onClicked: page.client.sync_now()
+                    }
                 }
-            }
 
-            Controls.Button {
-                text: qsTr("Save connection")
-                icon.name: "document-save"
-                enabled: serverField.text.length > 0
-                onClicked: {
-                    if (page.client.save_connection(
-                            serverField.text, tokenField.text, insecureField.checked)) {
-                        tokenField.clear()
-                        page.serverUrlEdited = false
-                        savedMessage.visible = true
-                        page.testResultStale = true
+                SectionCard {
+                    heading: qsTr("Privacy and transport")
+                    symbol: "security-high"
+                    Controls.Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        text: qsTr("The token is written with owner-only permissions and is never sent over Krotrek's D-Bus control interface. KDE Secret Service/KWallet is preferred by the daemon; the local credential file is used only as its explicit fallback. HTTPS is required for non-loopback servers.")
+                        color: Kirigami.Theme.disabledTextColor
                     }
                 }
             }
-        }
-
-        Kirigami.InlineMessage {
-            id: testMessage
-            objectName: "connectionTestMessage"
-            Layout.fillWidth: true
-            visible: false
-            text: !page.client ? "" : (page.client.testing_connection
-                ? qsTr("Testing connection…") : page.client.connection_test_message)
-            type: page.client && page.client.testing_connection
-                ? Kirigami.MessageType.Information
-                : (page.client && page.client.connection_test_succeeded
-                    ? Kirigami.MessageType.Positive : Kirigami.MessageType.Error)
-            showCloseButton: page.client && !page.client.testing_connection
-        }
-
-        Kirigami.InlineMessage {
-            id: savedMessage
-            Layout.fillWidth: true
-            visible: false
-            text: qsTr("Connection saved. The daemon will use the new settings on its next sync.")
-            type: Kirigami.MessageType.Positive
-            showCloseButton: true
-        }
-
-        Kirigami.Separator { Layout.fillWidth: true }
-
-        RowLayout {
-            Layout.fillWidth: true
-            Kirigami.Heading { text: qsTr("Auto Sync"); level: 2; Layout.fillWidth: true }
-            Controls.Switch {
-                id: autoSyncSwitch
-                objectName: "autoSyncSwitch"
-                Accessible.name: qsTr("Auto sync")
-                checked: page.client ? page.client.auto_sync : true
-                onClicked: {
-                    page.client.save_auto_sync(checked)
-                    checked = Qt.binding(function() { return page.client ? page.client.auto_sync : true })
-                }
-            }
-        }
-        Controls.Label {
-            Layout.fillWidth: true
-            wrapMode: Text.WordWrap
-            text: qsTr("Sends new sessions and unlocks to Krollect as they are recorded. When off, they wait in the queue until you sync manually.")
-            color: Kirigami.Theme.neutralTextColor
-        }
-        Controls.Button {
-            text: qsTr("Sync now")
-            icon.name: "view-refresh"
-            enabled: page.client && page.client.connected && page.client.krollect_configured
-            onClicked: page.client.sync_now()
-        }
-
-        Kirigami.Separator { Layout.fillWidth: true }
-
-        Kirigami.Heading {
-            text: qsTr("Privacy and transport")
-            level: 2
-        }
-        Controls.Label {
-            Layout.fillWidth: true
-            wrapMode: Text.WordWrap
-            text: qsTr("The token is written with owner-only permissions and is never sent over Krotrek's D-Bus control interface. KDE Secret Service/KWallet is preferred by the daemon; the local credential file is used only as its explicit fallback. HTTPS is required for non-loopback servers.")
-            color: Kirigami.Theme.neutralTextColor
         }
     }
 }

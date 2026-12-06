@@ -37,6 +37,10 @@ Kirigami.ScrollablePage {
     property string intervalTarget: "folder"
     property int relativeTimeTick: 0
     title: qsTr("Discovery")
+    leftPadding: Kirigami.Units.gridUnit * 1.5
+    rightPadding: Kirigami.Units.gridUnit * 1.5
+    topPadding: Kirigami.Units.gridUnit * 1.5
+    bottomPadding: Kirigami.Units.gridUnit * 1.5
 
     function parse(value, fallback) {
         try { return value && value.length > 0 ? JSON.parse(value) : fallback }
@@ -228,7 +232,7 @@ Kirigami.ScrollablePage {
                     .arg(availableGameRow.game.unlocked_achievements)
                     .arg(availableGameRow.game.total_achievements)
                     .arg(page.lastPlayedText(availableGameRow.game.last_played))
-                color: Kirigami.Theme.neutralTextColor
+                color: Kirigami.Theme.disabledTextColor
                 font: Kirigami.Theme.smallFont
             }
         }
@@ -396,7 +400,7 @@ Kirigami.ScrollablePage {
                         ? qsTr("%1 of %2 shown").arg(page.shownAvailableGames.length)
                               .arg(page.availableGames.length)
                         : ""
-                    color: Kirigami.Theme.neutralTextColor
+                    color: Kirigami.Theme.disabledTextColor
                 }
             }
             Kirigami.Separator { Layout.fillWidth: true }
@@ -652,7 +656,7 @@ Kirigami.ScrollablePage {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         text: page.selectedLocation ? page.selectedLocation.path : ""
-                        color: Kirigami.Theme.neutralTextColor
+                        color: Kirigami.Theme.disabledTextColor
                         wrapMode: Text.WrapAnywhere
                     }
                 }
@@ -686,7 +690,8 @@ Kirigami.ScrollablePage {
                             .arg(scan.duration_ms || 0)
                             .arg(scan.truncated ? qsTr(" · truncated") : "")
                     }
-                    color: Kirigami.Theme.neutralTextColor
+                    color: page.selectedLocation && page.scanFor(page.selectedLocation.id).truncated
+                        ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.disabledTextColor
                 }
                 Controls.Label {
                     Layout.fillWidth: true
@@ -737,7 +742,7 @@ Kirigami.ScrollablePage {
                                 visible: !page.selectedLocation
                                     || (page.selectedLocation.ignored_app_ids || []).length === 0
                                 text: qsTr("No ignored games.")
-                                color: Kirigami.Theme.neutralTextColor
+                                color: Kirigami.Theme.disabledTextColor
                             }
                             Repeater {
                                 model: page.selectedLocation
@@ -775,8 +780,9 @@ Kirigami.ScrollablePage {
     }
 
     ColumnLayout {
+        id: content
         width: page.availableWidth
-        spacing: Kirigami.Units.largeSpacing
+        spacing: Kirigami.Units.gridUnit
 
         Kirigami.InlineMessage {
             Layout.fillWidth: true
@@ -784,377 +790,398 @@ Kirigami.ScrollablePage {
             text: page.client ? page.client.error_message : ""
             type: Kirigami.MessageType.Error
         }
-        RowLayout {
-            Layout.fillWidth: true
-            Kirigami.Heading { text: qsTr("Discovery"); level: 2; Layout.fillWidth: true }
+
+        PageHeader {
+            eyebrow: qsTr("Find games")
+            title: qsTr("Discovery")
+            description: qsTr("Krotrek looks in these folders for games and their achievement files. New locations are manual by default; turn on Auto for the ones to check every interval.")
             Controls.Button {
                 objectName: "scanNowButton"
                 text: qsTr("Scan Now")
                 icon.name: "view-refresh"
+                highlighted: true
                 enabled: (page.settings.locations || []).length > 0
                 onClicked: page.client.scan_all_discovery_locations()
             }
         }
-        Controls.Label {
-            Layout.fillWidth: true
-            wrapMode: Text.WordWrap
-            text: qsTr("New locations are manual by default. Turn on automatic scanning for locations you want checked on the shared interval.")
-            color: Kirigami.Theme.neutralTextColor
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            Controls.Label { text: qsTr("Folder Scan Interval: ") }
-            Controls.Label {
-                objectName: "currentScanIntervalLabel"
-                text: qsTr("%1 seconds").arg(page.settings.auto_scan_interval_seconds || 60)
-                color: Kirigami.Theme.positiveTextColor
-            }
-            Controls.Button {
-                objectName: "editScanIntervalButton"
-                text: qsTr("Edit Interval")
-                onClicked: page.openIntervalEditor("folder")
-            }
-            Item { Layout.fillWidth: true }
-        }
 
-        GridLayout {
-            Layout.fillWidth: true
-            columns: 2
-            columnSpacing: Kirigami.Units.largeSpacing
-            rowSpacing: Kirigami.Units.largeSpacing
+        SectionCard {
+            objectName: "locationsSection"
+            heading: qsTr("Locations")
+            symbol: "folder-open"
+            actions: [
+                Controls.Label {
+                    text: qsTr("Auto scan every")
+                    font.pixelSize: 12
+                    color: Kirigami.Theme.disabledTextColor
+                },
+                Controls.Label {
+                    objectName: "currentScanIntervalLabel"
+                    text: qsTr("%1 seconds").arg(page.settings.auto_scan_interval_seconds || 60)
+                    font.pixelSize: 12
+                    font.weight: Font.DemiBold
+                },
+                Controls.ToolButton {
+                    objectName: "editScanIntervalButton"
+                    icon.name: "document-edit"
+                    text: qsTr("Edit Interval")
+                    display: Controls.AbstractButton.IconOnly
+                    Controls.ToolTip.visible: hovered
+                    Controls.ToolTip.text: text
+                    onClicked: page.openIntervalEditor("folder")
+                }
+            ]
 
-            Repeater {
-                model: page.settings.locations || []
-                delegate: Controls.Button {
-                    id: locationCard
-                    required property var modelData
-                    property var scan: page.scanFor(modelData.id)
+            GridLayout {
+                id: locationGrid
+                Layout.fillWidth: true
+                columns: width >= 520 ? 2 : 1
+                columnSpacing: Kirigami.Units.largeSpacing
+                rowSpacing: Kirigami.Units.largeSpacing
+
+                Repeater {
+                    model: page.settings.locations || []
+                    delegate: Controls.Button {
+                        id: locationCard
+                        required property var modelData
+                        property var scan: page.scanFor(modelData.id)
+                        readonly property bool auto: modelData.mode === "auto"
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Layout.preferredWidth: 1
+                        Layout.preferredHeight: 140
+                        Layout.minimumHeight: 140
+                        padding: 14
+                        hoverEnabled: true
+                        focusPolicy: Qt.StrongFocus
+                        Accessible.name: qsTr("%1, %2")
+                            .arg(modelData.label || qsTr("Unlabeled location"))
+                            .arg(modelData.path)
+                        onClicked: page.openLocationDetails(modelData)
+
+                        background: Rectangle {
+                            radius: 12
+                            color: locationCard.hovered
+                                ? Qt.alpha(Kirigami.Theme.highlightColor, 0.1)
+                                : Kirigami.Theme.backgroundColor
+                            border.color: locationCard.hovered || locationCard.visualFocus
+                                ? Kirigami.Theme.highlightColor
+                                : Qt.alpha(Kirigami.Theme.textColor, 0.1)
+                            border.width: locationCard.hovered || locationCard.visualFocus ? 2 : 1
+                        }
+                        contentItem: ColumnLayout {
+                            spacing: 4
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Kirigami.Icon {
+                                    source: "folder"
+                                    Layout.preferredWidth: 20
+                                    Layout.preferredHeight: 20
+                                    color: Kirigami.Theme.highlightColor
+                                }
+                                Controls.Label {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    text: locationCard.modelData.label || qsTr("Unlabeled location")
+                                    textFormat: Text.PlainText
+                                    font.pixelSize: 15
+                                    font.weight: Font.DemiBold
+                                    elide: Text.ElideRight
+                                }
+                                Controls.ToolButton {
+                                    objectName: "editLocationLabelButton"
+                                    icon.name: "document-edit"
+                                    Accessible.name: qsTr("Edit label")
+                                    Controls.ToolTip.visible: hovered
+                                    Controls.ToolTip.text: qsTr("Edit label")
+                                    onClicked: page.openLabelEditor(locationCard.modelData)
+                                }
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 4
+                                Controls.Label {
+                                    textFormat: Text.PlainText
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    Layout.leftMargin: 28
+                                    text: locationCard.modelData.path
+                                    elide: Text.ElideMiddle
+                                    font.family: "monospace"
+                                    font.pixelSize: 11
+                                    color: Kirigami.Theme.disabledTextColor
+                                }
+                                Controls.ToolButton {
+                                    objectName: "changeLocationPathButton"
+                                    icon.name: "folder-open"
+                                    Accessible.name: qsTr("Change path")
+                                    Controls.ToolTip.visible: hovered
+                                    Controls.ToolTip.text: qsTr("Change path")
+                                    onClicked: {
+                                        page.editingLocation = page.findLocation(
+                                            locationCard.modelData.id) || locationCard.modelData
+                                        folderDialog.open()
+                                    }
+                                }
+                            }
+                            Item { Layout.fillHeight: true }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Controls.Label {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    elide: Text.ElideRight
+                                    font.pixelSize: 12
+                                    color: Kirigami.Theme.disabledTextColor
+                                    text: {
+                                        var tick = page.relativeTimeTick
+                                        return locationCard.scan.completed_at
+                                            ? qsTr("Last scan: %1").arg(
+                                                page.relativeTime(locationCard.scan.completed_at))
+                                            : qsTr("Not scanned yet")
+                                    }
+                                }
+                                Controls.Label {
+                                    text: qsTr("Auto")
+                                    font.pixelSize: 12
+                                    color: locationCard.auto ? Kirigami.Theme.textColor : Kirigami.Theme.disabledTextColor
+                                }
+                                Controls.Switch {
+                                    id: automaticSwitch
+                                    objectName: "automaticScanSwitch"
+                                    text: ""
+                                    Accessible.name: qsTr("Scan automatically")
+                                    checked: locationCard.modelData.mode === "auto"
+                                    hoverEnabled: true
+                                    focusPolicy: Qt.StrongFocus
+                                    Controls.ToolTip {
+                                        id: autoScanTooltip
+                                        objectName: "automaticScanTooltip"
+                                        parent: automaticSwitch
+                                        visible: automaticSwitch.hovered
+                                        text: qsTr("Auto Scan")
+                                        contentItem: Controls.Label {
+                                            id: autoSwitchTooltipLabel
+                                            text: autoScanTooltip.text
+                                            wrapMode: Text.NoWrap
+                                        }
+                                        contentWidth: Math.ceil(autoSwitchTooltipLabel.implicitWidth)
+                                        width: contentWidth + leftPadding + rightPadding
+                                    }
+                                    onClicked: {
+                                        var copy = JSON.parse(JSON.stringify(locationCard.modelData))
+                                        copy.mode = checked ? "auto" : "manual"
+                                        page.client.upsert_discovery_location(JSON.stringify(copy))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Controls.Button {
+                    id: addLocationButton
+                    objectName: "addLocationButton"
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     Layout.preferredWidth: 1
-                    Layout.preferredHeight: 148
-                    Layout.minimumHeight: 148
-                    padding: 12
+                    Layout.maximumWidth: locationGrid.columns > 1
+                        ? (locationGrid.width - locationGrid.columnSpacing) / 2 : locationGrid.width
+                    Layout.preferredHeight: 140
+                    Layout.minimumHeight: 140
+                    text: qsTr("Add location")
+                    Accessible.name: qsTr("Add location")
                     hoverEnabled: true
                     focusPolicy: Qt.StrongFocus
-                    Accessible.name: qsTr("%1, %2")
-                        .arg(modelData.label || qsTr("Unlabeled location"))
-                        .arg(modelData.path)
-                    onClicked: page.openLocationDetails(modelData)
-
                     background: Rectangle {
-                        radius: 14
-                        color: locationCard.hovered
-                            ? Qt.rgba(Kirigami.Theme.highlightColor.r,
-                                      Kirigami.Theme.highlightColor.g,
-                                      Kirigami.Theme.highlightColor.b, 0.14)
-                            : Kirigami.Theme.backgroundColor
-                        border.color: locationCard.hovered || locationCard.visualFocus
-                            ? Kirigami.Theme.highlightColor
-                            : Qt.rgba(Kirigami.Theme.textColor.r,
-                                      Kirigami.Theme.textColor.g,
-                                      Kirigami.Theme.textColor.b, 0.25)
-                        border.width: locationCard.hovered || locationCard.visualFocus ? 3 : 2
+                        radius: 12
+                        color: addLocationButton.hovered
+                            ? Qt.alpha(Kirigami.Theme.highlightColor, 0.1) : "transparent"
+                        border.color: addLocationButton.hovered || addLocationButton.visualFocus
+                            ? Kirigami.Theme.highlightColor : Qt.alpha(Kirigami.Theme.textColor, 0.18)
+                        border.width: addLocationButton.hovered || addLocationButton.visualFocus ? 2 : 1
                     }
                     contentItem: ColumnLayout {
-                        spacing: 7
-                        RowLayout {
-                            Layout.fillWidth: true
-                            Rectangle {
-                                radius: height / 2
-                                color: Qt.rgba(0.13, 0.48, 0.95, 0.22)
-                                border.color: "#3b82f6"
-                                implicitWidth: labelBadgeText.implicitWidth + 14
-                                implicitHeight: 22
-                                Layout.alignment: Qt.AlignVCenter
-                                Text {
-                                    id: labelBadgeText
-                                    anchors.centerIn: parent
-                                    text: qsTr("LABEL")
-                                    color: "#7eb4ff"
-                                    font.pixelSize: 10
-                                    font.bold: true
-                                }
-                            }
-                            Controls.Label {
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                text: locationCard.modelData.label || qsTr("Unlabeled location")
-                                font.bold: true
-                                elide: Text.ElideRight
-                                horizontalAlignment: Text.AlignLeft
-                            }
-                            Controls.ToolButton {
-                                objectName: "editLocationLabelButton"
-                                icon.name: "document-edit"
-                                Accessible.name: qsTr("Edit label")
-                                Controls.ToolTip.visible: hovered
-                                Controls.ToolTip.text: qsTr("Edit label")
-                                onClicked: page.openLabelEditor(locationCard.modelData)
-                            }
+                        spacing: 6
+                        Item { Layout.fillHeight: true }
+                        Kirigami.Icon {
+                            Layout.alignment: Qt.AlignHCenter
+                            source: "list-add"
+                            Layout.preferredWidth: 26
+                            Layout.preferredHeight: 26
+                            color: addLocationButton.hovered
+                                ? Kirigami.Theme.highlightColor : Kirigami.Theme.disabledTextColor
                         }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            Rectangle {
-                                radius: height / 2
-                                color: Qt.rgba(0.10, 0.56, 0.28, 0.22)
-                                border.color: "#35a66a"
-                                implicitWidth: dirBadgeText.implicitWidth + 14
-                                implicitHeight: 22
-                                Layout.alignment: Qt.AlignVCenter
-                                Text {
-                                    id: dirBadgeText
-                                    anchors.centerIn: parent
-                                    text: qsTr("DIR")
-                                    color: "#76d69b"
-                                    font.pixelSize: 10
-                                    font.bold: true
-                                }
-                            }
-                            Controls.Label {
-                                textFormat: Text.PlainText
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                text: locationCard.modelData.path
-                                elide: Text.ElideMiddle
-                                color: Kirigami.Theme.neutralTextColor
-                            }
-                            Controls.ToolButton {
-                                objectName: "changeLocationPathButton"
-                                icon.name: "folder"
-                                Accessible.name: qsTr("Change path")
-                                Controls.ToolTip.visible: hovered
-                                Controls.ToolTip.text: qsTr("Change path")
-                                onClicked: {
-                                    page.editingLocation = page.findLocation(
-                                        locationCard.modelData.id) || locationCard.modelData
-                                    folderDialog.open()
-                                }
-                            }
+                        Controls.Label {
+                            Layout.alignment: Qt.AlignHCenter
+                            text: addLocationButton.text
+                            color: addLocationButton.hovered
+                                ? Kirigami.Theme.highlightColor : Kirigami.Theme.disabledTextColor
                         }
                         Item { Layout.fillHeight: true }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            Controls.Label {
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                color: Kirigami.Theme.neutralTextColor
-                                text: {
-                                    var tick = page.relativeTimeTick
-                                    return locationCard.scan.completed_at
-                                        ? qsTr("Last scan: %1").arg(
-                                            page.relativeTime(locationCard.scan.completed_at))
-                                        : qsTr("Not scanned yet")
-                                }
-                            }
-                            Controls.Label { text: qsTr("Auto") }
-                            Controls.Switch {
-                                id: automaticSwitch
-                                objectName: "automaticScanSwitch"
-                                text: ""
-                                Accessible.name: qsTr("Scan automatically")
-                                checked: locationCard.modelData.mode === "auto"
-                                hoverEnabled: true
-                                focusPolicy: Qt.StrongFocus
-                                Controls.ToolTip {
-                                    id: autoScanTooltip
-                                    objectName: "automaticScanTooltip"
-                                    parent: automaticSwitch
-                                    visible: automaticSwitch.hovered
-                                    text: qsTr("Auto Scan")
-                                    contentItem: Controls.Label {
-                                        id: autoSwitchTooltipLabel
-                                        text: autoScanTooltip.text
-                                        wrapMode: Text.NoWrap
-                                    }
-                                    contentWidth: Math.ceil(autoSwitchTooltipLabel.implicitWidth)
-                                    width: contentWidth + leftPadding + rightPadding
-                                }
-                                onClicked: {
-                                    var copy = JSON.parse(JSON.stringify(locationCard.modelData))
-                                    copy.mode = checked ? "auto" : "manual"
-                                    page.client.upsert_discovery_location(JSON.stringify(copy))
-                                }
-                            }
+                    }
+                    onClicked: { page.editingLocation = null; folderDialog.open() }
+                }
+            }
+        }
+
+        SectionCard {
+            objectName: "availableGamesSection"
+            visible: page.availableGames.length > 0
+            heading: qsTr("Steam Games Not in the Library (%1)").arg(page.availableGames.length)
+            symbol: "input-gaming"
+            description: qsTr("Found in Steam's stats folder but not imported. A game joins the Library on its own when it unlocks a new achievement or starts from Steam; add any other here.")
+            actions: [
+                Controls.Button {
+                    objectName: "showAllAvailableGamesButton"
+                    visible: page.availableGames.length > page.availablePreviewCount
+                    text: qsTr("Show all %1…").arg(page.availableGames.length)
+                    icon.name: "view-list-details"
+                    onClicked: page.openAvailableGamesDialog()
+                },
+                Controls.Button {
+                    objectName: "addAllAvailableGamesButton"
+                    visible: page.availableGames.length <= page.availablePreviewCount
+                    text: qsTr("Add all")
+                    icon.name: "list-add"
+                    onClicked: page.addAvailableGames(page.availableGames)
+                }
+            ]
+            Repeater {
+                model: page.availableGames.slice(0, page.availablePreviewCount)
+                delegate: AvailableGameRow {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    game: modelData
+                }
+            }
+        }
+
+        SectionCard {
+            objectName: "processScanningSection"
+            heading: qsTr("Process Scanning")
+            symbol: "utilities-system-monitor"
+            description: qsTr("Tracks playtime by checking running processes. Turning it off stops playtime tracking for every game until you turn it back on; to stop everything for a while, pause the daemon on the Status page instead.")
+            actions: [
+                Controls.Switch {
+                    id: processScanSwitch
+                    objectName: "processScanSwitch"
+                    Accessible.name: qsTr("Process scanning")
+                    checked: page.processScanEnabled
+                    onClicked: {
+                        page.saveProcessScanning(checked, page.steamLaunchDetection,
+                                                 page.processScanInterval)
+                        checked = Qt.binding(function() { return page.processScanEnabled })
+                    }
+                }
+            ]
+            RowLayout {
+                Layout.fillWidth: true
+                enabled: page.processScanEnabled
+                spacing: Kirigami.Units.gridUnit * 1.5
+                StatBlock {
+                    small: true
+                    label: qsTr("Status")
+                    value: page.processScanEnabled ? qsTr("On") : qsTr("Off")
+                    valueColor: page.processScanEnabled
+                        ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.neutralTextColor
+                }
+                ColumnLayout {
+                    spacing: 0
+                    Controls.Label {
+                        text: qsTr("Interval")
+                        font.pixelSize: 10
+                        font.weight: Font.DemiBold
+                        font.letterSpacing: 1.3
+                        font.capitalization: Font.AllUppercase
+                        color: Kirigami.Theme.disabledTextColor
+                    }
+                    RowLayout {
+                        spacing: 2
+                        Controls.Label {
+                            objectName: "currentProcessScanIntervalLabel"
+                            text: qsTr("%1 seconds").arg(page.processScanInterval)
+                            font.pixelSize: 17
+                            font.weight: Font.DemiBold
+                        }
+                        Controls.ToolButton {
+                            objectName: "editProcessScanIntervalButton"
+                            icon.name: "document-edit"
+                            text: qsTr("Edit Interval")
+                            display: Controls.AbstractButton.IconOnly
+                            Controls.ToolTip.visible: hovered
+                            Controls.ToolTip.text: text
+                            onClicked: page.openIntervalEditor("process")
                         }
                     }
                 }
+                Item { Layout.fillWidth: true }
             }
-
-            Controls.Button {
-                id: addLocationButton
-                objectName: "addLocationButton"
-                Layout.maximumWidth: (page.availableWidth - Kirigami.Units.largeSpacing) / 2
-                text: "+"
-                font.pixelSize: 38
+            Rectangle {
                 Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                Layout.preferredWidth: 1
-                Layout.preferredHeight: 148
-                Layout.minimumHeight: 148
-                Accessible.name: qsTr("Add location")
-                hoverEnabled: true
-                focusPolicy: Qt.StrongFocus
-                Controls.ToolTip.visible: hovered
-                Controls.ToolTip.text: qsTr("Add location")
-                background: Rectangle {
-                    radius: 14
-                    color: addLocationButton.hovered
-                        ? Qt.rgba(Kirigami.Theme.highlightColor.r,
-                                  Kirigami.Theme.highlightColor.g,
-                                  Kirigami.Theme.highlightColor.b, 0.14)
-                        : "transparent"
-                    border.color: addLocationButton.hovered
-                        ? Kirigami.Theme.highlightColor
-                        : Qt.rgba(Kirigami.Theme.textColor.r,
-                                  Kirigami.Theme.textColor.g,
-                                  Kirigami.Theme.textColor.b, 0.25)
-                    border.width: addLocationButton.hovered ? 3 : 2
+                Layout.preferredHeight: 1
+                color: Qt.alpha(Kirigami.Theme.textColor, 0.08)
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                enabled: page.processScanEnabled
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+                    Controls.Label { text: qsTr("Steam game detection"); font.weight: Font.DemiBold }
+                    Controls.Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        text: qsTr("Tracks games started by Steam by their AppID, without binding an executable, and adds them to the Library when they are not there yet.")
+                        font.pixelSize: 12
+                        color: Kirigami.Theme.disabledTextColor
+                    }
                 }
-                onClicked: { page.editingLocation = null; folderDialog.open() }
-            }
-        }
-
-        Kirigami.Separator {
-            Layout.fillWidth: true
-            visible: page.availableGames.length > 0
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            visible: page.availableGames.length > 0
-            Kirigami.Heading {
-                text: qsTr("Steam Games Not in the Library (%1)").arg(page.availableGames.length)
-                level: 2
-                Layout.fillWidth: true
-            }
-            Controls.Button {
-                objectName: "showAllAvailableGamesButton"
-                visible: page.availableGames.length > page.availablePreviewCount
-                text: qsTr("Show all %1…").arg(page.availableGames.length)
-                icon.name: "view-list-details"
-                onClicked: page.openAvailableGamesDialog()
-            }
-            Controls.Button {
-                objectName: "addAllAvailableGamesButton"
-                visible: page.availableGames.length <= page.availablePreviewCount
-                text: qsTr("Add all")
-                icon.name: "list-add"
-                onClicked: page.addAvailableGames(page.availableGames)
-            }
-        }
-        Controls.Label {
-            Layout.fillWidth: true
-            visible: page.availableGames.length > 0
-            wrapMode: Text.WordWrap
-            text: qsTr("Found in Steam's stats folder but not imported. A game joins the Library on its own when it unlocks a new achievement or starts from Steam; add any other here.")
-            color: Kirigami.Theme.neutralTextColor
-        }
-        Repeater {
-            model: page.availableGames.slice(0, page.availablePreviewCount)
-            delegate: AvailableGameRow {
-                required property var modelData
-                Layout.fillWidth: true
-                game: modelData
-            }
-        }
-
-        Kirigami.Separator { Layout.fillWidth: true }
-        RowLayout {
-            Layout.fillWidth: true
-            Kirigami.Heading { text: qsTr("Process Scanning"); level: 2; Layout.fillWidth: true }
-            Controls.Switch {
-                id: processScanSwitch
-                objectName: "processScanSwitch"
-                Accessible.name: qsTr("Process scanning")
-                checked: page.processScanEnabled
-                onClicked: {
-                    page.saveProcessScanning(checked, page.steamLaunchDetection,
-                                             page.processScanInterval)
-                    checked = Qt.binding(function() { return page.processScanEnabled })
+                Controls.Switch {
+                    id: steamDetectionSwitch
+                    objectName: "steamLaunchDetectionSwitch"
+                    Accessible.name: qsTr("Steam game detection")
+                    checked: page.steamLaunchDetection
+                    onClicked: {
+                        page.saveProcessScanning(page.processScanEnabled, checked,
+                                                 page.processScanInterval)
+                        checked = Qt.binding(function() { return page.steamLaunchDetection })
+                    }
                 }
             }
-        }
-        Controls.Label {
-            Layout.fillWidth: true
-            wrapMode: Text.WordWrap
-            text: qsTr("Tracks playtime by checking running processes. Turning it off stops playtime tracking for every game until you turn it back on; to stop everything for a while, pause the daemon on the Status page instead.")
-            color: Kirigami.Theme.neutralTextColor
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            enabled: page.processScanEnabled
-            Controls.Label { text: qsTr("Process Scan Interval: ") }
-            Controls.Label {
-                objectName: "currentProcessScanIntervalLabel"
-                text: qsTr("%1 seconds").arg(page.processScanInterval)
-                color: Kirigami.Theme.positiveTextColor
-            }
-            Controls.Button {
-                objectName: "editProcessScanIntervalButton"
-                text: qsTr("Edit Interval")
-                onClicked: page.openIntervalEditor("process")
-            }
-            Item { Layout.fillWidth: true }
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.leftMargin: Kirigami.Units.gridUnit
-            enabled: page.processScanEnabled
             ColumnLayout {
                 Layout.fillWidth: true
-                spacing: 0
-                Controls.Label { text: qsTr("Steam game detection"); font.bold: true }
+                visible: Object.keys(page.ignoredLaunchedGames).length > 0
                 Controls.Label {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
-                    text: qsTr("Tracks games started by Steam by their AppID, without binding an executable, and adds them to the Library when they are not there yet.")
-                    color: Kirigami.Theme.neutralTextColor
+                    text: qsTr("Removed and ignored games that Steam game detection will not add back:")
+                    color: Kirigami.Theme.disabledTextColor
                 }
-            }
-            Controls.Switch {
-                id: steamDetectionSwitch
-                objectName: "steamLaunchDetectionSwitch"
-                Accessible.name: qsTr("Steam game detection")
-                checked: page.steamLaunchDetection
-                onClicked: {
-                    page.saveProcessScanning(page.processScanEnabled, checked,
-                                             page.processScanInterval)
-                    checked = Qt.binding(function() { return page.steamLaunchDetection })
-                }
-            }
-        }
-        ColumnLayout {
-            Layout.fillWidth: true
-            Layout.leftMargin: Kirigami.Units.gridUnit
-            visible: Object.keys(page.ignoredLaunchedGames).length > 0
-            Controls.Label {
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-                text: qsTr("Removed and ignored games that Steam game detection will not add back:")
-                color: Kirigami.Theme.neutralTextColor
-            }
-            Repeater {
-                model: Object.keys(page.ignoredLaunchedGames)
-                delegate: RowLayout {
-                    id: ignoredLaunchedGame
-                    required property string modelData
-                    Layout.fillWidth: true
-                    Controls.Label {
-                        textFormat: Text.PlainText
+                Repeater {
+                    model: Object.keys(page.ignoredLaunchedGames)
+                    delegate: RowLayout {
+                        id: ignoredLaunchedGame
+                        required property string modelData
                         Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        wrapMode: Text.Wrap
-                        text: qsTr("%1 · AppID %2")
-                            .arg(page.ignoredLaunchedGames[ignoredLaunchedGame.modelData]
-                                 || qsTr("Unknown game"))
-                            .arg(ignoredLaunchedGame.modelData)
-                    }
-                    Controls.Button {
-                        objectName: "restoreIgnoredLaunchedGameButton"
-                        text: qsTr("Restore")
-                        icon.name: "edit-undo"
-                        onClicked: page.client.restore_ignored_launched_game(
-                            ignoredLaunchedGame.modelData)
+                        Controls.Label {
+                            textFormat: Text.PlainText
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            wrapMode: Text.Wrap
+                            text: qsTr("%1 · AppID %2")
+                                .arg(page.ignoredLaunchedGames[ignoredLaunchedGame.modelData]
+                                     || qsTr("Unknown game"))
+                                .arg(ignoredLaunchedGame.modelData)
+                        }
+                        Controls.Button {
+                            objectName: "restoreIgnoredLaunchedGameButton"
+                            text: qsTr("Restore")
+                            icon.name: "edit-undo"
+                            onClicked: page.client.restore_ignored_launched_game(
+                                ignoredLaunchedGame.modelData)
+                        }
                     }
                 }
             }

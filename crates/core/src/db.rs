@@ -2029,6 +2029,7 @@ impl Database {
             playtime_configured: !profile.matchers.is_empty(),
             total_playtime_seconds: u64::try_from(playtime)
                 .map_err(|_| DatabaseError::IntegerRange)?,
+            last_played_at: self.last_played_at(profile.id)?,
             unlocked_achievements: u64::try_from(unlocked)
                 .map_err(|_| DatabaseError::IntegerRange)?,
             total_achievements: u64::try_from(total).map_err(|_| DatabaseError::IntegerRange)?,
@@ -2225,7 +2226,7 @@ impl Database {
         let summary = self.library_summary(&stored)?;
         let sources = self.source_health_rows(profile_id)?;
         let achievements = self.library_achievements(&stored.profile.app_id, profile_id)?;
-        let last_played_at = self.last_played_at(profile_id)?;
+        let last_played_at = summary.last_played_at;
         let mut statement = self.conn.prepare(
             "SELECT achievement_key FROM achievement_definitions WHERE app_id = ?1
              UNION SELECT achievement_key FROM achievement_observations WHERE profile_id = ?2

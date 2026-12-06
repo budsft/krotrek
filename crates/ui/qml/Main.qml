@@ -272,7 +272,7 @@ Controls.ApplicationWindow {
                                         horizontalAlignment: Text.AlignHCenter
                                         verticalAlignment: Text.AlignVCenter
                                         font.pixelSize: 13
-                                        color: "white"
+                                        color: Kirigami.Theme.textColor
                                     }
                                 }
                             }
@@ -319,7 +319,7 @@ Controls.ApplicationWindow {
                                     horizontalAlignment: Text.AlignHCenter
                                     verticalAlignment: Text.AlignVCenter
                                     font.pixelSize: 13
-                                    color: "white"
+                                    color: Kirigami.Theme.textColor
                                 }
                             }
                         }
@@ -404,9 +404,10 @@ Controls.ApplicationWindow {
                                 ? qsTr("Daemon paused")
                                 : qsTr("Daemon running"))
                             : qsTr("Daemon unavailable")
-                        color: daemonClient.connected
-                            ? Kirigami.Theme.textColor
-                            : Kirigami.Theme.disabledTextColor
+                        color: !daemonClient.connected
+                            ? Kirigami.Theme.negativeTextColor
+                            : (daemonClient.paused
+                                ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.textColor)
                     }
                     // While paused nothing runs automatically, so the
                     // individual switches are not shown.
@@ -416,7 +417,7 @@ Controls.ApplicationWindow {
                         text: daemonClient.process_scanning
                             ? qsTr("· Process scanning on")
                             : qsTr("· Process scanning off")
-                        color: Kirigami.Theme.neutralTextColor
+                        color: daemonClient.process_scanning ? Kirigami.Theme.disabledTextColor : Kirigami.Theme.neutralTextColor
                     }
                     Controls.Label {
                         objectName: "autoSyncStatusLabel"
@@ -425,7 +426,7 @@ Controls.ApplicationWindow {
                         text: daemonClient.auto_sync
                             ? qsTr("· Auto sync on")
                             : qsTr("· Auto sync off")
-                        color: Kirigami.Theme.neutralTextColor
+                        color: daemonClient.auto_sync ? Kirigami.Theme.disabledTextColor : Kirigami.Theme.neutralTextColor
                     }
                     Item { Layout.fillWidth: true }
                     Controls.Label {
@@ -435,7 +436,9 @@ Controls.ApplicationWindow {
                                 daemonClient.pending_sessions + daemonClient.pending_achievements
                                 + daemonClient.pending_catalogs + daemonClient.pending_assets)
                             : qsTr("Up to date")
-                        color: Kirigami.Theme.neutralTextColor
+                        color: daemonClient.pending_sessions + daemonClient.pending_achievements
+                            + daemonClient.pending_catalogs + daemonClient.pending_assets > 0
+                            ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.positiveTextColor
                     }
                 }
             }

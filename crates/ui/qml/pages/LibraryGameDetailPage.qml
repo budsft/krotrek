@@ -21,6 +21,10 @@ Kirigami.ScrollablePage {
     signal backToLibrary()
     signal exportSessionsRequested(string appId)
     title: detail.profile ? detail.profile.display_name : qsTr("Game details")
+    leftPadding: 0
+    rightPadding: 0
+    topPadding: 0
+    bottomPadding: 0
 
     function parse(value, fallback) {
         try { return value && value.length > 0 ? JSON.parse(value) : fallback }
@@ -153,6 +157,11 @@ Kirigami.ScrollablePage {
         if (months === 1) return qsTr("1 month ago")
         if (months > 1) return qsTr("%1 months ago").arg(months)
         return qsTr("%1 days ago").arg(days)
+    }
+    function sessionDate(value) {
+        var date = new Date(Date.parse(value || ""))
+        return isNaN(date.getTime()) ? String(value || "")
+            : Qt.formatDateTime(date, "MMM d, yyyy · hh:mm")
     }
     function hasAchievementData() {
         return detail && typeof detail.achievements !== "undefined" &&
@@ -296,34 +305,6 @@ Kirigami.ScrollablePage {
             color: wideTip.palette.toolTipText
             textFormat: Text.PlainText
             wrapMode: Text.WordWrap
-        }
-    }
-
-    component SectionHeading: RowLayout {
-        property string heading: ""
-        property string symbol: ""
-        Layout.fillWidth: true
-        spacing: 8
-        Kirigami.Icon {
-            source: parent.symbol
-            Layout.preferredWidth: 24
-            Layout.preferredHeight: 24
-            color: Kirigami.Theme.textColor
-        }
-        Kirigami.Heading {
-            text: parent.heading
-            level: 3
-            Layout.fillWidth: true
-        }
-    }
-
-    component SectionDivider: Item {
-        Layout.fillWidth: true
-        Layout.preferredHeight: 25
-        Kirigami.Separator {
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
         }
     }
 
@@ -533,7 +514,7 @@ Kirigami.ScrollablePage {
                     elide: Text.ElideRight
                     maximumLineCount: 1
                     font.pixelSize: 11
-                    color: Kirigami.Theme.neutralTextColor
+                    color: Kirigami.Theme.disabledTextColor
                 }
             }
             ColumnLayout {
@@ -548,7 +529,7 @@ Kirigami.ScrollablePage {
                     visible: !!achievementRow.achievement.unlocked
                     text: qsTr("Unlocked at:")
                     font.pixelSize: 10
-                    color: Kirigami.Theme.neutralTextColor
+                    color: Kirigami.Theme.disabledTextColor
                 }
                 Controls.Label {
                     text: page.achievementDate(achievementRow.achievement)
@@ -588,22 +569,26 @@ Kirigami.ScrollablePage {
         property string label: ""
         property string details: ""
         property bool healthy: false
-        implicitWidth: chipRow.implicitWidth + 8
-        implicitHeight: 23
+        // Not healthy but not broken either, such as a step still to do.
+        property bool attention: false
+        implicitWidth: chipRow.implicitWidth
+        implicitHeight: 20
         HoverHandler { id: chipHover }
         RowLayout {
             id: chipRow
             anchors.centerIn: parent
             spacing: 4
             Rectangle {
-                Layout.preferredWidth: 7
-                Layout.preferredHeight: 7
+                Layout.preferredWidth: 8
+                Layout.preferredHeight: 8
                 radius: width / 2
-                color: healthChip.healthy ? "#39c47a" : "#df6570"
+                color: healthChip.healthy ? Kirigami.Theme.positiveTextColor
+                    : (healthChip.attention ? Kirigami.Theme.neutralTextColor
+                                            : Kirigami.Theme.negativeTextColor)
             }
             Controls.Label {
                 text: healthChip.label
-                font.pixelSize: 11
+                font.pixelSize: 12
                 color: Kirigami.Theme.textColor
             }
         }
@@ -666,203 +651,114 @@ Kirigami.ScrollablePage {
         }
     }
 
-    ColumnLayout {
+    Item {
+        id: pageContent
         width: page.availableWidth
-        spacing: Kirigami.Units.largeSpacing
+        implicitHeight: content.implicitHeight + 2 * content.anchors.margins
 
-        GridLayout {
-            id: heroGrid
-            readonly property bool sideBySide: page.availableWidth >= 620
-            readonly property real heroHeight: Math.max(256, detailsColumn.implicitHeight + 36)
-            Layout.fillWidth: true
-            columns: sideBySide ? 2 : 1
-            columnSpacing: 8
-            rowSpacing: 8
-
-            RowLayout {
-                id: heroInfo
-                Layout.fillWidth: !heroGrid.sideBySide
-                Layout.preferredWidth: 376
-                Layout.minimumWidth: 0
-                Layout.preferredHeight: heroGrid.heroHeight
-                spacing: 8
-                ColumnLayout {
-                    objectName: "posterSection"
-                    Layout.preferredWidth: 132
-                    Layout.preferredHeight: heroGrid.heroHeight
-                    spacing: 0
-                    Item {
-                        id: posterFrame
-                        objectName: "gamePosterFrame"
-                        Layout.preferredWidth: 132
-                        Layout.preferredHeight: 198
-                        Layout.alignment: Qt.AlignTop
-                        Rectangle {
-                            id: posterBackground
-                            anchors.fill: parent
-                            radius: 8
-                            clip: true
-                            color: Kirigami.Theme.alternateBackgroundColor
-                            Image {
-                                id: posterImage
-                                anchors.fill: parent
-                                source: page.detail.summary
-                                        ? page.localUrl(page.detail.summary.poster_path) : ""
-                                fillMode: Image.PreserveAspectCrop
-                                visible: source.toString().length > 0
-                            }
-                            Canvas {
-                                anchors.fill: parent
-                                visible: posterImage.source.toString().length > 0
-                                property color cornerColor: Kirigami.Theme.backgroundColor
-                                onCornerColorChanged: requestPaint()
-                                onWidthChanged: requestPaint()
-                                onHeightChanged: requestPaint()
-                                onPaint: {
-                                    var ctx = getContext("2d")
-                                    var r = posterBackground.radius
-                                    var w = width
-                                    var h = height
-                                    ctx.clearRect(0, 0, w, h)
-                                    ctx.fillStyle = cornerColor.toString()
-                                    ctx.beginPath()
-                                    ctx.moveTo(0, 0)
-                                    ctx.lineTo(r, 0)
-                                    ctx.arc(r, r, r, -Math.PI / 2, -Math.PI, true)
-                                    ctx.closePath()
-                                    ctx.fill()
-                                    ctx.beginPath()
-                                    ctx.moveTo(w, 0)
-                                    ctx.lineTo(w - r, 0)
-                                    ctx.arc(w - r, r, r, -Math.PI / 2, 0)
-                                    ctx.closePath()
-                                    ctx.fill()
-                                    ctx.beginPath()
-                                    ctx.moveTo(w, h)
-                                    ctx.lineTo(w, h - r)
-                                    ctx.arc(w - r, h - r, r, 0, Math.PI / 2)
-                                    ctx.closePath()
-                                    ctx.fill()
-                                    ctx.beginPath()
-                                    ctx.moveTo(0, h)
-                                    ctx.lineTo(r, h)
-                                    ctx.arc(r, h - r, r, Math.PI / 2, Math.PI)
-                                    ctx.closePath()
-                                    ctx.fill()
-                                }
-                            }
-                            Kirigami.Icon {
-                                anchors.centerIn: parent
-                                width: 36
-                                height: 36
-                                source: "input-gaming"
-                                visible: !posterImage.visible
-                            }
-                        }
-                    }
-
-                    Item { Layout.preferredHeight: 3 }
-                    Rectangle {
-                        id: gamePlaytimePill
-                        objectName: "gamePlaytimePill"
-                        Layout.alignment: Qt.AlignHCenter
-                        Layout.preferredWidth: playtimeRow.implicitWidth + 14
-                        Layout.preferredHeight: 23
-                        radius: height / 2
-                        color: "#315a45"
-                        RowLayout {
-                            id: playtimeRow
-                            anchors.centerIn: parent
-                            spacing: 4
-                            Kirigami.Icon {
-                                source: "clock"
-                                Layout.preferredWidth: 14
-                                Layout.preferredHeight: 14
-                                color: "#e8f6eb"
-                            }
-                            Controls.Label {
-                                text: page.detail.summary
-                                        ? page.playtime(page.detail.summary.total_playtime_seconds) : page.playtime(0)
-                                font.pixelSize: 11
-                                color: "#f1faf2"
-                            }
-                        }
-                    }
-                    Item { Layout.preferredHeight: 5 }
-                    Rectangle {
-                        id: lastPlayedPill
-                        objectName: "lastPlayedPill"
-                        Layout.alignment: Qt.AlignHCenter
-                        Layout.preferredWidth: Math.min(132, lastPlayedRow.implicitWidth + 14)
-                        Layout.preferredHeight: 23
-                        radius: height / 2
-                        color: "#705b24"
-                        HoverHandler { id: lastPlayedHover }
-                        WideToolTip {
-                            objectName: "lastPlayedTooltip"
-                            text: page.lastPlayedTooltip()
-                            visible: lastPlayedHover.hovered
-                        }
-                        RowLayout {
-                            id: lastPlayedRow
-                            anchors.centerIn: parent
-                            width: Math.min(118, implicitWidth)
-                            spacing: 4
-                            Kirigami.Icon {
-                                source: "media-playback-start"
-                                Layout.preferredWidth: 14
-                                Layout.preferredHeight: 14
-                                color: "#ffe29a"
-                            }
-                            Controls.Label {
-                                objectName: "lastPlayedLabel"
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                text: isNaN(Date.parse(page.detail.last_played_at || ""))
-                                        ? qsTr("n/a") : page.relativeDate(page.detail.last_played_at)
-                                elide: Text.ElideRight
-                                maximumLineCount: 1
-                                font.pixelSize: 11
-                                color: "#ffe29a"
-                            }
-                        }
-                    }
-                    Item { Layout.fillHeight: true }
+        // The game's poster as a faded backdrop behind the header: it fades out
+        // toward the title on the left and into the page below.
+        Item {
+            id: backdrop
+            objectName: "gameBackdrop"
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            height: content.anchors.margins + heroGrid.y + heroGrid.height + Kirigami.Units.gridUnit * 5
+            visible: backdropImage.status === Image.Ready
+            clip: true
+            Image {
+                id: backdropImage
+                anchors.top: parent.top
+                anchors.right: parent.right
+                width: Math.max(parent.width * 0.72, height / 1.5)
+                height: parent.height
+                source: page.detail.summary
+                    ? page.localUrl(page.detail.summary.poster_path || page.detail.summary.cover_path) : ""
+                sourceSize.width: 1000
+                fillMode: Image.PreserveAspectCrop
+                verticalAlignment: Image.AlignTop
+                asynchronous: true
+                opacity: 0.85
+            }
+            Rectangle {
+                anchors.fill: backdropImage
+                gradient: Gradient {
+                    orientation: Gradient.Horizontal
+                    GradientStop { position: 0.0; color: Kirigami.Theme.backgroundColor }
+                    GradientStop { position: 0.3; color: Qt.alpha(Kirigami.Theme.backgroundColor, 0.7) }
+                    GradientStop { position: 0.65; color: Qt.alpha(Kirigami.Theme.backgroundColor, 0.2) }
+                    GradientStop { position: 1.0; color: "transparent" }
                 }
-                Rectangle {
-                    id: gameDetailsBox
+            }
+            Rectangle {
+                anchors.fill: parent
+                gradient: Gradient {
+                    GradientStop { position: 0.0; color: Qt.alpha(Kirigami.Theme.backgroundColor, 0.1) }
+                    GradientStop { position: 0.55; color: Qt.alpha(Kirigami.Theme.backgroundColor, 0.3) }
+                    GradientStop { position: 0.85; color: Qt.alpha(Kirigami.Theme.backgroundColor, 0.85) }
+                    GradientStop { position: 1.0; color: Kirigami.Theme.backgroundColor }
+                }
+            }
+        }
+
+        ColumnLayout {
+            id: content
+            readonly property bool wide: width >= 860
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: Kirigami.Units.gridUnit * 1.5
+            spacing: Kirigami.Units.gridUnit
+
+            GridLayout {
+                id: heroGrid
+                Layout.fillWidth: true
+                columns: content.wide ? 2 : 1
+                columnSpacing: Kirigami.Units.gridUnit * 2
+                rowSpacing: Kirigami.Units.gridUnit
+
+                ColumnLayout {
                     objectName: "gameDetailsBox"
                     Layout.fillWidth: true
-                    Layout.preferredWidth: 236
                     Layout.minimumWidth: 0
-                    Layout.preferredHeight: heroGrid.heroHeight
-                    radius: 11
-                    color: Kirigami.Theme.alternateBackgroundColor
-                    border.width: 0
-                    ColumnLayout {
-                        id: detailsColumn
-                        anchors.fill: parent
-                        anchors.margins: 18
-                        spacing: 8
+                    Layout.alignment: Qt.AlignBottom
+                    spacing: 14
+
+                    RowLayout {
+                        spacing: 10
+                        Controls.Label {
+                            objectName: "gameAppIdValue"
+                            text: page.detail.summary ? qsTr("Steam · AppID %1").arg(page.detail.summary.app_id) : ""
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                            font.letterSpacing: 1.4
+                            font.capitalization: Font.AllUppercase
+                            color: Kirigami.Theme.disabledTextColor
+                        }
                         RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 8
-                        Kirigami.Heading {
-                            textFormat: Text.PlainText
-                            objectName: "gameTitle"
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: 0
-                            text: page.detail.summary ? page.detail.summary.title || qsTr("Game details") : qsTr("Loading game…")
-                            level: 2
-                            elide: Text.ElideRight
-                            maximumLineCount: 1
+                            visible: !!page.detail.summary && page.detail.summary.running
+                            spacing: 5
+                            Rectangle {
+                                Layout.preferredWidth: 7
+                                Layout.preferredHeight: 7
+                                radius: 4
+                                color: Kirigami.Theme.positiveTextColor
+                            }
+                            Controls.Label {
+                                text: qsTr("Playing now")
+                                font.pixelSize: 11
+                                font.weight: Font.DemiBold
+                                color: Kirigami.Theme.positiveTextColor
+                            }
                         }
                         Controls.Switch {
                             id: trackingSwitch
                             objectName: "trackingSwitch"
-                            text: ""
+                            text: checked ? qsTr("Tracking") : qsTr("Not tracking")
                             Accessible.name: qsTr("Game tracking")
-                            Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+                            Layout.leftMargin: 10
+                            font.pixelSize: 12
                             WideToolTip {
                                 text: trackingSwitch.checked ? qsTr("Tracking enabled") : qsTr("Tracking disabled")
                                 visible: trackingSwitch.hovered
@@ -875,552 +771,636 @@ Kirigami.ScrollablePage {
                                 page.client.update_profile(JSON.stringify(copy))
                                 page.client.load_library_game(page.profileId)
                             }
-                        }                        }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 6
-                            Rectangle {
-                                objectName: "gameAppIdBadge"
-                                Layout.preferredWidth: appIdText.implicitWidth + 16
-                                Layout.preferredHeight: 23
-                                radius: height / 2
-                                color: "#315a45"
-                                Controls.Label {
-                                    id: appIdText
-                                    anchors.centerIn: parent
-                                    text: qsTr("AppID")
-                                    font.pixelSize: 11
-                                    color: "#f1faf2"
-                                }
-                            }
-                            Controls.Label {
-                                objectName: "gameAppIdValue"
-                                text: page.detail.summary ? page.detail.summary.app_id : ""
-                                font.pixelSize: 12
-                                font.bold: true
-                            }
-                            Item { Layout.fillWidth: true }
                         }
-                        SectionDivider {
-                            objectName: "appIdDivider"
-                            Layout.preferredHeight: 9
-                        }
-                        Rectangle {
-                            objectName: "gameStatusBadge"
-                            Layout.preferredWidth: statusBadgeText.implicitWidth + 16
-                            Layout.preferredHeight: 22
-                            radius: height / 2
-                            color: Qt.rgba(0.13, 0.48, 0.95, 0.22)
-                            border.color: "#3b82f6"
-                            Controls.Label {
-                                id: statusBadgeText
-                                anchors.centerIn: parent
-                                text: qsTr("Status")
-                                font.pixelSize: 10
-                                font.bold: true
-                                color: "#7eb4ff"
-                            }
-                        }
-                        RowLayout {
-                            objectName: "gameStatusItems"
-                            Layout.fillWidth: true
-                            spacing: 4
-                            HealthChip {
-                                objectName: "executableStatus"
-                                label: "exe"
-                                healthy: page.executableBound()
-                                details: healthy ? qsTr("bind complete") : qsTr("bind incomplete")
-                            }
-                            Controls.Label { text: "|"; font.pixelSize: 11; color: Kirigami.Theme.neutralTextColor }
-                            HealthChip {
-                                objectName: "runtimeStatus"
-                                label: "runtime"
-                                healthy: page.runtimeHealthy()
-                                details: healthy ? qsTr("healthy") : qsTr("unhealthy")
-                            }
-                            Controls.Label { text: "|"; font.pixelSize: 11; color: Kirigami.Theme.neutralTextColor }
-                            HealthChip {
-                                objectName: "installDirectoryStatus"
-                                label: "data_dir"
-                                healthy: page.installDirectorySet()
-                                details: healthy ? qsTr("set") : qsTr("unset")
-                            }
-                            Item { Layout.fillWidth: true }
-                        }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 5
-                            Controls.Label { text: qsTr("Catalog"); font.pixelSize: 11; color: Kirigami.Theme.neutralTextColor }
-                            Controls.Label {
-                                objectName: "catalogStatus"
-                                text: page.detail.summary && page.detail.summary.cached_catalog ? qsTr("Cached") : qsTr("Pending")
-                                font.pixelSize: 11
-                                color: page.detail.summary && page.detail.summary.cached_catalog ? "#39c47a" : Kirigami.Theme.neutralTextColor
-                            }
-                            Item { Layout.fillWidth: true }
-                        }
-                        Item { Layout.fillHeight: true }
-        Kirigami.InlineMessage {
-            objectName: "importedOnlyMessage"
-            Layout.fillWidth: true
-            type: Kirigami.MessageType.Information
-            visible: !!page.detail.profile
-                && (!page.detail.profile.sources || page.detail.profile.sources.length === 0)
-                && !page.detail.profile.runtime_state_path
-            text: qsTr("Not found on this system — history was imported. Discovery attaches it automatically if the game is installed later.")
-        }
-
-        RowLayout {
-            objectName: "gameActions"
-            Layout.fillWidth: true
-            spacing: Kirigami.Units.smallSpacing
-            Controls.Button {
-                id: refreshMetadataButton
-                objectName: "refreshMetadataButton"
-                text: qsTr("Metadata")
-                icon.name: "view-refresh"
-                enabled: !!page.detail.summary
-                WideToolTip {
-                    text: qsTr("Refresh metadata and artwork")
-                    visible: refreshMetadataButton.hovered
-                    preferredWidth: 240
-                }
-                onClicked: page.client.refresh_game_metadata(page.detail.summary.app_id)
-            }
-            Item { Layout.fillWidth: true }
-            Controls.ToolButton {
-                id: removeGameButton
-                objectName: "removeGameButton"
-                text: ""
-                Accessible.name: qsTr("Remove game")
-                icon.name: "edit-delete"
-                WideToolTip {
-                    text: qsTr("Remove and ignore this game")
-                    visible: removeGameButton.hovered
-                    preferredWidth: 240
-                }
-                onClicked: removeDialog.open()
-            }
-        }
-
-
                     }
-                }
-            }
-            Controls.ItemDelegate {
-                id: achievementPanel
-                objectName: "achievementPreviewPanel"
-                Layout.fillWidth: true
-                Layout.preferredWidth: heroGrid.sideBySide ? page.availableWidth - 384 : page.availableWidth
-                Layout.minimumWidth: 0
-                Layout.preferredHeight: heroGrid.heroHeight
-                Layout.minimumHeight: heroGrid.heroHeight
-                Layout.maximumHeight: heroGrid.heroHeight
-                leftPadding: 18
-                rightPadding: 18
-                topPadding: 18
-                bottomPadding: 18
-                hoverEnabled: true
-                Accessible.name: page.detail.summary
-                        ? (Number(page.detail.summary.total_achievements) > 0
-                           ? qsTr("%1 of %2 achievements unlocked. Open achievement details.")
-                             .arg(page.detail.summary.unlocked_achievements || 0)
-                             .arg(page.detail.summary.total_achievements)
-                           : qsTr("%1 achievements unlocked; total unavailable. Open achievement details.")
-                             .arg(page.detail.summary.unlocked_achievements || 0))
-                        : qsTr("Open achievement details")
-                onClicked: achievementsDialog.open()
-                background: Rectangle {
-                    radius: 11
-                    color: achievementPanel.hovered || achievementPanel.activeFocus
-                            ? Qt.rgba(0.13, 0.48, 0.95, 0.15)
-                            : Kirigami.Theme.alternateBackgroundColor
-                    border.color: achievementPanel.hovered || achievementPanel.activeFocus
-                            ? "#3b82f6"
-                            : Kirigami.ColorUtils.linearInterpolation(
-                                  Kirigami.Theme.backgroundColor,
-                                  Kirigami.Theme.textColor,
-                                  Kirigami.Theme.frameContrast)
-                    border.width: 1
-                }
-                contentItem: ColumnLayout {
-                    spacing: 6
-                    Rectangle {
-                        id: previewProgressTrack
-                        objectName: "achievementPreviewProgress"
+                    Controls.Label {
+                        objectName: "gameTitle"
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 24
-                        radius: height / 2
-                        clip: true
-                        color: Kirigami.Theme.backgroundColor
-                        property int unlockedCount: page.detail.summary
-                                ? Number(page.detail.summary.unlocked_achievements) || 0 : 0
-                        property int totalCount: page.detail.summary
-                                ? Number(page.detail.summary.total_achievements) || 0 : 0
-                        Rectangle {
-                            anchors.left: parent.left
-                            anchors.top: parent.top
-                            anchors.bottom: parent.bottom
-                            width: previewProgressTrack.totalCount > 0
-                                    ? previewProgressTrack.width *
-                                      Math.min(1, previewProgressTrack.unlockedCount /
-                                               previewProgressTrack.totalCount) : 0
-                            radius: height / 2
-                            color: "#3b82f6"
+                        Layout.minimumWidth: 0
+                        textFormat: Text.PlainText
+                        text: page.detail.summary ? page.detail.summary.title || qsTr("Game details") : qsTr("Loading game…")
+                        font.pixelSize: 34
+                        font.weight: Font.Bold
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                        lineHeight: 1.05
+                    }
+
+                    RowLayout {
+                        objectName: "gameStats"
+                        Layout.topMargin: 4
+                        spacing: Kirigami.Units.gridUnit * 2
+                        StatBlock {
+                            objectName: "gamePlaytimePill"
+                            label: qsTr("Playtime")
+                            value: page.detail.summary
+                                ? page.playtime(page.detail.summary.total_playtime_seconds) : page.playtime(0)
                         }
-                        Controls.Label {
-                            anchors.centerIn: parent
-                            text: previewProgressTrack.totalCount > 0
-                                    ? qsTr("%1 / %2 unlocked")
-                                      .arg(previewProgressTrack.unlockedCount)
-                                      .arg(previewProgressTrack.totalCount)
-                                    : qsTr("%1 unlocked · total unavailable")
-                                      .arg(previewProgressTrack.unlockedCount)
-                            font.pixelSize: 10
-                            color: Kirigami.Theme.textColor
+                        StatBlock {
+                            objectName: "lastPlayedPill"
+                            label: qsTr("Last played")
+                            value: page.relativeDate(page.detail.last_played_at)
+                            tip: page.lastPlayedTooltip()
+                            muted: isNaN(Date.parse(page.detail.last_played_at || ""))
+                        }
+                        StatBlock {
+                            objectName: "achievementStat"
+                            label: qsTr("Achievements")
+                            value: page.detail.summary && Number(page.detail.summary.total_achievements) > 0
+                                ? qsTr("%1 / %2").arg(page.detail.summary.unlocked_achievements || 0)
+                                    .arg(page.detail.summary.total_achievements)
+                                : qsTr("%1").arg(page.detail.summary ? page.detail.summary.unlocked_achievements || 0 : 0)
+                            suffix: page.detail.summary && Number(page.detail.summary.total_achievements) > 0
+                                ? qsTr("%1%").arg(page.achievementPercentage()) : ""
+                        }
+                    }
+
+                    Flow {
+                        objectName: "gameStatusItems"
+                        Layout.fillWidth: true
+                        spacing: 14
+                        HealthChip {
+                            objectName: "executableStatus"
+                            label: qsTr("Executable")
+                            healthy: page.executableBound()
+                            attention: true
+                            details: healthy ? qsTr("Bound") : qsTr("Not bound yet")
+                        }
+                        HealthChip {
+                            objectName: "runtimeStatus"
+                            label: qsTr("Achievement file")
+                            healthy: page.runtimeHealthy()
+                            details: healthy ? qsTr("Healthy")
+                                : qsTr("State: %1").arg(page.detail.summary ? page.detail.summary.source_health : "?")
+                        }
+                        HealthChip {
+                            objectName: "installDirectoryStatus"
+                            label: qsTr("Install folder")
+                            healthy: page.installDirectorySet()
+                            attention: true
+                            details: page.installPathTooltip()
+                        }
+                        HealthChip {
+                            objectName: "catalogStatus"
+                            label: qsTr("Catalog")
+                            healthy: !!page.detail.summary && page.detail.summary.cached_catalog
+                            attention: true
+                            details: healthy ? qsTr("Achievement list cached") : qsTr("Achievement list pending")
                         }
                     }
 
                     RowLayout {
-                        Layout.fillWidth: true
-                        Layout.minimumHeight: 84
-                        spacing: 16
-                        AchievementIcon {
-                            objectName: "featuredAchievementIcon"
-                            Layout.preferredWidth: 56
-                            Layout.preferredHeight: 56
-                            achievement: page.featuredAchievement()
-                            HoverHandler { id: featuredAchievementHover }
+                        objectName: "gameActions"
+                        Layout.topMargin: 2
+                        spacing: Kirigami.Units.smallSpacing
+                        Controls.Button {
+                            id: refreshMetadataButton
+                            objectName: "refreshMetadataButton"
+                            text: qsTr("Refresh metadata")
+                            icon.name: "view-refresh"
+                            enabled: !!page.detail.summary
                             WideToolTip {
-                                objectName: "featuredAchievementTooltip"
-                                text: page.achievementTooltip(page.featuredAchievement())
-                                visible: featuredAchievementHover.hovered && !!page.featuredAchievement()
+                                text: qsTr("Fetch the title, artwork and achievement list again")
+                                visible: refreshMetadataButton.hovered
+                                preferredWidth: 240
                             }
+                            onClicked: page.client.refresh_game_metadata(page.detail.summary.app_id)
                         }
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: 0
-                            spacing: 1
-                            Controls.Label {
-                                Layout.fillWidth: true
-                                text: page.featuredAchievement()
-                                        ? (page.featuredAchievement().unlocked
-                                           ? page.featuredAchievement().display_name ||
-                                             page.featuredAchievement().achievement_key
-                                           : qsTr("Locked · %1")
-                                             .arg(page.featuredAchievement().display_name ||
-                                                  page.featuredAchievement().achievement_key ||
-                                             qsTr("Achievement")))
-                                        : (page.hasAchievementData()
-                                           ? qsTr("No achievements unlocked yet")
-                                           : qsTr("Achievement details unavailable"))
-                                font.bold: true
-                                font.pixelSize: 12
-                                elide: Text.ElideRight
-                                maximumLineCount: 1
+                        Controls.Button {
+                            id: removeGameButton
+                            objectName: "removeGameButton"
+                            text: qsTr("Remove")
+                            icon.name: "edit-delete"
+                            Accessible.name: qsTr("Remove game")
+                            WideToolTip {
+                                text: qsTr("Remove and ignore this game")
+                                visible: removeGameButton.hovered
+                                preferredWidth: 240
                             }
-                            Controls.Label {
-                                Layout.fillWidth: true
-                                text: page.featuredAchievement()
-                                        ? page.featuredAchievement().description || ""
-                                        : (page.hasAchievementData()
-                                           ? qsTr("Locked achievements appear below")
-                                           : qsTr("Restart the service after updating to load them"))
-                                font.pixelSize: 10
-                                color: Kirigami.Theme.neutralTextColor
-                                elide: Text.ElideRight
-                                maximumLineCount: 2
-                            }
+                            onClicked: removeDialog.open()
                         }
                     }
+                }
 
-                    GridLayout {
-                        id: achievementPreviewGrid
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        columns: 4
-                        rowSpacing: 2
-                        columnSpacing: 3
-                        Repeater {
-                            model: page.previewAchievements()
-                            delegate: Controls.Button {
-                                id: previewIconDelegate
-                                required property var modelData
-                                required property int index
-                                objectName: "achievementPreviewIcon" + index
+                Controls.ItemDelegate {
+                    id: achievementPanel
+                    objectName: "achievementPreviewPanel"
+                    Layout.fillWidth: !content.wide
+                    Layout.preferredWidth: content.wide ? 400 : -1
+                    Layout.alignment: Qt.AlignBottom
+                    leftPadding: 18
+                    rightPadding: 18
+                    topPadding: 16
+                    bottomPadding: 18
+                    leftInset: 0
+                    rightInset: 0
+                    topInset: 0
+                    bottomInset: 0
+                    hoverEnabled: true
+                    Accessible.name: page.detail.summary
+                            ? (Number(page.detail.summary.total_achievements) > 0
+                               ? qsTr("%1 of %2 achievements unlocked. Open achievement details.")
+                                 .arg(page.detail.summary.unlocked_achievements || 0)
+                                 .arg(page.detail.summary.total_achievements)
+                               : qsTr("%1 achievements unlocked; total unavailable. Open achievement details.")
+                                 .arg(page.detail.summary.unlocked_achievements || 0))
+                            : qsTr("Open achievement details")
+                    onClicked: achievementsDialog.open()
+                    background: Kirigami.ShadowedRectangle {
+                        radius: 16
+                        color: Qt.alpha(Kirigami.Theme.backgroundColor,
+                                        achievementPanel.hovered || achievementPanel.visualFocus ? 0.9 : 0.78)
+                        border.width: 1
+                        border.color: achievementPanel.hovered || achievementPanel.visualFocus
+                            ? Kirigami.Theme.highlightColor : Qt.alpha(Kirigami.Theme.textColor, 0.12)
+                        shadow.size: 24
+                        shadow.yOffset: 6
+                        shadow.color: Qt.rgba(0, 0, 0, 0.25)
+                    }
+                    contentItem: ColumnLayout {
+                        spacing: 12
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Controls.Label {
                                 Layout.fillWidth: true
-                                Layout.preferredHeight: 50
-                                padding: 2
-                                hoverEnabled: true
-                                Accessible.name: page.achievementTooltip(previewIconDelegate.modelData)
-                                onClicked: achievementsDialog.open()
-                                background: Rectangle {
-                                    radius: 6
-                                    color: previewIconDelegate.modelData.unlocked && previewIconDelegate.hovered
-                                            ? Qt.rgba(0.13, 0.48, 0.95, 0.2)
-                                            : "transparent"
+                                text: qsTr("Achievements")
+                                font.pixelSize: 11
+                                font.weight: Font.DemiBold
+                                font.letterSpacing: 1.4
+                                font.capitalization: Font.AllUppercase
+                                color: Kirigami.Theme.disabledTextColor
+                            }
+                            Controls.Label {
+                                text: qsTr("View all")
+                                font.pixelSize: 11
+                                color: Kirigami.Theme.highlightColor
+                            }
+                            Kirigami.Icon {
+                                source: "go-next"
+                                Layout.preferredWidth: 12
+                                Layout.preferredHeight: 12
+                                color: Kirigami.Theme.highlightColor
+                            }
+                        }
+                        Rectangle {
+                            id: previewProgressTrack
+                            objectName: "achievementPreviewProgress"
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 6
+                            radius: 3
+                            color: Qt.alpha(Kirigami.Theme.textColor, 0.1)
+                            property int unlockedCount: page.detail.summary
+                                    ? Number(page.detail.summary.unlocked_achievements) || 0 : 0
+                            property int totalCount: page.detail.summary
+                                    ? Number(page.detail.summary.total_achievements) || 0 : 0
+                            Rectangle {
+                                anchors.left: parent.left
+                                anchors.top: parent.top
+                                anchors.bottom: parent.bottom
+                                width: previewProgressTrack.totalCount > 0
+                                        ? Math.max(parent.height, previewProgressTrack.width *
+                                          Math.min(1, previewProgressTrack.unlockedCount /
+                                                   previewProgressTrack.totalCount)) : 0
+                                visible: previewProgressTrack.unlockedCount > 0
+                                radius: 3
+                                color: Kirigami.Theme.highlightColor
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 14
+                            AchievementIcon {
+                                objectName: "featuredAchievementIcon"
+                                Layout.preferredWidth: 56
+                                Layout.preferredHeight: 56
+                                achievement: page.featuredAchievement()
+                                HoverHandler { id: featuredAchievementHover }
+                                WideToolTip {
+                                    objectName: "featuredAchievementTooltip"
+                                    text: page.achievementTooltip(page.featuredAchievement())
+                                    visible: featuredAchievementHover.hovered && !!page.featuredAchievement()
                                 }
-                                contentItem: Item {
-                                    AchievementIcon {
-                                        objectName: "previewAchievementIconImage"
-                                        anchors.centerIn: parent
-                                        width: Math.min(48, parent.width, parent.height)
-                                        height: width
-                                        achievement: previewIconDelegate.modelData
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                spacing: 2
+                                Controls.Label {
+                                    Layout.fillWidth: true
+                                    visible: !!page.featuredAchievement()
+                                    text: page.featuredAchievement() && page.featuredAchievement().unlocked
+                                        ? qsTr("Latest unlock") : qsTr("Up next")
+                                    font.pixelSize: 10
+                                    color: Kirigami.Theme.disabledTextColor
+                                }
+                                Controls.Label {
+                                    Layout.fillWidth: true
+                                    textFormat: Text.PlainText
+                                    text: page.featuredAchievement()
+                                            ? page.featuredAchievement().display_name ||
+                                              page.featuredAchievement().achievement_key ||
+                                              qsTr("Achievement")
+                                            : (page.hasAchievementData()
+                                               ? qsTr("No achievements unlocked yet")
+                                               : qsTr("Achievement details unavailable"))
+                                    font.bold: true
+                                    elide: Text.ElideRight
+                                    maximumLineCount: 1
+                                }
+                                Controls.Label {
+                                    Layout.fillWidth: true
+                                    textFormat: Text.PlainText
+                                    text: page.featuredAchievement()
+                                            ? page.featuredAchievement().description || ""
+                                            : (page.hasAchievementData()
+                                               ? qsTr("Locked achievements appear below")
+                                               : qsTr("Restart the service after updating to load them"))
+                                    font.pixelSize: 11
+                                    color: page.featuredAchievement() || page.hasAchievementData()
+                                        ? Kirigami.Theme.disabledTextColor : Kirigami.Theme.neutralTextColor
+                                    wrapMode: Text.Wrap
+                                    elide: Text.ElideRight
+                                    maximumLineCount: 2
+                                }
+                            }
+                        }
+
+                        GridLayout {
+                            id: achievementPreviewGrid
+                            Layout.fillWidth: true
+                            visible: page.previewAchievements().length > 0
+                            columns: 8
+                            rowSpacing: 4
+                            columnSpacing: 4
+                            Repeater {
+                                model: page.previewAchievements()
+                                delegate: Controls.Button {
+                                    id: previewIconDelegate
+                                    required property var modelData
+                                    required property int index
+                                    objectName: "achievementPreviewIcon" + index
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 44
+                                    padding: 0
+                                    hoverEnabled: true
+                                    Accessible.name: page.achievementTooltip(previewIconDelegate.modelData)
+                                    onClicked: achievementsDialog.open()
+                                    background: null
+                                    contentItem: Item {
+                                        AchievementIcon {
+                                            objectName: "previewAchievementIconImage"
+                                            anchors.centerIn: parent
+                                            width: Math.min(40, parent.width, parent.height)
+                                            height: width
+                                            achievement: previewIconDelegate.modelData
+                                            scale: previewIconDelegate.hovered ? 1.08 : 1
+                                            Behavior on scale { NumberAnimation { duration: 150 } }
+                                        }
+                                    }
+                                    WideToolTip {
+                                        objectName: "previewAchievementTooltip"
+                                        text: page.achievementTooltip(previewIconDelegate.modelData)
+                                        visible: previewIconDelegate.hovered
                                     }
                                 }
-                                WideToolTip {
-                                    objectName: "previewAchievementTooltip"
-                                    text: page.achievementTooltip(previewIconDelegate.modelData)
-                                    visible: previewIconDelegate.hovered
-                                }
                             }
                         }
                     }
                 }
             }
-        }
-        Kirigami.InlineMessage {
-            objectName: "gameDetailError"
-            Layout.fillWidth: true
-            visible: page.client && page.client.error_message.length > 0
-            text: page.client ? page.client.error_message : ""
-            type: Kirigami.MessageType.Error
-        }
 
-        SectionDivider { objectName: "heroDivider" }
-        SectionHeading { heading: qsTr("Sessions and sync"); symbol: "view-history" }
-        Controls.Label {
-            objectName: "sessionsSyncSummary"
-            Layout.fillWidth: true
-            text: page.detail
-                    ? qsTr("%1 sessions · %2 pending sessions · %3 pending achievements · sync %4")
-                      .arg(page.detail.session_count || 0)
-                      .arg(page.detail.pending_sessions || 0)
-                      .arg(page.detail.pending_achievements || 0)
-                      .arg(page.detail.sync_state || "idle")
-                    : ""
-            wrapMode: Text.WordWrap
-            color: Kirigami.Theme.neutralTextColor
-        }
-        Controls.Label {
-            textFormat: Text.PlainText
-            visible: !!page.detail.sync_error || !!page.detail.metadata_error
-            text: [page.detail.sync_error, page.detail.metadata_error].filter(Boolean).join("\n")
-            Layout.fillWidth: true
-            wrapMode: Text.WordWrap
-            color: Kirigami.Theme.negativeTextColor
-        }
-        Repeater {
-            model: page.detail.recent_sessions || []
-            delegate: Controls.Label {
-                required property var modelData
-                text: qsTr("%1 · %2 seconds · %3")
-                        .arg(modelData.ended_at).arg(modelData.duration_seconds)
-                        .arg(modelData.synced ? qsTr("synced") : qsTr("pending"))
-                color: Kirigami.Theme.neutralTextColor
+            Kirigami.InlineMessage {
+                objectName: "importedOnlyMessage"
                 Layout.fillWidth: true
-                elide: Text.ElideRight
+                type: Kirigami.MessageType.Information
+                visible: !!page.detail.profile
+                    && (!page.detail.profile.sources || page.detail.profile.sources.length === 0)
+                    && !page.detail.profile.runtime_state_path
+                text: qsTr("Not found on this system — history was imported. Discovery attaches it automatically if the game is installed later.")
             }
-        }
-        Controls.Button {
-            id: exportSessionsButton
-            objectName: "exportSessionsButton"
-            text: qsTr("Export sessions…")
-            icon.name: "document-export-symbolic"
-            enabled: !!page.detail.summary
-            WideToolTip {
-                text: qsTr("Export this game's play sessions and achievement unlocks to a file for another Krotrek")
-                visible: exportSessionsButton.hovered
-                preferredWidth: 280
+            Kirigami.InlineMessage {
+                objectName: "gameDetailError"
+                Layout.fillWidth: true
+                visible: page.client && page.client.error_message.length > 0
+                text: page.client ? page.client.error_message : ""
+                type: Kirigami.MessageType.Error
             }
-            onClicked: page.exportSessionsRequested(page.detail.summary.app_id)
-        }
+            Kirigami.InlineMessage {
+                objectName: "metadataError"
+                Layout.fillWidth: true
+                visible: !!page.detail.metadata_error
+                text: qsTr("Metadata could not be fetched: %1").arg(page.detail.metadata_error || "")
+                type: Kirigami.MessageType.Error
+            }
 
-        SectionDivider { objectName: "sessionsDivider" }
-        SectionHeading { heading: qsTr("Executable binding"); symbol: "application-x-executable" }
-        Controls.Label {
-            textFormat: Text.PlainText
-            objectName: "executableBindingSummary"
-            Layout.fillWidth: true
-            wrapMode: Text.WrapAnywhere
-            text: page.detail.profile && page.detail.profile.matchers &&
-                    page.detail.profile.matchers.length > 0
-                    ? qsTr("Bound to %1").arg(page.detail.profile.matchers[0].executable)
-                    : qsTr("No executable bound yet. Choose one below or bind a running process.")
-            color: Kirigami.Theme.neutralTextColor
-        }
-        Controls.Label {
-            objectName: "bindingMethodSummary"
-            visible: page.executableBound()
-            Layout.fillWidth: true
-            text: qsTr("Binding completed using %1").arg(page.bindingMethodText(page.detail.binding_method))
-            wrapMode: Text.WordWrap
-            color: Kirigami.Theme.positiveTextColor
-        }
-        Controls.Button {
-            text: qsTr("Choose executable")
-            icon.name: "document-open"
-            enabled: !!page.detail.profile && !!page.detail.profile.game_install_path
-            onClicked: executableDialog.open()
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            Controls.ComboBox {
-                id: processPicker
-                objectName: "processPicker"
+            GridLayout {
+                objectName: "gameSections"
                 Layout.fillWidth: true
-                model: page.candidates
-                textRole: "executable_name"
-                displayText: currentIndex >= 0 && page.candidates[currentIndex]
-                        ? (page.candidates[currentIndex].executable_name || "?") + " — " +
-                          (page.candidates[currentIndex].executable_path || "")
-                        : qsTr("Start the game, then refresh the process list")
-            }
-            Controls.Button {
-                text: qsTr("Refresh processes")
-                icon.name: "view-refresh"
-                onClicked: page.client.refresh_candidates()
-            }
-            Controls.Button {
-                text: qsTr("Bind process")
-                enabled: processPicker.currentIndex >= 0 && !!page.detail.profile
-                onClicked: {
-                    var candidate = page.candidates[processPicker.currentIndex]
-                    var matcher = {executable: candidate.executable_name}
-                    if (candidate.wine_prefix) matcher.wine_prefix = candidate.wine_prefix
-                    var executablePath = candidate.executable_path || ""
-                    var split = Math.max(executablePath.lastIndexOf("/"), executablePath.lastIndexOf("\\"))
-                    if (split > 0) matcher.path_prefix = executablePath.slice(0, split)
-                    page.client.bind_profile_process(page.profileId, JSON.stringify(matcher))
-                    page.client.load_library_game(page.profileId)
-                }
-            }
-        }
+                Layout.topMargin: Kirigami.Units.largeSpacing
+                columns: content.wide ? 2 : 1
+                columnSpacing: Kirigami.Units.gridUnit
+                rowSpacing: Kirigami.Units.gridUnit
 
-        SectionDivider { objectName: "bindingDivider" }
-        SectionHeading { heading: qsTr("Runtime sources"); symbol: "utilities-system-monitor" }
-        Controls.Label {
-            objectName: "runtimeInspectionSummary"
-            visible: page.gamePathDraft.length > 0 || page.folderInspectionError.length > 0
-            Layout.fillWidth: true
-            text: qsTr("Install inspection · %1").arg(page.inspectionSummary())
-            wrapMode: Text.WordWrap
-            color: page.folderInspectionError.length
-                    ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.neutralTextColor
-            font.pixelSize: 11
-        }
-        Repeater {
-            model: page.folderInspection.candidates || []
-            delegate: Controls.Label {
-                required property var modelData
-                Layout.fillWidth: true
-                wrapMode: Text.WrapAnywhere
-                text: qsTr("%1 · config %2 · DLL %3")
-                        .arg(modelData.family || qsTr("Emulator"))
-                        .arg(modelData.config_path || qsTr("not found"))
-                        .arg(modelData.dll_path || qsTr("not detected"))
-                color: Kirigami.Theme.neutralTextColor
-                font.pixelSize: 11
-            }
-        }
-        Repeater {
-            model: page.detail.sources || []
-            delegate: ColumnLayout {
-                id: runtimeSource
-                objectName: "runtimeSource"
-                required property var modelData
-                Layout.fillWidth: true
-                spacing: 6
-                Controls.Label {
-                    text: (runtimeSource.modelData.kind || "?") + " · " +
-                            (runtimeSource.modelData.health || "?")
-                    font.bold: true
-                }
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: Kirigami.Units.smallSpacing
-                    Rectangle {
-                        objectName: "runtimeSourceDirBadge"
-                        Layout.preferredWidth: runtimeDirText.implicitWidth + 16
-                        Layout.preferredHeight: 22
-                        radius: height / 2
-                        color: "#315a45"
-                        Controls.Label {
-                            id: runtimeDirText
-                            anchors.centerIn: parent
-                            text: qsTr("DIR")
-                            font.pixelSize: 10
-                            font.bold: true
-                            color: "#f1faf2"
+                SectionCard {
+                    objectName: "sessionsSection"
+                    heading: qsTr("Sessions and sync")
+                    symbol: "view-history"
+                    RowLayout {
+                        objectName: "sessionsSyncSummary"
+                        Layout.fillWidth: true
+                        spacing: Kirigami.Units.gridUnit * 1.5
+                        StatBlock {
+                            small: true
+                            label: qsTr("Sessions")
+                            value: String(page.detail.session_count || 0)
+                        }
+                        StatBlock {
+                            small: true
+                            label: qsTr("Waiting to sync")
+                            value: String((page.detail.pending_sessions || 0) + (page.detail.pending_achievements || 0))
+                            valueColor: (page.detail.pending_sessions || 0) + (page.detail.pending_achievements || 0) > 0
+                                ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.textColor
+                            tip: qsTr("%1 sessions · %2 achievements")
+                                .arg(page.detail.pending_sessions || 0).arg(page.detail.pending_achievements || 0)
+                        }
+                        StatBlock {
+                            small: true
+                            label: qsTr("Sync")
+                            value: page.detail.sync_state || qsTr("idle")
+                            valueColor: page.detail.sync_error ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
                         }
                     }
                     Controls.Label {
                         textFormat: Text.PlainText
-                        objectName: "runtimeSourcePath"
+                        visible: !!page.detail.sync_error
+                        text: page.detail.sync_error || ""
                         Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        text: runtimeSource.modelData.state_path || qsTr("Not set")
-                        wrapMode: Text.WrapAnywhere
-                        color: Kirigami.Theme.neutralTextColor
+                        wrapMode: Text.WordWrap
+                        color: Kirigami.Theme.negativeTextColor
+                    }
+                    Controls.Label {
+                        visible: !(page.detail.recent_sessions && page.detail.recent_sessions.length)
+                        text: qsTr("No play sessions recorded yet.")
+                        color: Kirigami.Theme.disabledTextColor
+                    }
+                    Repeater {
+                        model: page.detail.recent_sessions || []
+                        delegate: RowLayout {
+                            id: sessionRow
+                            required property var modelData
+                            Layout.fillWidth: true
+                            spacing: 10
+                            Kirigami.Icon {
+                                source: "media-playback-start"
+                                Layout.preferredWidth: 12
+                                Layout.preferredHeight: 12
+                                color: Kirigami.Theme.disabledTextColor
+                            }
+                            Controls.Label {
+                                Layout.fillWidth: true
+                                text: page.sessionDate(sessionRow.modelData.ended_at)
+                                elide: Text.ElideRight
+                            }
+                            Controls.Label {
+                                text: page.playtime(sessionRow.modelData.duration_seconds)
+                                font.weight: Font.DemiBold
+                            }
+                            Controls.Label {
+                                Layout.preferredWidth: 56
+                                horizontalAlignment: Text.AlignRight
+                                text: sessionRow.modelData.synced ? qsTr("synced") : qsTr("pending")
+                                font.pixelSize: 11
+                                color: sessionRow.modelData.synced
+                                    ? Kirigami.Theme.disabledTextColor : Kirigami.Theme.neutralTextColor
+                            }
+                        }
+                    }
+                    Controls.Button {
+                        id: exportSessionsButton
+                        objectName: "exportSessionsButton"
+                        Layout.topMargin: 4
+                        text: qsTr("Export sessions…")
+                        icon.name: "document-export-symbolic"
+                        flat: true
+                        enabled: !!page.detail.summary
+                        WideToolTip {
+                            text: qsTr("Export this game's play sessions and achievement unlocks to a file for another Krotrek")
+                            visible: exportSessionsButton.hovered
+                            preferredWidth: 280
+                        }
+                        onClicked: page.exportSessionsRequested(page.detail.summary.app_id)
                     }
                 }
-                Controls.Label {
-                    textFormat: Text.PlainText
-                    visible: !!runtimeSource.modelData.last_error
-                    Layout.fillWidth: true
-                    text: runtimeSource.modelData.last_error || ""
-                    wrapMode: Text.WordWrap
-                    color: Kirigami.Theme.negativeTextColor
+
+                SectionCard {
+                    objectName: "runtimeSection"
+                    heading: qsTr("Achievement sources")
+                    symbol: "utilities-system-monitor"
+                    Controls.Label {
+                        objectName: "runtimeInspectionSummary"
+                        visible: page.gamePathDraft.length > 0 || page.folderInspectionError.length > 0
+                        Layout.fillWidth: true
+                        text: qsTr("Install inspection · %1").arg(page.inspectionSummary())
+                        wrapMode: Text.WordWrap
+                        color: page.folderInspectionError.length
+                                ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.disabledTextColor
+                        font.pixelSize: 11
+                    }
+                    Repeater {
+                        model: page.folderInspection.candidates || []
+                        delegate: Controls.Label {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            wrapMode: Text.WrapAnywhere
+                            text: qsTr("%1 · config %2 · DLL %3")
+                                    .arg(modelData.family || qsTr("Emulator"))
+                                    .arg(modelData.config_path || qsTr("not found"))
+                                    .arg(modelData.dll_path || qsTr("not detected"))
+                            color: Kirigami.Theme.disabledTextColor
+                            font.pixelSize: 11
+                        }
+                    }
+                    Controls.Label {
+                        visible: !(page.detail.sources && page.detail.sources.length)
+                        text: qsTr("No achievement source found yet.")
+                        color: Kirigami.Theme.disabledTextColor
+                    }
+                    Repeater {
+                        model: page.detail.sources || []
+                        delegate: ColumnLayout {
+                            id: runtimeSource
+                            objectName: "runtimeSource"
+                            required property var modelData
+                            readonly property string health: modelData.health || "waiting"
+                            Layout.fillWidth: true
+                            spacing: 3
+                            RowLayout {
+                                spacing: 8
+                                Rectangle {
+                                    Layout.preferredWidth: 8
+                                    Layout.preferredHeight: 8
+                                    radius: 4
+                                    color: runtimeSource.health === "healthy" ? Kirigami.Theme.positiveTextColor
+                                        : (runtimeSource.health === "unreadable" || runtimeSource.health === "parse_error"
+                                           ? Kirigami.Theme.negativeTextColor
+                                           : (runtimeSource.health === "missing"
+                                              ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.disabledTextColor))
+                                }
+                                Controls.Label {
+                                    text: runtimeSource.modelData.kind || "?"
+                                    font.weight: Font.DemiBold
+                                }
+                                Controls.Label {
+                                    text: runtimeSource.health.replace("_", " ")
+                                    color: Kirigami.Theme.disabledTextColor
+                                }
+                            }
+                            Controls.Label {
+                                textFormat: Text.PlainText
+                                objectName: "runtimeSourcePath"
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                Layout.leftMargin: 16
+                                text: runtimeSource.modelData.state_path || qsTr("Not set")
+                                elide: Text.ElideMiddle
+                                font.family: "monospace"
+                                font.pixelSize: 11
+                                color: Kirigami.Theme.disabledTextColor
+                                HoverHandler { id: sourcePathHover }
+                                Controls.ToolTip.visible: sourcePathHover.hovered && truncated
+                                Controls.ToolTip.text: text
+                            }
+                            Controls.Label {
+                                textFormat: Text.PlainText
+                                visible: !!runtimeSource.modelData.last_error
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 16
+                                text: runtimeSource.modelData.last_error || ""
+                                wrapMode: Text.WordWrap
+                                font.pixelSize: 11
+                                color: Kirigami.Theme.negativeTextColor
+                            }
+                        }
+                    }
+                }
+
+                SectionCard {
+                    objectName: "bindingSection"
+                    heading: qsTr("Executable binding")
+                    symbol: "application-x-executable"
+                    Controls.Label {
+                        textFormat: Text.PlainText
+                        objectName: "executableBindingSummary"
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        text: page.executableBound()
+                                ? qsTr("Bound to %1").arg(page.detail.profile.matchers[0].executable)
+                                : qsTr("No executable bound yet, so playtime isn't tracked. Choose one below or bind a running process.")
+                        color: page.executableBound() ? Kirigami.Theme.textColor : Kirigami.Theme.neutralTextColor
+                    }
+                    Controls.Label {
+                        objectName: "bindingMethodSummary"
+                        visible: page.executableBound()
+                        Layout.fillWidth: true
+                        text: qsTr("Found by %1").arg(page.bindingMethodText(page.detail.binding_method))
+                        wrapMode: Text.WordWrap
+                        font.pixelSize: 11
+                        color: Kirigami.Theme.disabledTextColor
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Controls.ComboBox {
+                            id: processPicker
+                            objectName: "processPicker"
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            model: page.candidates
+                            textRole: "executable_name"
+                            displayText: currentIndex >= 0 && page.candidates[currentIndex]
+                                    ? (page.candidates[currentIndex].executable_name || "?") + " — " +
+                                      (page.candidates[currentIndex].executable_path || "")
+                                    : qsTr("Start the game, then refresh the process list")
+                        }
+                        Controls.ToolButton {
+                            id: refreshProcessesButton
+                            icon.name: "view-refresh"
+                            Accessible.name: qsTr("Refresh processes")
+                            WideToolTip {
+                                text: qsTr("Refresh processes")
+                                visible: refreshProcessesButton.hovered
+                            }
+                            onClicked: page.client.refresh_candidates()
+                        }
+                        Controls.Button {
+                            text: qsTr("Bind")
+                            enabled: processPicker.currentIndex >= 0 && !!page.detail.profile
+                            onClicked: {
+                                var candidate = page.candidates[processPicker.currentIndex]
+                                var matcher = {executable: candidate.executable_name}
+                                if (candidate.wine_prefix) matcher.wine_prefix = candidate.wine_prefix
+                                var executablePath = candidate.executable_path || ""
+                                var split = Math.max(executablePath.lastIndexOf("/"), executablePath.lastIndexOf("\\"))
+                                if (split > 0) matcher.path_prefix = executablePath.slice(0, split)
+                                page.client.bind_profile_process(page.profileId, JSON.stringify(matcher))
+                                page.client.load_library_game(page.profileId)
+                            }
+                        }
+                    }
+                    Controls.Button {
+                        id: chooseExecutableButton
+                        text: qsTr("Choose executable…")
+                        icon.name: "document-open"
+                        flat: true
+                        enabled: page.installDirectorySet()
+                        WideToolTip {
+                            text: qsTr("Set the game install folder first")
+                            visible: chooseExecutableButton.hovered && !chooseExecutableButton.enabled
+                        }
+                        onClicked: executableDialog.open()
+                    }
+                }
+
+                SectionCard {
+                    objectName: "gameInstallFolderHeading"
+                    heading: qsTr("Game install folder")
+                    symbol: "folder"
+                    Controls.Label {
+                        Layout.fillWidth: true
+                        visible: !page.gamePathDraft.length
+                        text: qsTr("Optional. Lets Krotrek find the executable and emulator achievement files.")
+                        wrapMode: Text.WordWrap
+                        font.pixelSize: 11
+                        color: Kirigami.Theme.disabledTextColor
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Kirigami.Units.smallSpacing
+                        Controls.Label {
+                            id: installPathLabel
+                            objectName: "gameInstallFolderPath"
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            text: page.gamePathDraft.length ? page.gamePathDraft : qsTr("Not set")
+                            elide: Text.ElideMiddle
+                            color: page.gamePathDraft.length
+                                    ? Kirigami.Theme.textColor : Kirigami.Theme.disabledTextColor
+                            HoverHandler { id: installPathHover }
+                            Controls.ToolTip.text: page.installPathTooltip()
+                            Controls.ToolTip.visible: installPathHover.hovered
+                        }
+                        Controls.Button {
+                            id: browseGameFolderButton
+                            objectName: "browseGameFolderButton"
+                            text: qsTr("Browse")
+                            icon.name: "folder-open"
+                            onClicked: gameFolderDialog.open()
+                        }
+                    }
                 }
             }
         }
-
-        SectionDivider { objectName: "runtimeDivider" }
-        SectionHeading {
-            objectName: "gameInstallFolderHeading"
-            heading: qsTr("Game install folder")
-            symbol: "folder"
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: Kirigami.Units.smallSpacing
-            Rectangle {
-                Layout.preferredWidth: dirBadgeText.implicitWidth + 16
-                Layout.preferredHeight: 22
-                radius: height / 2
-                color: "#315a45"
-                Controls.Label {
-                    id: dirBadgeText
-                    anchors.centerIn: parent
-                    text: qsTr("DIR")
-                    font.pixelSize: 10
-                    font.bold: true
-                    color: "#f1faf2"
-                }
-            }
-            Controls.Label {
-                id: installPathLabel
-                objectName: "gameInstallFolderPath"
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                text: page.gamePathDraft.length ? page.gamePathDraft : qsTr("Not set")
-                elide: Text.ElideMiddle
-                color: page.gamePathDraft.length
-                        ? Kirigami.Theme.textColor : Kirigami.Theme.neutralTextColor
-                HoverHandler { id: installPathHover }
-                Controls.ToolTip.text: page.installPathTooltip()
-                Controls.ToolTip.visible: installPathHover.hovered
-            }
-            Controls.Button {
-                id: browseGameFolderButton
-                objectName: "browseGameFolderButton"
-                text: qsTr("Browse")
-                icon.name: "folder-open"
-                onClicked: gameFolderDialog.open()
-            }
-        }
-
     }
 
     Controls.Dialog {
@@ -1497,7 +1477,7 @@ Kirigami.ScrollablePage {
                     text: page.detail.summary && page.detail.summary.cached_catalog
                             ? qsTr("No achievements are listed in the cached catalog.")
                             : qsTr("No achievement catalog is available yet.")
-                    color: Kirigami.Theme.neutralTextColor
+                    color: Kirigami.Theme.disabledTextColor
                 }
 
                 RowLayout {
@@ -1543,7 +1523,7 @@ Kirigami.ScrollablePage {
                                            Number(page.detail.summary.total_achievements))
                                 : 0
                         radius: height / 2
-                        color: "#3b82f6"
+                        color: Kirigami.Theme.highlightColor
                     }
                 }
 
@@ -1568,7 +1548,7 @@ Kirigami.ScrollablePage {
                             page.unlockedAchievements().length === 0
                     text: qsTr("No achievements unlocked yet.")
                     Layout.fillWidth: true
-                    color: Kirigami.Theme.neutralTextColor
+                    color: Kirigami.Theme.disabledTextColor
                 }
                 Repeater {
                     model: page.unlockedAchievements()
@@ -1591,7 +1571,7 @@ Kirigami.ScrollablePage {
                             page.lockedAchievements().length === 0
                     text: qsTr("No locked achievements.")
                     Layout.fillWidth: true
-                    color: Kirigami.Theme.neutralTextColor
+                    color: Kirigami.Theme.disabledTextColor
                 }
                 Repeater {
                     model: page.lockedAchievements()
