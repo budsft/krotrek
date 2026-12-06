@@ -399,16 +399,35 @@ Controls.ApplicationWindow {
                     anchors.rightMargin: Kirigami.Units.largeSpacing
 
                     Controls.Label {
-                        Layout.fillWidth: true
                         text: daemonClient.connected
                             ? (daemonClient.paused
-                                ? qsTr("Tracking paused")
-                                : qsTr("Tracking active"))
+                                ? qsTr("Daemon paused")
+                                : qsTr("Daemon running"))
                             : qsTr("Daemon unavailable")
                         color: daemonClient.connected
                             ? Kirigami.Theme.textColor
                             : Kirigami.Theme.disabledTextColor
                     }
+                    // While paused nothing runs automatically, so the
+                    // individual switches are not shown.
+                    Controls.Label {
+                        objectName: "processScanningStatusLabel"
+                        visible: daemonClient.connected && !daemonClient.paused
+                        text: daemonClient.process_scanning
+                            ? qsTr("· Process scanning on")
+                            : qsTr("· Process scanning off")
+                        color: Kirigami.Theme.neutralTextColor
+                    }
+                    Controls.Label {
+                        objectName: "autoSyncStatusLabel"
+                        visible: daemonClient.connected && !daemonClient.paused
+                            && daemonClient.krollect_configured
+                        text: daemonClient.auto_sync
+                            ? qsTr("· Auto sync on")
+                            : qsTr("· Auto sync off")
+                        color: Kirigami.Theme.neutralTextColor
+                    }
+                    Item { Layout.fillWidth: true }
                     Controls.Label {
                         text: daemonClient.pending_sessions + daemonClient.pending_achievements
                             + daemonClient.pending_catalogs + daemonClient.pending_assets > 0

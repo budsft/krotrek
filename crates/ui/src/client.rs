@@ -29,11 +29,21 @@ pub const INTERFACE: &str = "io.github.budsft.Krotrek1";
 #[serde(default)]
 struct DaemonStatus {
     paused: bool,
+    // Missing from daemons that predate these settings, where both were on.
+    #[serde(default = "enabled_by_default")]
+    auto_sync: bool,
+    #[serde(default = "enabled_by_default")]
+    process_scanning: bool,
+    configured: bool,
     #[serde(default)]
     sync: DaemonSync,
     #[serde(alias = "lastError")]
     last_error: Option<String>,
     last_krollect_contact: Option<String>,
+}
+
+fn enabled_by_default() -> bool {
+    true
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -97,6 +107,9 @@ pub struct ClientRust {
     pub(crate) testing_connection: bool,
     pub(crate) connected: bool,
     pub(crate) paused: bool,
+    pub(crate) auto_sync: bool,
+    pub(crate) process_scanning: bool,
+    pub(crate) krollect_configured: bool,
     pub(crate) allow_insecure_http: bool,
     pub(crate) notifications_enabled: bool,
     pub(crate) token_configured: bool,
@@ -120,6 +133,9 @@ pub struct RefreshSnapshot {
     pub candidates_json: String,
     pub connected: bool,
     pub paused: bool,
+    pub auto_sync: bool,
+    pub process_scanning: bool,
+    pub krollect_configured: bool,
     pub server_url: String,
     pub allow_insecure_http: bool,
     pub notifications_enabled: bool,
@@ -163,6 +179,9 @@ impl Default for ClientRust {
             testing_connection: false,
             connected: false,
             paused: false,
+            auto_sync: true,
+            process_scanning: true,
+            krollect_configured: false,
             allow_insecure_http,
             notifications_enabled,
             token_configured: false,
@@ -325,6 +344,10 @@ impl ClientRust {
         self.unit_method_string_bool("SetEndpoint", endpoint, allow_insecure_http)
     }
 
+    fn daemon_set_auto_sync(&mut self, enabled: bool) -> Result<(), ClientError> {
+        self.unit_method_bool("SetAutoSync", enabled)
+    }
+
     fn daemon_set_notifications(&mut self, enabled: bool) -> Result<(), ClientError> {
         self.unit_method_bool("SetNotifications", enabled)
     }
@@ -396,6 +419,9 @@ impl ClientRust {
             candidates_json,
             connected: true,
             paused: values.paused,
+            auto_sync: values.auto_sync,
+            process_scanning: values.process_scanning,
+            krollect_configured: values.configured,
             server_url: self.config.server_url.clone(),
             allow_insecure_http: self.config.allow_insecure_http,
             notifications_enabled: self.config.notifications_enabled,
@@ -474,6 +500,36 @@ impl ClientRust {
 
     pub fn save_scan_interval(&mut self, seconds: u64) -> Result<(), String> {
         self.unit_method_u64("SetAutoScanInterval", seconds)
+            .map_err(|error| redact_error(&user_error(&error)))
+    }
+
+    pub fn save_process_scanning(
+        &mut self,
+        enabled: bool,
+        steam_launch_detection: bool,
+        interval_seconds: u64,
+    ) -> Result<(), String> {
+        self.call::<_, ()>(
+            "SetProcessScanning",
+            &(enabled, steam_launch_detection, interval_seconds),
+        )
+        .map_err(|error| redact_error(&user_error(&error)))
+    }
+
+    /// Import Steam games a location lists as available; returns how many
+    /// joined the Library.
+    pub fn add_available_games(
+        &mut self,
+        location_id: &str,
+        app_ids_json: &str,
+    ) -> Result<u32, String> {
+        self.call("AddAvailableGames", &(location_id, app_ids_json))
+            .map_err(|error| redact_error(&user_error(&error)))
+    }
+
+    pub fn restore_ignored_launched_game(&mut self, app_id: &str) -> Result<(), String> {
+        self.bool_method_arg("RestoreIgnoredLaunchedGame", app_id)
+            .map(|_| ())
             .map_err(|error| redact_error(&user_error(&error)))
     }
 
@@ -576,6 +632,11 @@ impl ClientRust {
             .map_err(|error| redact_error(&error.to_string()))
     }
 
+    pub fn save_auto_sync(&mut self, enabled: bool) -> Result<(), String> {
+        self.daemon_set_auto_sync(enabled)
+            .map_err(|error| redact_error(&user_error(&error)))
+    }
+
     pub fn save_notifications(&mut self, enabled: bool) -> Result<(), String> {
         let mut next = self.config.clone();
         next.notifications_enabled = enabled;
@@ -660,6 +721,9 @@ pub fn status_values(raw: &str) -> Result<StatusValues, ClientError> {
         .map_err(|error| ClientError::Response(error.to_string()))?;
     Ok(StatusValues {
         paused: status.paused,
+        auto_sync: status.auto_sync,
+        process_scanning: status.process_scanning,
+        configured: status.configured,
         last_krollect_contact: status.last_krollect_contact.unwrap_or_default(),
         pending_sessions: status.sync.pending_sessions,
         pending_achievements: status.sync.pending_achievements,
@@ -677,6 +741,9 @@ pub fn status_values(raw: &str) -> Result<StatusValues, ClientError> {
 pub struct StatusValues {
     pub last_krollect_contact: String,
     pub paused: bool,
+    pub auto_sync: bool,
+    pub process_scanning: bool,
+    pub configured: bool,
     pub pending_sessions: u64,
     pub pending_achievements: u64,
     pub pending_catalogs: u64,
@@ -799,6 +866,9 @@ mod tests {
         .unwrap();
         assert_eq!(values.last_krollect_contact, "2026-09-26T12:00:00Z");
         assert!(values.paused);
+        assert!(values.configured);
+        // A daemon without these settings had both on.
+        assert!(values.auto_sync && values.process_scanning);
         assert_eq!(values.pending_sessions, 4);
         assert_eq!(values.pending_achievements, 7);
         assert_eq!(values.last_error, "retry later");
@@ -820,6 +890,14 @@ mod tests {
         .unwrap();
         assert_eq!(values.pending_sessions, 2);
         assert_eq!(values.pending_achievements, 3);
+    }
+
+    #[test]
+    fn parses_auto_sync_and_process_scanning_state() {
+        let values =
+            status_values(r#"{"paused": false, "auto_sync": false, "process_scanning": false}"#)
+                .unwrap();
+        assert!(!values.auto_sync && !values.process_scanning && !values.configured);
     }
 
     #[test]

@@ -221,6 +221,35 @@ Kirigami.ScrollablePage {
 
         Kirigami.Separator { Layout.fillWidth: true }
 
+        RowLayout {
+            Layout.fillWidth: true
+            Kirigami.Heading { text: qsTr("Auto Sync"); level: 2; Layout.fillWidth: true }
+            Controls.Switch {
+                id: autoSyncSwitch
+                objectName: "autoSyncSwitch"
+                Accessible.name: qsTr("Auto sync")
+                checked: page.client ? page.client.auto_sync : true
+                onClicked: {
+                    page.client.save_auto_sync(checked)
+                    checked = Qt.binding(function() { return page.client ? page.client.auto_sync : true })
+                }
+            }
+        }
+        Controls.Label {
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            text: qsTr("Sends new sessions and unlocks to Krollect as they are recorded. When off, they wait in the queue until you sync manually.")
+            color: Kirigami.Theme.neutralTextColor
+        }
+        Controls.Button {
+            text: qsTr("Sync now")
+            icon.name: "view-refresh"
+            enabled: page.client && page.client.connected && page.client.krollect_configured
+            onClicked: page.client.sync_now()
+        }
+
+        Kirigami.Separator { Layout.fillWidth: true }
+
         Kirigami.Heading {
             text: qsTr("Privacy and transport")
             level: 2

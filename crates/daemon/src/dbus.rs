@@ -72,6 +72,21 @@ impl DbusApi {
             .map_err(fdo_error)
     }
 
+    /// Import Steam games a location lists as available.  `app_ids_json` is
+    /// a JSON array of AppIDs; returns how many joined the Library.
+    async fn add_available_games(
+        &self,
+        location_id: String,
+        app_ids_json: String,
+    ) -> zbus::fdo::Result<u32> {
+        let app_ids: Vec<String> = serde_json::from_str(&app_ids_json).map_err(fdo_error)?;
+        let added = self
+            .state
+            .add_available_games(&location_id, &app_ids)
+            .map_err(fdo_error)?;
+        Ok(u32::try_from(added).unwrap_or(u32::MAX))
+    }
+
     async fn remove_discovery_location(&self, location_id: String) -> zbus::fdo::Result<bool> {
         self.state
             .remove_discovery_location(&location_id)
@@ -81,6 +96,23 @@ impl DbusApi {
     async fn set_auto_scan_interval(&self, seconds: u64) -> zbus::fdo::Result<()> {
         self.state
             .set_auto_scan_interval(seconds)
+            .map_err(fdo_error)
+    }
+
+    async fn set_process_scanning(
+        &self,
+        enabled: bool,
+        steam_launch_detection: bool,
+        interval_seconds: u64,
+    ) -> zbus::fdo::Result<()> {
+        self.state
+            .set_process_scanning(enabled, steam_launch_detection, interval_seconds)
+            .map_err(fdo_error)
+    }
+
+    async fn restore_ignored_launched_game(&self, app_id: String) -> zbus::fdo::Result<bool> {
+        self.state
+            .restore_ignored_launched_game(&app_id)
             .map_err(fdo_error)
     }
 
@@ -267,6 +299,15 @@ impl DbusApi {
         self.state
             .set_endpoint(&endpoint, allow_insecure_http)
             .map_err(fdo_error)?;
+        self.signal_status(&emitter).await.map_err(fdo_error)
+    }
+
+    async fn set_auto_sync(
+        &self,
+        enabled: bool,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> zbus::fdo::Result<()> {
+        self.state.set_auto_sync(enabled).map_err(fdo_error)?;
         self.signal_status(&emitter).await.map_err(fdo_error)
     }
 

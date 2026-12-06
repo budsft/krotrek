@@ -26,6 +26,10 @@ const NO_PROGRESS_RETRY_DELAY: std::time::Duration = std::time::Duration::from_s
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DaemonStatus {
     pub paused: bool,
+    #[serde(default = "enabled_by_default")]
+    pub auto_sync: bool,
+    #[serde(default = "enabled_by_default")]
+    pub process_scanning: bool,
     pub configured: bool,
     pub sync: SyncStatus,
     pub active_sessions: usize,
@@ -38,6 +42,8 @@ impl Default for DaemonStatus {
     fn default() -> Self {
         Self {
             paused: false,
+            auto_sync: true,
+            process_scanning: true,
             configured: false,
             sync: SyncStatus {
                 state: SyncState::Idle,
@@ -53,6 +59,10 @@ impl Default for DaemonStatus {
             last_krollect_contact: None,
         }
     }
+}
+
+fn enabled_by_default() -> bool {
+    true
 }
 
 pub struct DaemonState {
@@ -75,6 +85,8 @@ pub struct DaemonState {
     pub(crate) discovery_gate: AsyncMutex<()>,
     metadata_gates: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
     pub(crate) metadata_fetch_gate: AsyncMutex<()>,
+    pub(crate) icon_wakeup: Notify,
+    pub(crate) icon_priority: Mutex<Option<String>>,
 }
 
 impl DaemonState {
@@ -121,6 +133,8 @@ impl DaemonState {
             folder_binding_wakeup: Notify::new(),
             metadata_gates: Mutex::new(HashMap::new()),
             metadata_fetch_gate: AsyncMutex::new(()),
+            icon_wakeup: Notify::new(),
+            icon_priority: Mutex::new(None),
         }))
     }
 
@@ -167,12 +181,17 @@ impl DaemonState {
                 .read()
                 .map_err(|_| anyhow!("sync lock is poisoned"))?
                 .is_some();
-        let endpoint = self
-            .config
-            .read()
-            .map_err(|_| anyhow!("configuration lock is poisoned"))?
-            .validate_api_url()
-            .ok();
+        let (endpoint, auto_sync, process_scanning) = {
+            let config = self
+                .config
+                .read()
+                .map_err(|_| anyhow!("configuration lock is poisoned"))?;
+            (
+                config.validate_api_url().ok(),
+                config.auto_sync_enabled,
+                config.process_scan_enabled,
+            )
+        };
         let last_krollect_contact = match endpoint {
             Some(endpoint) => self
                 .db
@@ -183,6 +202,8 @@ impl DaemonState {
         };
         Ok(DaemonStatus {
             paused: self.paused.load(Ordering::Relaxed),
+            auto_sync,
+            process_scanning,
             configured,
             sync,
             active_sessions,
@@ -371,11 +392,42 @@ impl DaemonState {
             .clone())
     }
 
+    /// Pausing holds all automatic work; explicit requests (sync now, scan
+    /// now, rescan) still run.  Resuming wakes every scheduler so overdue
+    /// scans and queued sync run at once.
     pub fn set_paused(&self, paused: bool) -> Result<()> {
         self.update_config(|config| config.paused = paused)?;
         self.paused.store(paused, Ordering::Relaxed);
         if !paused {
             self.sync_wakeup.notify_one();
+            self.discovery_wakeup.notify_one();
+            self.binding_wakeup.notify_one();
+            self.icon_wakeup.notify_one();
+        }
+        Ok(())
+    }
+
+    pub fn set_auto_sync(&self, enabled: bool) -> Result<()> {
+        self.update_config(|config| config.auto_sync_enabled = enabled)?;
+        if enabled {
+            self.sync_wakeup.notify_one();
+        }
+        Ok(())
+    }
+
+    /// Whether sync may start without an explicit request.
+    fn auto_sync_allowed(&self) -> bool {
+        !self.is_paused()
+            && self
+                .config
+                .read()
+                .is_ok_and(|config| config.auto_sync_enabled)
+    }
+
+    /// Opportunistic upload after new local activity.
+    async fn sync_automatically(&self) -> Result<()> {
+        if self.auto_sync_allowed() {
+            self.sync_now().await?;
         }
         Ok(())
     }
@@ -539,7 +591,7 @@ impl DaemonState {
             .close_session(session_id, duration_seconds, ended_at)?;
         if completed.is_some() {
             self.sync_wakeup.notify_one();
-            self.sync_now().await?;
+            self.sync_automatically().await?;
         }
         Ok(())
     }
@@ -603,7 +655,7 @@ impl DaemonState {
             }
         }
         if !unlocks.is_empty() || observations.iter().any(|observation| observation.unlocked) {
-            self.sync_now().await?;
+            self.sync_automatically().await?;
         }
         Ok(unlocks)
     }
@@ -668,13 +720,12 @@ impl DaemonState {
         }
     }
 
-    /// Trigger only on local activity or an explicit UI request.  A queue
-    /// with no eligible rows returns without opening a network connection.
+    /// Upload now.  Automatic callers go through `sync_automatically`; an
+    /// explicit request runs even while paused or with automatic sync off.
+    /// A queue with no eligible rows returns without opening a network
+    /// connection.
     pub async fn sync_now(&self) -> Result<()> {
         let _sync_guard = self.sync_gate.lock().await;
-        if self.paused.load(Ordering::Relaxed) {
-            return Ok(());
-        }
         let client = self
             .sync_client
             .read()
@@ -732,7 +783,7 @@ impl DaemonState {
                 || status.pending_achievements > 0
                 || status.pending_catalogs > 0
                 || status.pending_assets > 0;
-            if self.is_paused()
+            if !self.auto_sync_allowed()
                 || !has_client
                 || !has_work
                 || matches!(status.state, SyncState::Blocked)
@@ -1029,24 +1080,46 @@ mod tests {
         assert!(state.set_paused(true).is_err());
         assert!(!state.is_paused());
         assert!(state.set_notifications_enabled(false).is_err());
+        assert!(state.set_auto_sync(false).is_err());
         assert!(state.mark_onboarding_complete().is_err());
         let memory = fixture.memory_config();
         assert!(!memory.paused);
         assert!(memory.notifications_enabled);
+        assert!(memory.auto_sync_enabled);
         assert!(!memory.onboarding_complete);
 
         fixture.repair_config_store(&saved);
         state.set_paused(true).unwrap();
         state.set_notifications_enabled(false).unwrap();
+        state.set_auto_sync(false).unwrap();
         state.mark_onboarding_complete().unwrap();
         assert!(state.is_paused() && state.status().unwrap().paused);
+        assert!(!state.status().unwrap().auto_sync);
         for config in [fixture.memory_config(), fixture.saved_config()] {
             assert!(config.paused);
             assert!(!config.notifications_enabled);
+            assert!(!config.auto_sync_enabled);
             assert!(config.onboarding_complete);
         }
         state.set_paused(false).unwrap();
         assert!(!state.is_paused() && !fixture.saved_config().paused);
+    }
+
+    #[tokio::test]
+    async fn automatic_sync_waits_for_resume_and_the_setting() {
+        let fixture = Fixture::new().await;
+        let state = &fixture.state;
+        assert!(state.auto_sync_allowed());
+        let status = state.status().unwrap();
+        assert!(status.auto_sync && status.process_scanning);
+
+        state.set_paused(true).unwrap();
+        assert!(!state.auto_sync_allowed());
+        state.set_paused(false).unwrap();
+        state.set_auto_sync(false).unwrap();
+        assert!(!state.auto_sync_allowed());
+        state.set_auto_sync(true).unwrap();
+        assert!(state.auto_sync_allowed());
     }
 
     #[tokio::test]

@@ -7,6 +7,7 @@
 pub mod binding;
 pub mod dbus;
 pub mod discovery;
+pub mod icons;
 pub mod notifications;
 pub mod observer;
 pub mod state;

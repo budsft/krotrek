@@ -46,6 +46,9 @@ pub struct ProcessCandidate {
     pub command_line_suffix: String,
     pub wine_prefix: Option<PathBuf>,
     pub is_wine: bool,
+    /// The AppID of the game the Steam client launched this process for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steam_app_id: Option<String>,
 }
 
 impl ProcessCandidate {
@@ -241,6 +244,12 @@ impl ProcScanner {
         Ok(candidates)
     }
 
+    /// Return every plausible game process with its environment read, so one
+    /// scan can be matched against all profiles.
+    pub fn scan_processes(&self) -> Result<Vec<ProcessCandidate>, ProcessScanError> {
+        self.scan_all_with_wine_prefix(true)
+    }
+
     /// Return all plausible game candidates (used by the guided profile flow).
     pub fn scan_all(&self) -> Result<Vec<ProcessCandidate>, ProcessScanError> {
         Ok(self
@@ -324,11 +333,18 @@ impl ProcScanner {
             .unwrap_or_else(|| host_executable_path.clone());
         let executable_name =
             executable_basename(&executable_path).unwrap_or_else(|| host_executable_name.clone());
+        let environ = (read_wine_environment || is_wine)
+            .then(|| fs::read(process_dir.join("environ")).ok())
+            .flatten();
         let wine_prefix = if read_wine_environment || is_wine {
-            read_wine_prefix(&process_dir, &command_line, &executable_path)
+            read_wine_prefix(environ.as_deref(), &command_line, &executable_path)
         } else {
             None
         };
+        let steam_app_id = environ
+            .as_deref()
+            .and_then(steam_app_id_from_environ)
+            .or_else(|| steam_app_id_from_reaper(&command_line));
         let command_line_suffix = command_line_suffix(&command_line, wine_executable.as_deref());
 
         Some(ProcessCandidate {
@@ -344,8 +360,41 @@ impl ProcScanner {
             command_line_suffix,
             wine_prefix,
             is_wine,
+            steam_app_id,
         })
     }
+}
+
+/// Steam sets `SteamAppId` for every process of a game it launches.
+fn steam_app_id_from_environ(environ: &[u8]) -> Option<String> {
+    environ
+        .split(|byte| *byte == 0)
+        .find_map(|entry| entry.strip_prefix(b"SteamAppId="))
+        .and_then(|value| steam_app_id(std::str::from_utf8(value).ok()?))
+}
+
+/// Steam starts each game as `reaper SteamLaunch AppId=<appid> -- <game>`,
+/// and reaper lives as long as the game.  This also works where a sandbox
+/// hides other processes' environments.
+fn steam_app_id_from_reaper(command_line: &[String]) -> Option<String> {
+    let launch = command_line
+        .iter()
+        .position(|argument| argument == "SteamLaunch")?;
+    command_line[launch + 1..]
+        .iter()
+        .take_while(|argument| *argument != "--")
+        .find_map(|argument| argument.strip_prefix("AppId="))
+        .and_then(steam_app_id)
+}
+
+/// Non-Steam shortcuts use AppID 0 or an id with the top bit set; neither is
+/// a store AppID.
+fn steam_app_id(value: &str) -> Option<String> {
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let id = value.parse::<u32>().ok()?;
+    (id != 0 && id < 0x8000_0000).then(|| id.to_string())
 }
 
 fn parse_start_ticks(stat: &str) -> Option<u64> {
@@ -378,11 +427,11 @@ fn command_line_suffix(command_line: &[String], wine_executable: Option<&str>) -
 }
 
 fn read_wine_prefix(
-    process_dir: &Path,
+    environ: Option<&[u8]>,
     command_line: &[String],
     executable_path: &Path,
 ) -> Option<PathBuf> {
-    if let Ok(environ) = fs::read(process_dir.join("environ")) {
+    if let Some(environ) = environ {
         for entry in environ.split(|byte| *byte == 0) {
             let entry = String::from_utf8_lossy(entry);
             if let Some(prefix) = entry.strip_prefix("WINEPREFIX=")
@@ -728,8 +777,60 @@ mod tests {
             command_line_suffix: String::new(),
             wine_prefix: None,
             is_wine: false,
+            steam_app_id: None,
         };
         assert!(!is_plausible_game(&candidate));
+    }
+
+    #[test]
+    fn identifies_steam_launched_games_by_app_id() {
+        let root = scanner_root();
+        let exe = root.join("bin/game");
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::write(&exe, "").unwrap();
+        let process = |pid: u32, cmdline: &[&str], environ: Option<&str>| {
+            fake_process(&root, pid, "game", &exe, cmdline, 1, None);
+            if let Some(environ) = environ {
+                fs::write(root.join(pid.to_string()).join("environ"), environ).unwrap();
+            }
+        };
+        // A game whose environment Steam set.
+        process(200, &["/games/native"], Some("HOME=/h\0SteamAppId=480\0"));
+        // Reaper's command line, readable where a sandbox hides environ.
+        process(
+            201,
+            &["reaper", "SteamLaunch", "AppId=570", "--", "/games/other"],
+            None,
+        );
+        // Non-Steam shortcuts.
+        process(202, &["/games/shortcut"], Some("SteamAppId=0\0"));
+        process(
+            203,
+            &["reaper", "SteamLaunch", "AppId=3000000000", "--", "/x"],
+            None,
+        );
+        // An AppId argument of the game itself, after reaper's `--`.
+        process(204, &["reaper", "SteamLaunch", "--", "AppId=10"], None);
+
+        let scanner =
+            ProcScanner::with_root_and_uid(&root, fs::metadata(".").unwrap().uid()).unwrap();
+        let ids = scanner
+            .scan_processes()
+            .unwrap()
+            .into_iter()
+            .map(|candidate| (candidate.identity.pid, candidate.steam_app_id))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            ids,
+            [
+                (200, Some("480".to_owned())),
+                (201, Some("570".to_owned())),
+                (202, None),
+                (203, None),
+                (204, None),
+            ]
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -778,6 +879,7 @@ mod tests {
             command_line_suffix: String::new(),
             wine_prefix: Some(PathBuf::from("/home/me/.wine")),
             is_wine: true,
+            steam_app_id: None,
         };
         let mut matcher = ProcessMatcher::new("Game.exe");
         matcher.path_prefix = Some(PathBuf::from("/home/me/Games"));
@@ -813,6 +915,7 @@ mod tests {
             command_line_suffix: String::new(),
             wine_prefix: None,
             is_wine: true,
+            steam_app_id: None,
         };
         let matcher = ProcessMatcher {
             executable_name: "deadcells.exe".into(),

@@ -1,10 +1,10 @@
 use crate::Timestamp;
 use crate::catalog::{AchievementCatalog, CatalogCompleteness};
 use crate::models::{
-    AchievementObservation, AchievementParserKind, AchievementUnlock, ActiveSession, BindingMethod,
-    CompletedSession, DiscoveryScanStatus, GameProfile, GameProgressSync, LibraryAchievement,
-    LibraryGameDetail, LibraryGameSummary, LibrarySourceStatus, SourceHealth, SteamAppId,
-    SyncAchievement, SyncSession, SyncState, SyncStatus,
+    AchievementObservation, AchievementParserKind, AchievementUnlock, ActiveSession, AvailableGame,
+    BindingMethod, CompletedSession, DiscoveryScanStatus, GameProfile, GameProgressSync,
+    LibraryAchievement, LibraryGameDetail, LibraryGameSummary, LibrarySourceStatus, SourceHealth,
+    SteamAppId, SyncAchievement, SyncSession, SyncState, SyncStatus,
 };
 use crate::transfer::{
     ExportAchievement, ExportGame, ExportOrigin, ExportRequest, ExportSession, ImportGameReport,
@@ -388,6 +388,19 @@ impl Database {
              );
              CREATE TABLE IF NOT EXISTS local_instance (
                id TEXT PRIMARY KEY NOT NULL
+             );
+             -- Steam games a location found but has not imported.  Added
+             -- without a version bump: older builds ignore the table.
+             CREATE TABLE IF NOT EXISTS available_games (
+               location_id TEXT NOT NULL,
+               app_id TEXT NOT NULL,
+               title TEXT,
+               stats_path TEXT NOT NULL,
+               fingerprint TEXT NOT NULL,
+               unlocked_keys TEXT NOT NULL,
+               total_achievements INTEGER NOT NULL CHECK (total_achievements >= 0),
+               last_played TEXT,
+               PRIMARY KEY(location_id, app_id)
              );",
         )?;
         // Version 10: play-history transfer.  NULL origin columns mean the
@@ -474,6 +487,36 @@ impl Database {
             })
         })
         .transpose()
+    }
+
+    /// Games whose catalog in `language` has an achievement without a
+    /// downloaded icon.
+    pub fn apps_with_missing_icons(&self, language: &str) -> Result<Vec<String>, DatabaseError> {
+        let mut statement = self.conn.prepare(
+            "SELECT DISTINCT app_id FROM achievement_definitions
+              WHERE language = ?1
+                AND (unlocked_asset_sha256 IS NULL OR locked_asset_sha256 IS NULL)
+              ORDER BY app_id",
+        )?;
+        let rows = statement
+            .query_map([language], |row| row.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// API names of the achievements unlocked in a game.
+    pub fn unlocked_achievement_keys(
+        &self,
+        app_id: &str,
+    ) -> Result<HashSet<String>, DatabaseError> {
+        let mut statement = self.conn.prepare(
+            "SELECT achievement_key FROM achievement_observations
+              WHERE app_id = ?1 AND unlocked = 1",
+        )?;
+        let rows = statement
+            .query_map([app_id], |row| row.get(0))?
+            .collect::<Result<HashSet<_>, _>>()?;
+        Ok(rows)
     }
 
     /// Locate the durable unlocked image and its retained public source for
@@ -1383,6 +1426,39 @@ impl Database {
         Ok(())
     }
 
+    /// Add a game the Steam client launched to the Library, with no sources
+    /// or matchers; it is tracked by AppID.  Returns false when the AppID is
+    /// already in the Library.
+    pub fn add_launched_game(&mut self, app_id: &str) -> Result<bool, DatabaseError> {
+        crate::models::canonical_steam_app_id(app_id)
+            .map_err(|error| DatabaseError::Profile(error.to_string()))?;
+        let now = Timestamp::now().to_rfc3339();
+        let tx = self.conn.transaction()?;
+        let inserted = tx.execute(
+            "INSERT INTO profiles
+               (id, app_id, display_name, enabled, notifications_enabled, parser,
+                definition_path, runtime_state_path, initial_scan_done, created_at, updated_at)
+             SELECT ?1, ?2, ?3, 1, 1, ?4, NULL, '', 0, ?5, ?5
+              WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE app_id = ?2)",
+            params![
+                Uuid::new_v4().to_string(),
+                app_id,
+                format!("Steam {app_id}"),
+                AchievementParserKind::GoldbergJson.as_str(),
+                now,
+            ],
+        )? > 0;
+        if inserted {
+            tx.execute(
+                "INSERT INTO game_metadata (app_id, state, attempts)
+                 VALUES (?1, 'pending', 0) ON CONFLICT(app_id) DO NOTHING",
+                [app_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(inserted)
+    }
+
     /// Merge one daemon-discovered runtime source without replacing any
     /// user-managed matcher, toggle, name, or existing source.
     #[allow(clippy::too_many_arguments)]
@@ -1636,13 +1712,18 @@ impl Database {
         if location_ids.is_empty() {
             tx.execute("DELETE FROM discovery_source_state", [])?;
             tx.execute("DELETE FROM discovery_scan_status", [])?;
+            tx.execute("DELETE FROM available_games", [])?;
         } else {
             let values = location_ids.iter().map(Uuid::to_string).collect::<Vec<_>>();
             let placeholders = (1..=values.len())
                 .map(|index| format!("?{index}"))
                 .collect::<Vec<_>>()
                 .join(", ");
-            for table in ["discovery_source_state", "discovery_scan_status"] {
+            for table in [
+                "discovery_source_state",
+                "discovery_scan_status",
+                "available_games",
+            ] {
                 tx.execute(
                     &format!("DELETE FROM {table} WHERE location_id NOT IN ({placeholders})"),
                     params_from_iter(values.iter()),
@@ -1650,6 +1731,81 @@ impl Database {
             }
         }
         tx.commit()?;
+        Ok(())
+    }
+
+    /// Every Steam game a location has recorded, in or out of the Library.
+    pub fn available_games(&self, location_id: Uuid) -> Result<Vec<AvailableGame>, DatabaseError> {
+        let mut statement = self.conn.prepare(
+            "SELECT app_id, title, stats_path, fingerprint, unlocked_keys,
+                    total_achievements, last_played
+               FROM available_games WHERE location_id = ?1
+              ORDER BY last_played DESC, app_id",
+        )?;
+        let rows = statement
+            .query_map([location_id.to_string()], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, i64>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter()
+            .map(
+                |(app_id, title, stats_path, fingerprint, keys, total, last_played)| {
+                    Ok(AvailableGame {
+                        location_id,
+                        app_id,
+                        title,
+                        stats_path: PathBuf::from(stats_path),
+                        fingerprint,
+                        unlocked_keys: serde_json::from_str(&keys).map_err(|error| {
+                            DatabaseError::Profile(format!("stored unlocks are invalid: {error}"))
+                        })?,
+                        total_achievements: u64::try_from(total)
+                            .map_err(|_| DatabaseError::IntegerRange)?,
+                        last_played: last_played
+                            .as_deref()
+                            .and_then(|value| Timestamp::parse_rfc3339(value).ok()),
+                    })
+                },
+            )
+            .collect()
+    }
+
+    pub fn record_available_game(&mut self, game: &AvailableGame) -> Result<(), DatabaseError> {
+        crate::models::canonical_steam_app_id(&game.app_id)
+            .map_err(|error| DatabaseError::Profile(error.to_string()))?;
+        let keys = serde_json::to_string(&game.unlocked_keys)
+            .map_err(|error| DatabaseError::Profile(error.to_string()))?;
+        self.conn.execute(
+            "INSERT INTO available_games
+               (location_id, app_id, title, stats_path, fingerprint, unlocked_keys,
+                total_achievements, last_played)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(location_id, app_id) DO UPDATE SET
+               title = COALESCE(excluded.title, available_games.title),
+               stats_path = excluded.stats_path,
+               fingerprint = excluded.fingerprint,
+               unlocked_keys = excluded.unlocked_keys,
+               total_achievements = excluded.total_achievements,
+               last_played = excluded.last_played",
+            params![
+                game.location_id.to_string(),
+                game.app_id,
+                game.title,
+                path_string(&game.stats_path),
+                game.fingerprint,
+                keys,
+                i64::try_from(game.total_achievements).map_err(|_| DatabaseError::IntegerRange)?,
+                game.last_played.map(|time| time.to_rfc3339()),
+            ],
+        )?;
         Ok(())
     }
 
@@ -3924,6 +4080,65 @@ mod tests {
         let legacy_detail: LibraryGameDetail = serde_json::from_value(legacy_json).unwrap();
         assert!(legacy_detail.achievements.is_empty());
         assert_eq!(legacy_detail.last_played_at, None);
+    }
+
+    #[test]
+    fn available_games_are_recorded_per_location_and_forgotten_with_it() {
+        let mut db = Database::open_in_memory().unwrap();
+        let (kept, dropped) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut game = AvailableGame {
+            location_id: kept,
+            app_id: "480".to_owned(),
+            title: Some("Spacewar".to_owned()),
+            stats_path: PathBuf::from("/stats/UserGameStats_7_480.bin"),
+            fingerprint: "1:2:3".to_owned(),
+            unlocked_keys: ["ACH_A".to_owned()].into(),
+            total_achievements: 2,
+            last_played: Timestamp::from_unix(1_700_000_000),
+        };
+        db.record_available_game(&game).unwrap();
+        // A later reading without a title keeps the known one.
+        game.title = None;
+        game.unlocked_keys.insert("ACH_B".to_owned());
+        db.record_available_game(&game).unwrap();
+        db.record_available_game(&AvailableGame {
+            location_id: dropped,
+            ..game.clone()
+        })
+        .unwrap();
+        let stored = db.available_games(kept).unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].title.as_deref(), Some("Spacewar"));
+        assert_eq!(stored[0].unlocked_keys, game.unlocked_keys);
+        assert_eq!(stored[0].last_played, game.last_played);
+        assert!(
+            db.record_available_game(&AvailableGame {
+                app_id: "0480".to_owned(),
+                ..game
+            })
+            .is_err()
+        );
+
+        db.retain_discovery_locations(&[kept]).unwrap();
+        assert!(db.available_games(dropped).unwrap().is_empty());
+        assert_eq!(db.available_games(kept).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn launched_games_join_the_library_once_without_sources() {
+        let mut db = Database::open_in_memory().unwrap();
+        assert!(db.add_launched_game("570").unwrap());
+        assert!(!db.add_launched_game("570").unwrap());
+        assert!(db.add_launched_game("0570").is_err());
+        let profiles = db.list_profiles().unwrap();
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].profile.app_id, "570");
+        assert!(profiles[0].profile.effective_sources().is_empty());
+        assert!(profiles[0].profile.matchers.is_empty());
+        assert_eq!(
+            db.metadata_due_app_ids(Timestamp::now(), 16).unwrap(),
+            ["570"]
+        );
     }
 
     #[test]
