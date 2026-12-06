@@ -1,3 +1,20 @@
+krotrek (0.2.1) unstable; urgency=medium
+
+  * Track official Steam achievements from the Steam client's stats folder,
+    and the playtime of Steam-launched games by AppID.
+  * Name and icon Steam-launched games from the local Steam install, in the
+    Library and in launch notifications.
+  * Suggest installed Steam clients (native, Flatpak, Snap) as discovery
+    locations, so hidden folders such as ~/.var no longer need picking.
+  * Use KDE's native file dialogs, which can show hidden folders.
+  * Review many available Steam games in a dialog with search and sorting.
+  * Rework the UI: poster library, backdrop game page and reworked pages.
+  * Fix the daemon hanging when a game with no icons to fetch was opened.
+  * Fix a metadata error for games without achievements and a wrong
+    "history was imported" banner.
+
+ -- budsft <maintainers@krotrek.invalid>  Sun, 06 Dec 2026 13:22:42 -0700
+
 krotrek (0.2.0) unstable; urgency=medium
 
   * Add play history transfer: export sessions and achievement unlocks to a
