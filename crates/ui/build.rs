@@ -12,7 +12,11 @@ fn main() {
             .qml_file("qml/pages/SettingsPage.qml")
             .qml_file("qml/pages/TransferPage.qml")
             .qml_file("qml/pages/DiagnosticsPage.qml")
-            .qml_file("qml/pages/DirectoryPage.qml"),
+            .qml_file("qml/pages/DirectoryPage.qml")
+            .qml_file("qml/pages/PageHeader.qml")
+            .qml_file("qml/pages/SectionCard.qml")
+            .qml_file("qml/pages/StatBlock.qml")
+            .qml_file("qml/pages/StatusPill.qml"),
     )
     .include_dir("src")
     .qrc("qml/assets.qrc")

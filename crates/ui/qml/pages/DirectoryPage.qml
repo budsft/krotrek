@@ -8,6 +8,10 @@ import org.kde.kirigami as Kirigami
 Kirigami.ScrollablePage {
     id: page
     title: qsTr("Directory")
+    leftPadding: Kirigami.Units.gridUnit * 1.5
+    rightPadding: Kirigami.Units.gridUnit * 1.5
+    topPadding: Kirigami.Units.gridUnit * 1.5
+    bottomPadding: Kirigami.Units.gridUnit * 1.5
 
     readonly property var knownDirectories: [
         {
@@ -42,48 +46,34 @@ Kirigami.ScrollablePage {
     ]
 
     ColumnLayout {
+        id: content
         width: page.availableWidth
-        spacing: Kirigami.Units.largeSpacing
+        spacing: Kirigami.Units.gridUnit
 
-        Kirigami.Heading {
-            text: qsTr("Known achievement runtime paths")
-            level: 2
+        PageHeader {
+            eyebrow: qsTr("Reference")
+            title: qsTr("Directory")
+            description: qsTr("Known achievement file layouts supported by Krotrek. PREFIX is the Wine/Proton prefix, <USER> is its Windows user, and <APPID> is the Steam AppID. <ACCOUNT> is the Steam account ID; Steam games are read from the Steam client's own folder, not from a prefix. These paths are shown whether or not they exist on disk.")
         }
-        Controls.Label {
+
+        GridLayout {
             Layout.fillWidth: true
-            wrapMode: Text.WordWrap
-            textFormat: Text.PlainText
-            text: qsTr("Known layouts supported by Krotrek. PREFIX is the Wine/Proton prefix, <USER> is its Windows user, and <APPID> is the Steam AppID. <ACCOUNT> is the Steam account ID; Steam games are read from the Steam client's own folder, not from a prefix. These paths are shown whether or not they exist on disk.")
-            color: Kirigami.Theme.disabledTextColor
-        }
+            columns: content.width >= 860 ? 2 : 1
+            columnSpacing: Kirigami.Units.gridUnit
+            rowSpacing: Kirigami.Units.gridUnit
 
-        Repeater {
-            model: page.knownDirectories
-            delegate: ColumnLayout {
-                id: emulator
-                required property var modelData
-                Layout.fillWidth: true
-                spacing: Kirigami.Units.smallSpacing
-
-                Kirigami.Heading {
-                    text: emulator.modelData.name
-                    level: 3
-                }
-                Repeater {
-                    model: emulator.modelData.paths
-                    delegate: RowLayout {
-                        id: pathRow
-                        required property string modelData
-                        Layout.fillWidth: true
-                        spacing: Kirigami.Units.smallSpacing
-
-                        Controls.Label {
-                            text: qsTr("DIR")
-                            font.bold: true
-                            color: Kirigami.Theme.positiveTextColor
-                            Layout.alignment: Qt.AlignTop
-                        }
-                        Controls.TextArea {
+            Repeater {
+                model: page.knownDirectories
+                delegate: SectionCard {
+                    id: emulator
+                    required property var modelData
+                    heading: modelData.name
+                    symbol: "folder"
+                    Repeater {
+                        model: emulator.modelData.paths
+                        delegate: Controls.TextArea {
+                            id: pathRow
+                            required property string modelData
                             Layout.fillWidth: true
                             text: pathRow.modelData
                             textFormat: TextEdit.PlainText
@@ -91,8 +81,13 @@ Kirigami.ScrollablePage {
                             selectByMouse: true
                             wrapMode: TextEdit.WrapAnywhere
                             font.family: "monospace"
-                            padding: 0
-                            background: null
+                            font.pixelSize: 11
+                            color: Kirigami.Theme.disabledTextColor
+                            padding: 10
+                            background: Rectangle {
+                                radius: 8
+                                color: Kirigami.Theme.backgroundColor
+                            }
                             Accessible.name: qsTr("%1 runtime path").arg(emulator.modelData.name)
                         }
                     }

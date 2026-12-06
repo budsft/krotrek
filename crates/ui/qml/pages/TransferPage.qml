@@ -23,7 +23,13 @@ Kirigami.Page {
     property bool includeUnlocks: true
     property var importPreview: ({})
     property string importPath: ""
+    // One session row's height, measured from the first row.
+    property real rowHeight: Kirigami.Units.gridUnit * 2.75
     title: qsTr("Transfer")
+    leftPadding: Kirigami.Units.gridUnit * 1.5
+    rightPadding: Kirigami.Units.gridUnit * 1.5
+    topPadding: Kirigami.Units.gridUnit * 1.5
+    bottomPadding: Kirigami.Units.gridUnit * 1.5
 
     function parse(value, fallback) {
         try { return value && value.length > 0 ? JSON.parse(value) : fallback }
@@ -200,210 +206,291 @@ Kirigami.Page {
         onAccepted: page.previewImport(page.localPath(selectedFile))
     }
 
-    ColumnLayout {
+    // The session list takes the first screen; the page heading and Import
+    // sit below it. The page scrolls only when the window is too short to
+    // show about four sessions.
+    Flickable {
+        id: scroller
         anchors.fill: parent
-        spacing: Kirigami.Units.smallSpacing
+        contentWidth: width
+        contentHeight: content.height
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        Controls.ScrollBar.vertical: Controls.ScrollBar { id: pageScrollBar }
 
-        Kirigami.InlineMessage {
-            Layout.fillWidth: true
-            visible: page.client && page.client.error_message.length > 0
-            text: page.client ? page.client.error_message : ""
-            type: Kirigami.MessageType.Error
-        }
-        Kirigami.InlineMessage {
-            Layout.fillWidth: true
-            visible: page.client && page.client.transfer_message.length > 0
-            text: page.client ? page.client.transfer_message : ""
-            type: Kirigami.MessageType.Positive
-            showCloseButton: true
-            onVisibleChanged: if (!visible && page.client) page.client.transfer_message = ""
-        }
-        Controls.Label {
-            Layout.fillWidth: true
-            wrapMode: Text.WordWrap
-            text: qsTr("Move play sessions and achievement unlocks to Krotrek on another system. Importing never duplicates a session, and games that are not installed there are still added to its Library.")
-            color: Kirigami.Theme.disabledTextColor
-        }
+        ColumnLayout {
+            id: content
+            width: scroller.width - (pageScrollBar.visible ? pageScrollBar.width + 4 : 0)
+            height: Math.max(scroller.height, implicitHeight)
+            spacing: Kirigami.Units.gridUnit
 
-        // A compact filter bar: each picker is only as wide as its widest
-        // entry (long game titles are elided), and the date fields appear
-        // only for a custom range.
-        Flow {
-            Layout.fillWidth: true
-            spacing: Kirigami.Units.smallSpacing
-
-            Kirigami.Icon {
-                source: "view-filter"
-                width: Kirigami.Units.iconSizes.smallMedium
-                height: gamePicker.height
-                Accessible.ignored: true
-            }
-            Controls.ComboBox {
-                id: gamePicker
-                width: Math.min(Math.max(implicitWidth, 160), 300)
-                implicitContentWidthPolicy: Controls.ComboBox.WidestText
-                model: page.gameOptions()
-                textRole: "text"
-                valueRole: "value"
-                currentIndex: Math.max(0, indexOfValue(page.gameFilter))
-                Accessible.name: qsTr("Game")
-                onActivated: {
-                    page.gameFilter = currentValue
-                    page.applyFilters()
-                }
-            }
-
-            Controls.ComboBox {
-                id: rangePicker
-                implicitContentWidthPolicy: Controls.ComboBox.WidestText
-                model: [qsTr("Not yet exported"), qsTr("Last 7 days"), qsTr("Last 30 days"),
-                    qsTr("Date range"), qsTr("All")]
-                currentIndex: page.rangeMode
-                Accessible.name: qsTr("Sessions to list")
-                onActivated: {
-                    page.rangeMode = currentIndex
-                    page.applyFilters()
-                }
-            }
-            Controls.TextField {
-                id: fromField
-                visible: page.rangeMode === 3
-                width: 140
-                placeholderText: qsTr("From YYYY-MM-DD")
-                Accessible.name: qsTr("From date")
-                validator: RegularExpressionValidator { regularExpression: /^$|^\d{0,4}(-\d{0,2}(-\d{0,2})?)?$/ }
-                onTextChanged: page.applyFilters()
-            }
-            Controls.TextField {
-                id: toField
-                visible: page.rangeMode === 3
-                width: 140
-                placeholderText: qsTr("To YYYY-MM-DD")
-                Accessible.name: qsTr("To date")
-                validator: RegularExpressionValidator { regularExpression: /^$|^\d{0,4}(-\d{0,2}(-\d{0,2})?)?$/ }
-                onTextChanged: page.applyFilters()
-            }
-        }
-        Flow {
-            Layout.fillWidth: true
-            spacing: Kirigami.Units.largeSpacing
-            Controls.CheckBox {
-                text: qsTr("Include sessions imported from other machines")
-                checked: page.includeImported
-                onToggled: {
-                    page.includeImported = checked
-                    page.applyFilters()
-                }
-            }
-            Controls.CheckBox {
-                text: qsTr("Include achievement unlocks")
-                checked: page.includeUnlocks
-                onToggled: page.includeUnlocks = checked
-            }
-        }
-
-        Kirigami.Separator { Layout.fillWidth: true }
-
-        Controls.Label {
-            visible: page.filtered.length === 0
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            wrapMode: Text.WordWrap
-            verticalAlignment: Text.AlignTop
-            text: page.sessions.length === 0
-                ? qsTr("No finished play sessions yet.")
-                : (page.rangeMode === 0
-                    ? qsTr("Every session matching these filters has been exported. Choose All or a date range to export again.")
-                    : qsTr("No sessions match these filters."))
-            color: Kirigami.Theme.disabledTextColor
-        }
-        ListView {
-            id: sessionList
-            visible: page.filtered.length > 0
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            clip: true
-            model: page.filtered
-            Controls.ScrollBar.vertical: Controls.ScrollBar {}
-            delegate: Controls.ItemDelegate {
-                id: row
-                required property var modelData
-                width: sessionList.width
-                padding: Kirigami.Units.smallSpacing
-                onClicked: page.setChecked(modelData.session_id, !rowCheck.checked)
-                contentItem: RowLayout {
-                    spacing: Kirigami.Units.largeSpacing
-                    Controls.CheckBox {
-                        id: rowCheck
-                        checked: page.checkedIds[row.modelData.session_id] === true
-                        Accessible.name: qsTr("Export %1 session").arg(row.modelData.title)
-                        onToggled: page.setChecked(row.modelData.session_id, checked)
-                    }
-                    Controls.Label {
-                        Layout.fillWidth: true
-                        text: row.modelData.title
-                        elide: Text.ElideRight
-                    }
-                    Controls.Label {
-                        text: page.startedText(row.modelData)
-                        color: Kirigami.Theme.disabledTextColor
-                    }
-                    Controls.Label {
-                        Layout.preferredWidth: 64
-                        horizontalAlignment: Text.AlignRight
-                        text: page.duration(row.modelData.duration_seconds)
-                    }
-                    Controls.Label {
-                        Layout.preferredWidth: 120
-                        text: page.badgeText(row.modelData)
-                        elide: Text.ElideRight
-                        font.pixelSize: 11
-                        color: Kirigami.Theme.disabledTextColor
-                    }
-                }
-            }
-        }
-
-        Kirigami.Separator { Layout.fillWidth: true }
-
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: Kirigami.Units.smallSpacing
-            Controls.Label {
+            Kirigami.InlineMessage {
                 Layout.fillWidth: true
-                readonly property int count: page.selectedSessions().length
-                text: qsTr("%n session(s) selected", "", count) + " · " + page.duration(page.selectedSeconds())
+                visible: page.client && page.client.error_message.length > 0
+                text: page.client ? page.client.error_message : ""
+                type: Kirigami.MessageType.Error
             }
-            Controls.Button {
-                text: qsTr("Select all")
-                enabled: page.filtered.length > 0
-                onClicked: page.setAll(true)
+            Kirigami.InlineMessage {
+                Layout.fillWidth: true
+                visible: page.client && page.client.transfer_message.length > 0
+                text: page.client ? page.client.transfer_message : ""
+                type: Kirigami.MessageType.Positive
+                showCloseButton: true
+                onVisibleChanged: if (!visible && page.client) page.client.transfer_message = ""
             }
-            Controls.Button {
-                text: qsTr("None")
-                enabled: page.selectedSessions().length > 0
-                onClicked: page.setAll(false)
+
+            Controls.Label {
+                text: qsTr("History")
+                font.pixelSize: 11
+                font.weight: Font.DemiBold
+                font.letterSpacing: 1.4
+                font.capitalization: Font.AllUppercase
+                color: Kirigami.Theme.disabledTextColor
             }
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: Kirigami.Units.smallSpacing
-            Item { Layout.fillWidth: true }
-            Controls.Button {
-                text: qsTr("Import file…")
-                icon.name: "document-import-symbolic"
-                enabled: !!page.client && page.client.connected
-                onClicked: importFileDialog.open()
+
+            Rectangle {
+                objectName: "transferCard"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.preferredHeight: cardColumn.implicitHeight + cardColumn.anchors.margins * 2
+                radius: 14
+                color: Kirigami.Theme.alternateBackgroundColor
+                border.color: Qt.alpha(Kirigami.Theme.textColor, 0.06)
+
+                ColumnLayout {
+                    id: cardColumn
+                    anchors.fill: parent
+                    anchors.margins: 18
+                    spacing: 10
+
+                    // A compact filter bar: each picker is only as wide as its widest
+                    // entry (long game titles are elided), and the date fields appear
+                    // only for a custom range.
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: Kirigami.Units.smallSpacing
+
+                        Kirigami.Icon {
+                            source: "view-filter"
+                            width: Kirigami.Units.iconSizes.smallMedium
+                            height: gamePicker.height
+                            Accessible.ignored: true
+                        }
+                        Controls.ComboBox {
+                            id: gamePicker
+                            width: Math.min(Math.max(implicitWidth, 160), 300)
+                            implicitContentWidthPolicy: Controls.ComboBox.WidestText
+                            model: page.gameOptions()
+                            textRole: "text"
+                            valueRole: "value"
+                            currentIndex: Math.max(0, indexOfValue(page.gameFilter))
+                            Accessible.name: qsTr("Game")
+                            onActivated: {
+                                page.gameFilter = currentValue
+                                page.applyFilters()
+                            }
+                        }
+
+                        Controls.ComboBox {
+                            id: rangePicker
+                            implicitContentWidthPolicy: Controls.ComboBox.WidestText
+                            model: [qsTr("Not yet exported"), qsTr("Last 7 days"), qsTr("Last 30 days"),
+                                qsTr("Date range"), qsTr("All")]
+                            currentIndex: page.rangeMode
+                            Accessible.name: qsTr("Sessions to list")
+                            onActivated: {
+                                page.rangeMode = currentIndex
+                                page.applyFilters()
+                            }
+                        }
+                        Controls.TextField {
+                            id: fromField
+                            visible: page.rangeMode === 3
+                            width: 140
+                            placeholderText: qsTr("From YYYY-MM-DD")
+                            Accessible.name: qsTr("From date")
+                            validator: RegularExpressionValidator { regularExpression: /^$|^\d{0,4}(-\d{0,2}(-\d{0,2})?)?$/ }
+                            onTextChanged: page.applyFilters()
+                        }
+                        Controls.TextField {
+                            id: toField
+                            visible: page.rangeMode === 3
+                            width: 140
+                            placeholderText: qsTr("To YYYY-MM-DD")
+                            Accessible.name: qsTr("To date")
+                            validator: RegularExpressionValidator { regularExpression: /^$|^\d{0,4}(-\d{0,2}(-\d{0,2})?)?$/ }
+                            onTextChanged: page.applyFilters()
+                        }
+                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: Kirigami.Units.largeSpacing
+                        Controls.CheckBox {
+                            text: qsTr("Include sessions imported from other machines")
+                            checked: page.includeImported
+                            onToggled: {
+                                page.includeImported = checked
+                                page.applyFilters()
+                            }
+                        }
+                        Controls.CheckBox {
+                            text: qsTr("Include achievement unlocks")
+                            checked: page.includeUnlocks
+                            onToggled: page.includeUnlocks = checked
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 1
+                        color: Qt.alpha(Kirigami.Theme.textColor, 0.08)
+                    }
+
+                    Controls.Label {
+                        visible: page.filtered.length === 0
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        wrapMode: Text.WordWrap
+                        verticalAlignment: Text.AlignTop
+                        text: page.sessions.length === 0
+                            ? qsTr("No finished play sessions yet.")
+                            : (page.rangeMode === 0
+                                ? qsTr("Every session matching these filters has been exported. Choose All or a date range to export again.")
+                                : qsTr("No sessions match these filters."))
+                        color: Kirigami.Theme.disabledTextColor
+                    }
+                    ListView {
+                        id: sessionList
+                        visible: page.filtered.length > 0
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        Layout.preferredHeight: page.rowHeight * 4
+                        clip: true
+                        spacing: 2
+                        model: page.filtered
+                        Controls.ScrollBar.vertical: Controls.ScrollBar { id: sessionScrollBar }
+                        delegate: Controls.ItemDelegate {
+                            id: row
+                            required property var modelData
+                            required property int index
+                            width: sessionList.width - (sessionScrollBar.visible ? sessionScrollBar.width + 4 : 0)
+                            padding: 6
+                            hoverEnabled: true
+                            onClicked: page.setChecked(modelData.session_id, !rowCheck.checked)
+                            onImplicitHeightChanged: if (index === 0) page.rowHeight = implicitHeight + sessionList.spacing
+                            Component.onCompleted: if (index === 0) page.rowHeight = implicitHeight + sessionList.spacing
+                            background: Rectangle {
+                                radius: 8
+                                color: row.hovered ? Qt.alpha(Kirigami.Theme.textColor, 0.05) : "transparent"
+                            }
+                            contentItem: RowLayout {
+                                spacing: Kirigami.Units.largeSpacing
+                                Controls.CheckBox {
+                                    id: rowCheck
+                                    checked: page.checkedIds[row.modelData.session_id] === true
+                                    Accessible.name: qsTr("Export %1 session").arg(row.modelData.title)
+                                    onToggled: page.setChecked(row.modelData.session_id, checked)
+                                }
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    spacing: 0
+                                    Controls.Label {
+                                        Layout.fillWidth: true
+                                        text: row.modelData.title
+                                        textFormat: Text.PlainText
+                                        elide: Text.ElideRight
+                                        font.weight: Font.DemiBold
+                                    }
+                                    Controls.Label {
+                                        Layout.fillWidth: true
+                                        text: page.startedText(row.modelData)
+                                        elide: Text.ElideRight
+                                        font.pixelSize: 11
+                                        color: Kirigami.Theme.disabledTextColor
+                                    }
+                                }
+                                Rectangle {
+                                    visible: page.badgeText(row.modelData).length > 0
+                                    Layout.maximumWidth: 140
+                                    implicitWidth: badgeLabel.implicitWidth + 16
+                                    implicitHeight: 20
+                                    radius: 10
+                                    color: Qt.alpha(Kirigami.Theme.textColor, 0.07)
+                                    Controls.Label {
+                                        id: badgeLabel
+                                        anchors.centerIn: parent
+                                        width: Math.min(implicitWidth, parent.width - 16)
+                                        text: page.badgeText(row.modelData)
+                                        textFormat: Text.PlainText
+                                        elide: Text.ElideRight
+                                        font.pixelSize: 10
+                                        color: Kirigami.Theme.disabledTextColor
+                                    }
+                                }
+                                Controls.Label {
+                                    Layout.preferredWidth: 64
+                                    horizontalAlignment: Text.AlignRight
+                                    text: page.duration(row.modelData.duration_seconds)
+                                    font.weight: Font.DemiBold
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 1
+                        color: Qt.alpha(Kirigami.Theme.textColor, 0.08)
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Kirigami.Units.smallSpacing
+                        StatBlock {
+                            small: true
+                            label: qsTr("Selected")
+                            value: qsTr("%n session(s)", "", page.selectedSessions().length)
+                            suffix: page.duration(page.selectedSeconds())
+                        }
+                        Item { Layout.fillWidth: true }
+                        Controls.Button {
+                            text: qsTr("Select all")
+                            flat: true
+                            enabled: page.filtered.length > 0
+                            onClicked: page.setAll(true)
+                        }
+                        Controls.Button {
+                            text: qsTr("None")
+                            flat: true
+                            enabled: page.selectedSessions().length > 0
+                            onClicked: page.setAll(false)
+                        }
+                        Controls.Button {
+                            text: qsTr("Export selected…")
+                            icon.name: "document-export-symbolic"
+                            highlighted: true
+                            enabled: !!page.client && page.client.connected
+                                && (page.selectedSessions().length > 0 || page.achievementAppIds().length > 0)
+                            onClicked: {
+                                let today = new Date().toISOString().slice(0, 10)
+                                exportDialog.selectedFile = exportDialog.currentFolder + "/krotrek-history-" + today + ".krotrek.json"
+                                exportDialog.open()
+                            }
+                        }
+                    }
+                }
             }
-            Controls.Button {
-                text: qsTr("Export selected…")
-                icon.name: "document-export-symbolic"
-                enabled: !!page.client && page.client.connected
-                    && (page.selectedSessions().length > 0 || page.achievementAppIds().length > 0)
-                onClicked: {
-                    let today = new Date().toISOString().slice(0, 10)
-                    exportDialog.selectedFile = exportDialog.currentFolder + "/krotrek-history-" + today + ".krotrek.json"
-                    exportDialog.open()
+
+            PageHeader {
+                Layout.topMargin: Kirigami.Units.smallSpacing
+                title: qsTr("Transfer")
+                description: qsTr("Move play sessions and achievement unlocks to Krotrek on another system. Importing never duplicates a session, and games that are not installed there are still added to its Library.")
+                Controls.Button {
+                    text: qsTr("Import file…")
+                    icon.name: "document-import-symbolic"
+                    enabled: !!page.client && page.client.connected
+                    onClicked: importFileDialog.open()
                 }
             }
         }

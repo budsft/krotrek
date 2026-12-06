@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls as Controls
 import QtQuick.Layouts
@@ -7,6 +8,10 @@ Kirigami.ScrollablePage {
     id: page
     property var client
     title: qsTr("Status & Diagnostics")
+    leftPadding: Kirigami.Units.gridUnit * 1.5
+    rightPadding: Kirigami.Units.gridUnit * 1.5
+    topPadding: Kirigami.Units.gridUnit * 1.5
+    bottomPadding: Kirigami.Units.gridUnit * 1.5
 
     function parsedStatus() {
         try { return client && client.status_json.length > 0 ? JSON.parse(client.status_json) : {} }
@@ -14,8 +19,12 @@ Kirigami.ScrollablePage {
     }
 
     ColumnLayout {
+        id: content
+        readonly property bool wide: width >= 860
+        readonly property bool connected: !!page.client && page.client.connected
+        readonly property bool paused: !!page.client && page.client.paused
         width: page.availableWidth
-        spacing: Kirigami.Units.largeSpacing
+        spacing: Kirigami.Units.gridUnit
 
         Kirigami.InlineMessage {
             Layout.fillWidth: true
@@ -24,111 +33,183 @@ Kirigami.ScrollablePage {
             type: Kirigami.MessageType.Error
         }
 
-        Kirigami.Heading { text: qsTr("Daemon status"); level: 2 }
-        Kirigami.FormLayout {
-            Layout.fillWidth: true
-            Controls.Label {
-                Kirigami.FormData.label: qsTr("Control bus:")
-                text: page.client && page.client.connected
-                    ? qsTr("Connected") : qsTr("Unavailable")
-            }
-            Controls.Label {
-                Kirigami.FormData.label: qsTr("Daemon:")
-                text: page.client && page.client.paused
-                    ? qsTr("Paused") : qsTr("Running")
-            }
-            Controls.Label {
-                Kirigami.FormData.label: qsTr("Process scanning:")
-                text: page.client && page.client.process_scanning
-                    ? qsTr("On") : qsTr("Off")
-            }
-            Controls.Label {
-                Kirigami.FormData.label: qsTr("Auto sync:")
-                text: page.client && page.client.auto_sync
-                    ? qsTr("On") : qsTr("Off")
-            }
-            Controls.Label {
-                Kirigami.FormData.label: qsTr("Queued sessions:")
-                text: page.client ? page.client.pending_sessions : 0
-            }
-            Controls.Label {
-                Kirigami.FormData.label: qsTr("Queued achievements:")
-                text: page.client ? page.client.pending_achievements : 0
-            }
-            Controls.Label {
-                Kirigami.FormData.label: qsTr("Queued catalogs:")
-                text: page.client ? page.client.pending_catalogs : 0
-            }
-            Controls.Label {
-                Kirigami.FormData.label: qsTr("Queued images:")
-                text: page.client ? page.client.pending_assets : 0
-            }
-            Controls.Label {
-                Kirigami.FormData.label: qsTr("Last sync error:")
-                text: page.client ? (page.client.last_sync_error || qsTr("None")) : qsTr("None")
-                elide: Text.ElideMiddle
-                Layout.fillWidth: true
-            }
-        }
-
-        RowLayout {
-            Layout.fillWidth: true
-            Controls.Button {
-                text: page.client && page.client.paused
-                    ? qsTr("Resume daemon") : qsTr("Pause daemon")
-                Controls.ToolTip.visible: hovered
-                Controls.ToolTip.text: qsTr("Pausing stops process, folder, and achievement scans, artwork fetches, and automatic sync. Buttons such as Sync now still work.")
-                icon.name: page.client && page.client.paused
-                    ? "media-playback-start" : "media-playback-pause"
-                onClicked: page.client.change_paused(!page.client.paused)
-            }
-            Controls.Button {
-                text: qsTr("Sync now")
+        PageHeader {
+            eyebrow: qsTr("Daemon")
+            title: qsTr("Status")
+            description: qsTr("What krotrekd is doing right now, and what is waiting to reach Krollect.")
+            Controls.ToolButton {
+                id: refreshButton
                 icon.name: "view-refresh"
-                enabled: page.client && page.client.connected
-                onClicked: page.client.sync_now()
-            }
-            Controls.Button {
-                text: qsTr("Rescan achievements")
-                icon.name: "document-reload"
-                enabled: page.client && page.client.connected
-                onClicked: page.client.rescan("")
-            }
-            Item { Layout.fillWidth: true }
-            Controls.Button {
                 text: qsTr("Refresh")
-                icon.name: "view-refresh"
+                display: Controls.AbstractButton.IconOnly
+                Controls.ToolTip.visible: hovered
+                Controls.ToolTip.text: text
                 onClicked: page.client.refresh()
             }
         }
 
-        Kirigami.Heading { text: qsTr("Raw daemon response"); level: 2 }
-        Controls.TextArea {
+        GridLayout {
             Layout.fillWidth: true
-            Layout.preferredHeight: 220
-            readOnly: true
-            selectByMouse: true
-            wrapMode: TextEdit.WrapAnywhere
-            text: page.client ? page.client.status_json : ""
-            font.family: "monospace"
-            Accessible.name: qsTr("Raw daemon status JSON")
+            columns: content.wide ? 2 : 1
+            columnSpacing: Kirigami.Units.gridUnit
+            rowSpacing: Kirigami.Units.gridUnit
+
+            SectionCard {
+                objectName: "daemonSection"
+                heading: qsTr("Daemon")
+                symbol: "system-run"
+                actions: [
+                    StatusPill {
+                        text: !content.connected ? qsTr("Unavailable")
+                            : (content.paused ? qsTr("Paused") : qsTr("Running"))
+                        tone: !content.connected ? Kirigami.Theme.negativeTextColor
+                            : (content.paused ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.positiveTextColor)
+                    }
+                ]
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: Kirigami.Units.gridUnit * 1.5
+                    StatBlock {
+                        label: qsTr("Control bus")
+                        value: content.connected ? qsTr("Connected") : qsTr("Unavailable")
+                        valueColor: content.connected ? Kirigami.Theme.textColor : Kirigami.Theme.negativeTextColor
+                    }
+                    StatBlock {
+                        label: qsTr("Process scanning")
+                        value: page.client && page.client.process_scanning ? qsTr("On") : qsTr("Off")
+                        valueColor: page.client && page.client.process_scanning
+                            ? Kirigami.Theme.textColor : Kirigami.Theme.neutralTextColor
+                    }
+                    StatBlock {
+                        label: qsTr("Auto sync")
+                        value: page.client && page.client.auto_sync ? qsTr("On") : qsTr("Off")
+                        valueColor: page.client && page.client.auto_sync
+                            ? Kirigami.Theme.textColor : Kirigami.Theme.neutralTextColor
+                    }
+                }
+                Flow {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 4
+                    spacing: Kirigami.Units.smallSpacing
+                    Controls.Button {
+                        text: content.paused ? qsTr("Resume daemon") : qsTr("Pause daemon")
+                        Controls.ToolTip.visible: hovered
+                        Controls.ToolTip.text: qsTr("Pausing stops process, folder, and achievement scans, artwork fetches, and automatic sync. Buttons such as Sync now still work.")
+                        icon.name: content.paused ? "media-playback-start" : "media-playback-pause"
+                        onClicked: page.client.change_paused(!page.client.paused)
+                    }
+                    Controls.Button {
+                        text: qsTr("Rescan achievements")
+                        icon.name: "document-reload"
+                        enabled: content.connected
+                        onClicked: page.client.rescan("")
+                    }
+                }
+            }
+
+            SectionCard {
+                objectName: "syncQueueSection"
+                heading: qsTr("Sync queue")
+                symbol: "folder-sync"
+                actions: [
+                    Controls.Button {
+                        text: qsTr("Sync now")
+                        icon.name: "view-refresh"
+                        enabled: content.connected
+                        onClicked: page.client.sync_now()
+                    }
+                ]
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: Kirigami.Units.gridUnit * 1.5
+                    Repeater {
+                        model: [
+                            {label: qsTr("Sessions"), value: page.client ? page.client.pending_sessions : 0},
+                            {label: qsTr("Achievements"), value: page.client ? page.client.pending_achievements : 0},
+                            {label: qsTr("Catalogs"), value: page.client ? page.client.pending_catalogs : 0},
+                            {label: qsTr("Images"), value: page.client ? page.client.pending_assets : 0}
+                        ]
+                        delegate: StatBlock {
+                            required property var modelData
+                            label: modelData.label
+                            value: String(modelData.value || 0)
+                            valueColor: modelData.value > 0 ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.textColor
+                        }
+                    }
+                }
+                Controls.Label {
+                    objectName: "lastSyncError"
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: page.client && page.client.last_sync_error
+                        ? qsTr("Last sync error: %1").arg(page.client.last_sync_error)
+                        : qsTr("No sync errors.")
+                    wrapMode: Text.WordWrap
+                    color: page.client && page.client.last_sync_error
+                        ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.disabledTextColor
+                }
+            }
         }
-        Kirigami.Heading { text: qsTr("Discovery diagnostics"); level: 2 }
-        Controls.TextArea {
-            Layout.fillWidth: true
-            Layout.preferredHeight: 220
-            readOnly: true
-            selectByMouse: true
-            wrapMode: TextEdit.WrapAnywhere
-            text: page.client ? page.client.discovery_settings_json : ""
-            font.family: "monospace"
-            Accessible.name: qsTr("Discovery settings and scan diagnostics JSON")
-        }
-        Controls.Label {
-            Layout.fillWidth: true
-            wrapMode: Text.WordWrap
-            text: qsTr("Diagnostics never include the bearer token. Include this status JSON and the daemon journal when reporting a problem; paths may reveal your local game layout.")
-            color: Kirigami.Theme.disabledTextColor
+
+        SectionCard {
+            id: diagnosticsCard
+            objectName: "diagnosticsSection"
+            property bool expanded: false
+            heading: qsTr("Diagnostics")
+            symbol: "code-context"
+            description: qsTr("Diagnostics never include the bearer token. Include the status JSON and the daemon journal when reporting a problem; paths may reveal your local game layout.")
+            actions: [
+                Controls.Button {
+                    text: diagnosticsCard.expanded ? qsTr("Hide raw data") : qsTr("Show raw data")
+                    icon.name: diagnosticsCard.expanded ? "arrow-up" : "arrow-down"
+                    flat: true
+                    onClicked: diagnosticsCard.expanded = !diagnosticsCard.expanded
+                }
+            ]
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: diagnosticsCard.expanded
+                spacing: 6
+                Controls.Label {
+                    text: qsTr("Daemon status")
+                    font.pixelSize: 10
+                    font.weight: Font.DemiBold
+                    font.letterSpacing: 1.3
+                    font.capitalization: Font.AllUppercase
+                    color: Kirigami.Theme.disabledTextColor
+                }
+                Controls.TextArea {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 180
+                    readOnly: true
+                    selectByMouse: true
+                    wrapMode: TextEdit.WrapAnywhere
+                    text: page.client ? page.client.status_json : ""
+                    font.family: "monospace"
+                    font.pixelSize: 11
+                    Accessible.name: qsTr("Raw daemon status JSON")
+                }
+                Controls.Label {
+                    Layout.topMargin: 6
+                    text: qsTr("Discovery")
+                    font.pixelSize: 10
+                    font.weight: Font.DemiBold
+                    font.letterSpacing: 1.3
+                    font.capitalization: Font.AllUppercase
+                    color: Kirigami.Theme.disabledTextColor
+                }
+                Controls.TextArea {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 180
+                    readOnly: true
+                    selectByMouse: true
+                    wrapMode: TextEdit.WrapAnywhere
+                    text: page.client ? page.client.discovery_settings_json : ""
+                    font.family: "monospace"
+                    font.pixelSize: 11
+                    Accessible.name: qsTr("Discovery settings and scan diagnostics JSON")
+                }
+            }
         }
     }
 }
