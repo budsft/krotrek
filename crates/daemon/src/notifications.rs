@@ -1,5 +1,6 @@
 use anyhow::Result;
 use std::collections::HashMap;
+use std::path::Path;
 use zbus::{Connection, Proxy};
 use zbus::{OwnedVariant, Str};
 
@@ -96,8 +97,8 @@ impl Notifier {
 
     /// Notify once when process tracking transitions a configured game from
     /// stopped to running. SessionTracker owns de-duplication across helper
-    /// processes and multiple instances.
-    pub async fn game_started(&self, game_name: &str) -> Result<u32> {
+    /// processes and multiple instances.  `icon` is the game's icon file.
+    pub async fn game_started(&self, game_name: &str, icon: Option<&Path>) -> Result<u32> {
         let proxy = Proxy::new(
             &self.connection,
             NOTIFICATIONS_DESTINATION,
@@ -113,7 +114,8 @@ impl Notifier {
                 &(
                     "Krotrek",
                     0u32,
-                    "io.github.budsft.krotrek",
+                    icon.and_then(Path::to_str)
+                        .unwrap_or("io.github.budsft.krotrek"),
                     format!("{game_name} started"),
                     "Krotrek is tracking this play session.",
                     actions,

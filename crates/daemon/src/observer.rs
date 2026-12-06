@@ -11,8 +11,8 @@ use anyhow::Result;
 use krotrek_core::Timestamp;
 use krotrek_core::tracking::{
     AchievementObservation as ParsedAchievementObservation, AchievementParser, ParseError,
-    ProcScanner, ProcessCandidate, SessionEvent, SessionTracker, parse_achievement_file,
-    parse_definition_file,
+    ProcScanner, ProcessCandidate, SessionEvent, SessionTracker, local_steam_game,
+    parse_achievement_file, parse_definition_file, steam_root_from_command_line,
 };
 use krotrek_core::{AchievementObservation, AchievementParserKind, SourceHealth, StoredProfile};
 use notify::{Config, RecommendedWatcher, RecursiveMode, Watcher};
@@ -35,6 +35,8 @@ pub struct Observer {
     trackers: BTreeMap<Uuid, SessionTracker>,
     files: AchievementWatcher,
     last_checkpoint: Instant,
+    /// Steam-launched games already looked up in the local Steam client.
+    steam_lookups: HashSet<String>,
 }
 
 impl Observer {
@@ -52,6 +54,7 @@ impl Observer {
             trackers: BTreeMap::new(),
             files: AchievementWatcher::new(),
             last_checkpoint: Instant::now(),
+            steam_lookups: HashSet::new(),
         }
     }
 
@@ -113,10 +116,11 @@ impl Observer {
         }
     }
 
-    /// Add Steam-launched games that are not in the Library yet.  Returns
-    /// whether any was added.
+    /// Add Steam-launched games that are not in the Library yet, named from
+    /// the local Steam client, and give launched games without an icon
+    /// Steam's.  Returns whether any game was added.
     fn add_launched_games(
-        &self,
+        &mut self,
         processes: &[ProcessCandidate],
         profiles: &[StoredProfile],
         ignored: &HashSet<String>,
@@ -128,23 +132,42 @@ impl Observer {
         let launched = processes
             .iter()
             .filter_map(|candidate| candidate.steam_app_id.as_deref())
-            .filter(|app_id| !known.contains(app_id) && !ignored.contains(*app_id))
+            .filter(|app_id| !ignored.contains(*app_id))
             .collect::<BTreeSet<_>>();
         let mut added = false;
         for app_id in launched {
-            let result = match self.state.database().lock() {
-                Ok(mut database) => database.add_launched_game(app_id),
-                Err(_) => return added,
-            };
-            match result {
-                Ok(true) => {
-                    info!(app_id, "added Steam-launched game to the Library");
-                    added = true;
+            let is_new = !known.contains(app_id);
+            // Known games are looked up once per run, for their icon.
+            if !self.steam_lookups.insert(app_id.to_owned()) && !is_new {
+                continue;
+            }
+            let local = processes
+                .iter()
+                .filter(|candidate| candidate.steam_app_id.as_deref() == Some(app_id))
+                .find_map(|candidate| steam_root_from_command_line(&candidate.command_line))
+                .map(|root| local_steam_game(&root, app_id))
+                .unwrap_or_default();
+            if is_new {
+                let result = match self.state.database().lock() {
+                    Ok(mut database) => database.add_launched_game(app_id, local.title.as_deref()),
+                    Err(_) => return added,
+                };
+                match result {
+                    Ok(true) => {
+                        info!(app_id, title = ?local.title, "added Steam-launched game to the Library");
+                        added = true;
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        warn!(error = %error, app_id, "could not add Steam-launched game");
+                    }
                 }
-                Ok(false) => {}
-                Err(error) => {
-                    warn!(error = %error, app_id, "could not add Steam-launched game");
-                }
+            }
+            if let Some(icon) = &local.icon
+                && self.state.game_icon_path(app_id).is_none()
+                && let Err(error) = self.state.save_steam_icon(app_id, icon)
+            {
+                warn!(%error, app_id, "could not keep the Steam icon");
             }
         }
         if added {
@@ -860,37 +883,70 @@ mod tests {
     #[tokio::test]
     async fn steam_launched_games_join_the_library_unless_ignored() {
         let fixture = crate::test_support::Fixture::new().await;
-        let observer = Observer::new(fixture.state.clone());
-        let process = |pid: u32, steam_app_id: Option<&str>| ProcessCandidate {
+        let mut observer = Observer::new(fixture.state.clone());
+        // The local Steam client: its reaper, a manifest naming 480, and
+        // the icon it cached for 480.
+        let steam = fixture.root.path().join("Steam");
+        std::fs::create_dir_all(steam.join("steamrt64")).unwrap();
+        std::fs::create_dir_all(steam.join("steamapps")).unwrap();
+        std::fs::write(
+            steam.join("steamapps/appmanifest_480.acf"),
+            "\"AppState\" { \"appid\" \"480\" \"name\" \"Spacewar\" }",
+        )
+        .unwrap();
+        let cache = steam.join("appcache/librarycache/480");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(
+            cache.join("59b07284b33b50896e1f107501d56db5daa166dd.jpg"),
+            b"\xff\xd8\xff\xe0icon",
+        )
+        .unwrap();
+        let process = |pid: u32, command: &str, steam_app_id: Option<&str>| ProcessCandidate {
             identity: krotrek_core::tracking::ProcessIdentity {
                 boot_id: "boot".into(),
                 pid,
                 start_ticks: 1,
             },
-            host_executable_path: PathBuf::from("/games/game"),
-            executable_path: PathBuf::from("/games/game"),
+            host_executable_path: PathBuf::from(command),
+            executable_path: PathBuf::from(command),
             executable_name: "game".into(),
-            command_line: vec!["game".into()],
+            command_line: vec![command.into()],
             command_line_suffix: String::new(),
             wine_prefix: None,
             is_wine: false,
             steam_app_id: steam_app_id.map(Into::into),
         };
+        let reaper = steam.join("steamrt64/reaper").display().to_string();
         let processes = [
-            process(1, Some("480")),
-            process(2, Some("480")),
-            process(3, Some("570")),
-            process(4, None),
+            process(1, &reaper, Some("480")),
+            process(2, "/games/game", Some("480")),
+            process(3, &reaper, Some("570")),
+            process(4, "/games/game", None),
         ];
         let ignored = HashSet::from(["570".to_owned()]);
         assert!(observer.add_launched_games(&processes, &[], &ignored));
         let profiles = fixture.state.profiles().unwrap();
-        let app_ids = profiles
+        let games = profiles
             .iter()
-            .map(|stored| stored.profile.app_id.as_str())
+            .map(|stored| {
+                (
+                    stored.profile.app_id.as_str(),
+                    stored.profile.display_name.as_str(),
+                )
+            })
             .collect::<Vec<_>>();
-        assert_eq!(app_ids, ["480"]);
+        assert_eq!(games, [("480", "Spacewar")]);
+        let icon = fixture.state.game_icon_path("480").unwrap();
+        assert!(icon.ends_with("480/artwork/steam_icon.jpg"));
+        assert_eq!(std::fs::read(&icon).unwrap(), b"\xff\xd8\xff\xe0icon");
         assert!(!observer.add_launched_games(&processes, &profiles, &ignored));
+
+        // A game already in the Library gets Steam's icon when it has none.
+        std::fs::remove_file(&icon).unwrap();
+        let mut restarted = Observer::new(fixture.state.clone());
+        assert!(!restarted.add_launched_games(&processes, &profiles, &ignored));
+        assert_eq!(fixture.state.game_icon_path("480"), Some(icon));
+        assert_eq!(fixture.state.profiles().unwrap().len(), 1);
     }
 
     #[test]

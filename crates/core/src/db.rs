@@ -1429,7 +1429,13 @@ impl Database {
     /// Add a game the Steam client launched to the Library, with no sources
     /// or matchers; it is tracked by AppID.  Returns false when the AppID is
     /// already in the Library.
-    pub fn add_launched_game(&mut self, app_id: &str) -> Result<bool, DatabaseError> {
+    /// Add a game the Steam client launched.  Without a local `title` it is
+    /// named `Steam <appid>` until its metadata arrives.
+    pub fn add_launched_game(
+        &mut self,
+        app_id: &str,
+        title: Option<&str>,
+    ) -> Result<bool, DatabaseError> {
         crate::models::canonical_steam_app_id(app_id)
             .map_err(|error| DatabaseError::Profile(error.to_string()))?;
         let now = Timestamp::now().to_rfc3339();
@@ -1443,7 +1449,10 @@ impl Database {
             params![
                 Uuid::new_v4().to_string(),
                 app_id,
-                format!("Steam {app_id}"),
+                title
+                    .map(str::trim)
+                    .filter(|title| !title.is_empty())
+                    .map_or_else(|| format!("Steam {app_id}"), ToOwned::to_owned),
                 AchievementParserKind::GoldbergJson.as_str(),
                 now,
             ],
@@ -2327,6 +2336,17 @@ impl Database {
             )?
             .map(|value| value.parse().map_err(DatabaseError::Profile))
             .transpose()?;
+        // Achievements without a source of their own can only be imported.
+        let imported_only: bool = self.conn.query_row(
+            "SELECT NOT EXISTS (SELECT 1 FROM completed_sessions
+                                 WHERE profile_id = ?1 AND origin_instance_id IS NULL)
+                AND NOT EXISTS (SELECT 1 FROM active_sessions WHERE profile_id = ?1)
+                AND (EXISTS (SELECT 1 FROM completed_sessions
+                              WHERE profile_id = ?1 AND origin_instance_id IS NOT NULL)
+                     OR EXISTS (SELECT 1 FROM achievement_observations WHERE profile_id = ?1))",
+            [profile_id.to_string()],
+            |row| row.get(0),
+        )?;
         Ok(Some(LibraryGameDetail {
             summary,
             profile: stored.profile,
@@ -2345,6 +2365,7 @@ impl Database {
             sync_state,
             sync_next_attempt_at,
             sync_error,
+            imported_only,
         }))
     }
 
@@ -4128,17 +4149,35 @@ mod tests {
     #[test]
     fn launched_games_join_the_library_once_without_sources() {
         let mut db = Database::open_in_memory().unwrap();
-        assert!(db.add_launched_game("570").unwrap());
-        assert!(!db.add_launched_game("570").unwrap());
-        assert!(db.add_launched_game("0570").is_err());
+        assert!(db.add_launched_game("570", None).unwrap());
+        assert!(!db.add_launched_game("570", Some("Dota 2")).unwrap());
+        assert!(db.add_launched_game("0570", None).is_err());
+        assert!(db.add_launched_game("480", Some(" Spacewar ")).unwrap());
         let profiles = db.list_profiles().unwrap();
-        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles.len(), 2);
+        let names = profiles
+            .iter()
+            .map(|stored| {
+                (
+                    stored.profile.app_id.as_str(),
+                    stored.profile.display_name.as_str(),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(
+            names,
+            BTreeMap::from([("480", "Spacewar"), ("570", "Steam 570")])
+        );
+        let profiles = profiles
+            .into_iter()
+            .filter(|stored| stored.profile.app_id == "570")
+            .collect::<Vec<_>>();
         assert_eq!(profiles[0].profile.app_id, "570");
         assert!(profiles[0].profile.effective_sources().is_empty());
         assert!(profiles[0].profile.matchers.is_empty());
         assert_eq!(
             db.metadata_due_app_ids(Timestamp::now(), 16).unwrap(),
-            ["570"]
+            ["480", "570"]
         );
     }
 
@@ -5021,6 +5060,51 @@ mod tests {
                 .profile
                 .effective_sources()
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn only_games_with_nothing_but_imported_history_are_marked_imported() {
+        let (source, _, sessions) = exporting_database();
+        let source_id = source.list_profiles().unwrap()[0].profile.id;
+        // Local history, though there is no achievement source.
+        assert!(
+            !source
+                .library_detail(source_id)
+                .unwrap()
+                .unwrap()
+                .imported_only
+        );
+
+        let mut target = Database::open_in_memory().unwrap();
+        target
+            .import_sessions(&export_all(&source, &sessions), false)
+            .unwrap();
+        let id = target.list_profiles().unwrap()[0].profile.id;
+        assert!(target.library_detail(id).unwrap().unwrap().imported_only);
+
+        // Played here: running, then finished.
+        let active = target.begin_session(id, "480", Timestamp::now()).unwrap();
+        assert!(!target.library_detail(id).unwrap().unwrap().imported_only);
+        target
+            .close_session(active.session_id, 60, Timestamp::now())
+            .unwrap();
+        assert!(!target.library_detail(id).unwrap().unwrap().imported_only);
+
+        // A Steam-launched game with nothing recorded yet.
+        target.add_launched_game("570", None).unwrap();
+        let launched = target
+            .list_profiles()
+            .unwrap()
+            .into_iter()
+            .find(|stored| stored.profile.app_id == "570")
+            .unwrap();
+        assert!(
+            !target
+                .library_detail(launched.profile.id)
+                .unwrap()
+                .unwrap()
+                .imported_only
         );
     }
 

@@ -414,6 +414,128 @@ pub(crate) fn most_recent_account_id(login_users: &str) -> Option<u64> {
     })
 }
 
+/// Largest Steam library cache icon Krotrek copies.  Steam's are a few KiB.
+const MAX_STEAM_ICON_BYTES: usize = 512 * 1024;
+
+/// A game's name and icon as the local Steam client stores them, available
+/// offline from the moment Steam launches it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LocalSteamGame {
+    pub title: Option<String>,
+    pub icon: Option<SteamIcon>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SteamIcon {
+    pub bytes: Vec<u8>,
+    /// `jpg` or `png`, from the file's signature.
+    pub extension: &'static str,
+}
+
+/// The Steam client's install directory, read from the `reaper` process that
+/// Steam starts every game under: `<root>/steamrt64/reaper` (or
+/// `ubuntu12_32/reaper` on older clients).  Flatpak and Snap Steam use real
+/// host paths here too.
+pub fn steam_root_from_command_line(command_line: &[String]) -> Option<PathBuf> {
+    let reaper = Path::new(command_line.first()?);
+    if !reaper.is_absolute() || reaper.file_name()? != "reaper" {
+        return None;
+    }
+    let root = reaper.parent()?.parent()?;
+    root.join("steamapps").is_dir().then(|| root.to_path_buf())
+}
+
+/// Read a game's name from its `appmanifest` in any Steam library, and its
+/// icon from the client's library cache.  Missing or unreadable pieces are
+/// left out.
+pub fn local_steam_game(steam_root: &Path, app_id: &str) -> LocalSteamGame {
+    if decimal(app_id).is_none_or(|id| id == 0) {
+        return LocalSteamGame::default();
+    }
+    let title = steam_libraries(steam_root).iter().find_map(|library| {
+        let manifest = library
+            .join("steamapps")
+            .join(format!("appmanifest_{app_id}.acf"));
+        manifest_name(&read_vdf_text(&manifest)?)
+    });
+    LocalSteamGame {
+        title,
+        icon: steam_icon(steam_root, app_id),
+    }
+}
+
+fn read_vdf_text(path: &Path) -> Option<String> {
+    String::from_utf8(super::achievements::read_bounded_regular_bytes(path).ok()?).ok()
+}
+
+/// The client's own library followed by those in `libraryfolders.vdf`.
+fn steam_libraries(steam_root: &Path) -> Vec<PathBuf> {
+    let mut libraries = vec![steam_root.to_path_buf()];
+    let folders = read_vdf_text(&steam_root.join("steamapps/libraryfolders.vdf"))
+        .and_then(|text| {
+            let mut tokens = vdf_tokens(&text)?.into_iter();
+            vdf_entries(&mut tokens, 0)
+        })
+        .unwrap_or_default();
+    if let Some(VdfValue::Section(entries)) = vdf_child(&folders, "libraryfolders") {
+        for (_, value) in entries {
+            if let VdfValue::Section(fields) = value
+                && let Some(VdfValue::Text(path)) = vdf_child(fields, "path")
+            {
+                let path = PathBuf::from(path);
+                if path.is_absolute() && !libraries.contains(&path) {
+                    libraries.push(path);
+                }
+            }
+        }
+    }
+    libraries
+}
+
+/// `"AppState" { "name" "..." }` from an `appmanifest_<appid>.acf`.
+fn manifest_name(manifest: &str) -> Option<String> {
+    let mut tokens = vdf_tokens(manifest)?.into_iter();
+    let root = vdf_entries(&mut tokens, 0)?;
+    let VdfValue::Section(state) = vdf_child(&root, "AppState")? else {
+        return None;
+    };
+    let VdfValue::Text(name) = vdf_child(state, "name")? else {
+        return None;
+    };
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// Current clients keep the icon as `librarycache/<appid>/<sha1>.jpg` beside
+/// named artwork such as `logo.png`; older ones as
+/// `librarycache/<appid>_icon.jpg`.
+fn steam_icon(steam_root: &Path, app_id: &str) -> Option<SteamIcon> {
+    let cache = steam_root.join("appcache/librarycache");
+    let mut candidates = std::fs::read_dir(cache.join(app_id))
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| {
+            path.file_stem()
+                .and_then(|stem| stem.to_str())
+                .is_some_and(|stem| stem.len() == 40 && stem.bytes().all(|b| b.is_ascii_hexdigit()))
+        })
+        .collect::<Vec<_>>();
+    candidates.sort();
+    candidates.push(cache.join(format!("{app_id}_icon.jpg")));
+    candidates.iter().find_map(|path| {
+        let bytes = super::achievements::read_bounded_regular_bytes(path).ok()?;
+        let extension = if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+            "jpg"
+        } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            "png"
+        } else {
+            return None;
+        };
+        (bytes.len() <= MAX_STEAM_ICON_BYTES).then_some(SteamIcon { bytes, extension })
+    })
+}
+
 enum VdfToken {
     Text(String),
     Open,
@@ -791,5 +913,65 @@ mod tests {
         assert_eq!(most_recent_account_id(vdf), Some(10));
         assert_eq!(most_recent_account_id("\"users\" { \"1\" {"), None);
         assert_eq!(most_recent_account_id(""), None);
+    }
+
+    #[test]
+    fn launched_game_name_and_icon_come_from_the_local_steam_client() {
+        use std::fs;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Steam");
+        let library = dir.path().join("games");
+        fs::create_dir_all(root.join("steamrt64")).unwrap();
+        fs::create_dir_all(root.join("steamapps")).unwrap();
+        fs::create_dir_all(library.join("steamapps")).unwrap();
+        fs::write(
+            root.join("steamapps/libraryfolders.vdf"),
+            format!(
+                "\"libraryfolders\"\n{{\n\t\"0\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t}}\n\t\"1\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t}}\n}}\n",
+                root.display(),
+                library.display()
+            ),
+        )
+        .unwrap();
+        fs::write(
+            library.join("steamapps/appmanifest_480.acf"),
+            "\"AppState\"\n{\n\t\"appid\"\t\t\"480\"\n\t\"name\"\t\t\"Spacewar\"\n}\n",
+        )
+        .unwrap();
+        let cache = root.join("appcache/librarycache");
+        fs::create_dir_all(cache.join("480")).unwrap();
+        fs::write(cache.join("480/logo.png"), b"\x89PNG\r\n\x1a\nlogo").unwrap();
+        fs::write(
+            cache.join("480/59b07284b33b50896e1f107501d56db5daa166dd.jpg"),
+            b"\xff\xd8\xff\xe0icon",
+        )
+        .unwrap();
+        fs::write(cache.join("570_icon.jpg"), b"\xff\xd8\xff\xe0old").unwrap();
+
+        let reaper = root.join("steamrt64/reaper").display().to_string();
+        let found = steam_root_from_command_line(&[reaper, "SteamLaunch".into()]).unwrap();
+        assert_eq!(found, root);
+        assert_eq!(
+            local_steam_game(&found, "480"),
+            LocalSteamGame {
+                title: Some("Spacewar".to_owned()),
+                icon: Some(SteamIcon {
+                    bytes: b"\xff\xd8\xff\xe0icon".to_vec(),
+                    extension: "jpg",
+                }),
+            }
+        );
+        // Not installed, but an older client cached its icon.
+        let legacy = local_steam_game(&found, "570");
+        assert_eq!(legacy.title, None);
+        assert_eq!(legacy.icon.unwrap().bytes, b"\xff\xd8\xff\xe0old");
+        assert_eq!(
+            local_steam_game(&found, "../480"),
+            LocalSteamGame::default()
+        );
+        assert_eq!(
+            steam_root_from_command_line(&["/usr/bin/game".into()]),
+            None
+        );
     }
 }
