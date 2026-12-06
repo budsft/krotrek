@@ -29,6 +29,6 @@ pub use session::{
     CompletedSession, OpenSessionCheckpoint, SessionEvent, SessionTracker, SessionTrackerState,
 };
 pub use steam::{
-    LocalSteamGame, SteamIcon, SteamSchema, SteamSchemaAchievement, local_steam_game,
-    read_steam_schema, steam_root_from_command_line,
+    LocalSteamGame, SteamIcon, SteamInstall, SteamSchema, SteamSchemaAchievement,
+    installed_steam_clients, local_steam_game, read_steam_schema, steam_root_from_command_line,
 };

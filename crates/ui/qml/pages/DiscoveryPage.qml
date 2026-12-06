@@ -52,6 +52,18 @@ Kirigami.ScrollablePage {
             if (locations[i].id === id) return locations[i]
         return null
     }
+    // Steam's stats only show new activity when scanned, so a detected
+    // Steam client is added with Auto scan.
+    function addSteamInstall(install) {
+        page.client.upsert_discovery_location(JSON.stringify({
+            "id": "00000000-0000-0000-0000-000000000000",
+            "label": install.label,
+            "path": install.stats_path,
+            "mode": "auto",
+            "ignored_app_ids": []
+        }))
+    }
+
     function reloadSettings() {
         if (!client) return
         settings = parse(client.discovery_settings_json,
@@ -831,6 +843,26 @@ Kirigami.ScrollablePage {
                     onClicked: page.openIntervalEditor("folder")
                 }
             ]
+
+            Repeater {
+                model: page.settings.steam_installs || []
+                delegate: Kirigami.InlineMessage {
+                    required property var modelData
+                    objectName: "steamInstallSuggestion"
+                    Layout.fillWidth: true
+                    visible: true
+                    type: Kirigami.MessageType.Information
+                    text: qsTr("%1 is installed but not a location yet. Add its achievement stats folder, %2?")
+                        .arg(modelData.label).arg(modelData.stats_path)
+                    actions: [
+                        Kirigami.Action {
+                            text: qsTr("Add")
+                            icon.name: "list-add"
+                            onTriggered: page.addSteamInstall(modelData)
+                        }
+                    ]
+                }
+            }
 
             GridLayout {
                 id: locationGrid

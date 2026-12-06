@@ -445,6 +445,52 @@ pub fn steam_root_from_command_line(command_line: &[String]) -> Option<PathBuf> 
     root.join("steamapps").is_dir().then(|| root.to_path_buf())
 }
 
+/// A Steam client installed for this user, found at a standard location.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct SteamInstall {
+    /// How Steam was installed: `Steam`, `Steam (Flatpak)` or `Steam (Snap)`.
+    pub label: &'static str,
+    /// Its `appcache/stats`, with symlinks resolved.
+    pub stats_path: PathBuf,
+}
+
+/// Steam clients at the standard places under `home`, each once even when
+/// several paths lead to it (`~/.steam/steam` usually links to
+/// `~/.local/share/Steam`).  `data_home` is `$XDG_DATA_HOME` when set.
+pub fn installed_steam_clients(home: &Path, data_home: Option<&Path>) -> Vec<SteamInstall> {
+    let data_home = data_home
+        .filter(|path| path.is_absolute())
+        .map_or_else(|| home.join(".local/share"), Path::to_path_buf);
+    let candidates = [
+        ("Steam", data_home.join("Steam")),
+        ("Steam", home.join(".local/share/Steam")),
+        ("Steam", home.join(".steam/steam")),
+        ("Steam", home.join(".steam/root")),
+        (
+            "Steam (Flatpak)",
+            home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"),
+        ),
+        (
+            "Steam (Flatpak)",
+            home.join(".var/app/com.valvesoftware.Steam/.steam/steam"),
+        ),
+        (
+            "Steam (Snap)",
+            home.join("snap/steam/common/.local/share/Steam"),
+        ),
+    ];
+    let mut installs: Vec<SteamInstall> = Vec::new();
+    for (label, root) in candidates {
+        let Ok(stats_path) = std::fs::canonicalize(root.join("appcache/stats")) else {
+            continue;
+        };
+        if stats_path.is_dir() && !installs.iter().any(|seen| seen.stats_path == stats_path) {
+            installs.push(SteamInstall { label, stats_path });
+        }
+    }
+    installs
+}
+
 /// Read a game's name from its `appmanifest` in any Steam library, and its
 /// icon from the client's library cache.  Missing or unreadable pieces are
 /// left out.
@@ -913,6 +959,37 @@ mod tests {
         assert_eq!(most_recent_account_id(vdf), Some(10));
         assert_eq!(most_recent_account_id("\"users\" { \"1\" {"), None);
         assert_eq!(most_recent_account_id(""), None);
+    }
+
+    #[test]
+    fn installed_steam_clients_are_found_once_each() {
+        use std::fs;
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let native = home.join(".local/share/Steam");
+        fs::create_dir_all(native.join("appcache/stats")).unwrap();
+        fs::create_dir_all(home.join(".steam")).unwrap();
+        std::os::unix::fs::symlink(&native, home.join(".steam/steam")).unwrap();
+        let flatpak = home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam");
+        fs::create_dir_all(flatpak.join("appcache/stats")).unwrap();
+        // A Snap folder without the client's stats is not an install.
+        fs::create_dir_all(home.join("snap/steam/common/.local/share/Steam")).unwrap();
+
+        let found = installed_steam_clients(home, None);
+        assert_eq!(
+            found,
+            [
+                SteamInstall {
+                    label: "Steam",
+                    stats_path: fs::canonicalize(native.join("appcache/stats")).unwrap(),
+                },
+                SteamInstall {
+                    label: "Steam (Flatpak)",
+                    stats_path: fs::canonicalize(flatpak.join("appcache/stats")).unwrap(),
+                },
+            ]
+        );
+        assert!(installed_steam_clients(&home.join("nobody"), None).is_empty());
     }
 
     #[test]

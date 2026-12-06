@@ -46,6 +46,9 @@ struct DiscoverySettingsView {
     available_games: Vec<AvailableGameView>,
     scans: Vec<DiscoveryScanStatus>,
     cleanup: Vec<serde_json::Value>,
+    /// Steam clients installed at standard places that no location covers,
+    /// offered as one-click locations.
+    steam_installs: Vec<krotrek_core::tracking::SteamInstall>,
 }
 
 impl DaemonState {
@@ -70,6 +73,17 @@ impl DaemonState {
             })
             .collect();
         let available_games = self.available_games_view(&config.discovery_locations)?;
+        let steam_installs = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|home| home.is_absolute())
+            .map(|home| {
+                let data_home = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+                uncovered_steam_installs(
+                    krotrek_core::tracking::installed_steam_clients(&home, data_home.as_deref()),
+                    &config.discovery_locations,
+                )
+            })
+            .unwrap_or_default();
         Ok(serde_json::to_string(&DiscoverySettingsView {
             locations: config.discovery_locations.clone(),
             auto_scan_interval_seconds: config.auto_scan_interval_seconds,
@@ -80,6 +94,7 @@ impl DaemonState {
             available_games,
             scans,
             cleanup,
+            steam_installs,
         })?)
     }
 
@@ -1247,6 +1262,25 @@ fn read_available_game(
     })
 }
 
+/// The installs whose `appcache/stats` no location points at or contains.
+fn uncovered_steam_installs(
+    installs: Vec<krotrek_core::tracking::SteamInstall>,
+    locations: &[DiscoveryLocation],
+) -> Vec<krotrek_core::tracking::SteamInstall> {
+    let covered = locations
+        .iter()
+        .map(|location| fs::canonicalize(&location.path).unwrap_or_else(|_| location.path.clone()))
+        .collect::<Vec<_>>();
+    installs
+        .into_iter()
+        .filter(|install| {
+            !covered
+                .iter()
+                .any(|path| install.stats_path.starts_with(path))
+        })
+        .collect()
+}
+
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path
         .parent()
@@ -1813,6 +1847,44 @@ mod tests {
             result = &mut scheduler => panic!("scheduler stopped: {result:?}"),
             () = test => {}
         }
+    }
+
+    #[test]
+    fn steam_installs_already_covered_by_a_location_are_not_offered() {
+        use krotrek_core::tracking::SteamInstall;
+        let home = tempdir().unwrap();
+        let native = home.path().join("native/appcache/stats");
+        let flatpak = home.path().join("flatpak/appcache/stats");
+        let snap = home.path().join("snap/appcache/stats");
+        for stats in [&native, &flatpak, &snap] {
+            fs::create_dir_all(stats).unwrap();
+        }
+        let installs = [
+            ("Steam", &native),
+            ("Steam (Flatpak)", &flatpak),
+            ("Steam (Snap)", &snap),
+        ]
+        .map(|(label, stats_path)| SteamInstall {
+            label,
+            stats_path: stats_path.clone(),
+        })
+        .to_vec();
+        let locations = [
+            // The stats folder itself, and a folder above another one.
+            DiscoveryLocation::new(&native),
+            DiscoveryLocation::new(home.path().join("flatpak")),
+            // Unrelated, and one that does not exist.
+            DiscoveryLocation::new(home.path().join("games")),
+            DiscoveryLocation::new(home.path().join("missing")),
+        ];
+        let offered = uncovered_steam_installs(installs, &locations);
+        assert_eq!(
+            offered
+                .iter()
+                .map(|install| install.label)
+                .collect::<Vec<_>>(),
+            ["Steam (Snap)"]
+        );
     }
 
     #[test]
