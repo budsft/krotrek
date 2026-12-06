@@ -15,13 +15,18 @@ Kirigami.ScrollablePage {
     readonly property var ignoredLaunchedGames: settings.ignored_launched_games || ({})
     // Steam games found but not imported, most recently played first.
     readonly property var availableGames: settings.available_games || []
-    property string availableFilter: ""
-    readonly property var filteredAvailableGames: availableGames.filter(function(game) {
-        var filter = availableFilter.trim().toLowerCase()
-        return filter.length === 0
-            || String(game.title || "").toLowerCase().indexOf(filter) >= 0
-            || String(game.app_id).indexOf(filter) >= 0
-    })
+    // The page shows this many; the rest are in the "Show all" dialog.
+    readonly property int availablePreviewCount: 5
+    property string availableSearch: ""
+    // 0: last played, 1: name, 2: achievement progress.
+    property int availableSort: 0
+    property var selectedAvailable: ({})
+    property bool confirmingAddAll: false
+    readonly property var shownAvailableGames: sortedAvailableGames(
+        availableGames, availableSearch, availableSort)
+    readonly property int selectedAvailableCount: availableGames.filter(function(game) {
+        return selectedAvailable[game.app_id] === true
+    }).length
     property var editingLocation: null
     property string selectedLocationId: ""
     property var selectedLocation: null
@@ -132,6 +137,51 @@ Kirigami.ScrollablePage {
         for (var locationId in byLocation)
             client.add_available_games(locationId, JSON.stringify(byLocation[locationId]))
     }
+    function availableTitle(game) {
+        return game.title || qsTr("Steam %1").arg(game.app_id)
+    }
+    function sortedAvailableGames(games, search, sort) {
+        var filter = search.trim().toLowerCase()
+        var shown = games.filter(function(game) {
+            return filter.length === 0
+                || availableTitle(game).toLowerCase().indexOf(filter) >= 0
+                || String(game.app_id).indexOf(filter) >= 0
+        })
+        var progress = function(game) {
+            return game.total_achievements > 0
+                ? game.unlocked_achievements / game.total_achievements : 0
+        }
+        if (sort === 1)
+            shown.sort(function(left, right) {
+                return availableTitle(left).localeCompare(availableTitle(right))
+            })
+        else if (sort === 2)
+            shown.sort(function(left, right) { return progress(right) - progress(left) })
+        // Otherwise keep the daemon's order, most recently played first.
+        return shown
+    }
+    function setAvailableSelected(games, selected) {
+        var next = Object.assign({}, selectedAvailable)
+        for (var i = 0; i < games.length; ++i) {
+            if (selected) next[games[i].app_id] = true
+            else delete next[games[i].app_id]
+        }
+        selectedAvailable = next
+    }
+    function addSelectedAvailableGames() {
+        var games = availableGames.filter(function(game) {
+            return selectedAvailable[game.app_id] === true
+        })
+        addAvailableGames(games)
+        setAvailableSelected(games, false)
+    }
+    function openAvailableGamesDialog() {
+        availableSearch = ""
+        availableSort = 0
+        selectedAvailable = ({})
+        confirmingAddAll = false
+        availableGamesDialog.open()
+    }
     function lastPlayedText(value) {
         var timestamp = Date.parse(value)
         if (isNaN(timestamp)) return qsTr("never played")
@@ -146,6 +196,48 @@ Kirigami.ScrollablePage {
         var timestamp = Date.parse(value)
         if (isNaN(timestamp)) return value
         return Qt.formatDateTime(new Date(timestamp), "yyyy-MM-dd hh:mm:ss AP")
+    }
+
+    component AvailableGameRow: RowLayout {
+        id: availableGameRow
+        property var game: ({})
+        property bool selectable: false
+        property bool selected: false
+        signal selectionToggled(bool selected)
+        spacing: Kirigami.Units.smallSpacing
+        Controls.CheckBox {
+            visible: availableGameRow.selectable
+            checked: availableGameRow.selected
+            Accessible.name: qsTr("Select %1").arg(page.availableTitle(availableGameRow.game))
+            onToggled: availableGameRow.selectionToggled(checked)
+        }
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            spacing: 0
+            Controls.Label {
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                text: page.availableTitle(availableGameRow.game)
+            }
+            Controls.Label {
+                Layout.fillWidth: true
+                elide: Text.ElideRight
+                text: qsTr("%1 / %2 achievements · %3")
+                    .arg(availableGameRow.game.unlocked_achievements)
+                    .arg(availableGameRow.game.total_achievements)
+                    .arg(page.lastPlayedText(availableGameRow.game.last_played))
+                color: Kirigami.Theme.neutralTextColor
+                font: Kirigami.Theme.smallFont
+            }
+        }
+        Controls.Button {
+            objectName: "addAvailableGameButton"
+            text: qsTr("Add")
+            icon.name: "list-add"
+            onClicked: page.addAvailableGames([availableGameRow.game])
+        }
     }
 
     component CompactDialog: Controls.Dialog {
@@ -253,6 +345,134 @@ Kirigami.ScrollablePage {
             page.editingLocation = null
         }
         onRejected: page.editingLocation = null
+    }
+
+    CompactDialog {
+        id: availableGamesDialog
+        objectName: "availableGamesDialog"
+        closeButtonObjectName: "availableGamesCloseButton"
+        parent: page.appWindow ? page.appWindow.contentItem : page
+        headingText: qsTr("Steam Games Not in the Library (%1)").arg(page.availableGames.length)
+        width: Math.max(1, Math.min(560, parent.width - 32))
+        height: Math.max(1, parent.height - 48)
+        x: Math.round((parent.width - width) / 2)
+        y: Math.round((parent.height - height) / 2)
+        focus: true
+        onOpened: availableSearchField.forceActiveFocus()
+        contentItem: ColumnLayout {
+            spacing: Kirigami.Units.smallSpacing
+            RowLayout {
+                Layout.fillWidth: true
+                Kirigami.SearchField {
+                    id: availableSearchField
+                    objectName: "availableGamesSearchField"
+                    Layout.fillWidth: true
+                    text: page.availableSearch
+                    onTextChanged: page.availableSearch = text
+                }
+                Controls.ComboBox {
+                    objectName: "availableGamesSortBox"
+                    Accessible.name: qsTr("Sort games")
+                    model: [qsTr("Last played"), qsTr("Name"), qsTr("Progress")]
+                    currentIndex: page.availableSort
+                    onActivated: function(index) { page.availableSort = index }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Controls.CheckBox {
+                    objectName: "selectAllShownAvailableGamesBox"
+                    text: qsTr("Select all shown")
+                    enabled: page.shownAvailableGames.length > 0
+                    checked: page.shownAvailableGames.length > 0
+                        && page.shownAvailableGames.every(function(game) {
+                            return page.selectedAvailable[game.app_id] === true
+                        })
+                    onToggled: page.setAvailableSelected(page.shownAvailableGames, checked)
+                }
+                Item { Layout.fillWidth: true }
+                Controls.Label {
+                    text: page.availableSearch.trim().length > 0
+                        ? qsTr("%1 of %2 shown").arg(page.shownAvailableGames.length)
+                              .arg(page.availableGames.length)
+                        : ""
+                    color: Kirigami.Theme.neutralTextColor
+                }
+            }
+            Kirigami.Separator { Layout.fillWidth: true }
+            ListView {
+                id: availableGamesList
+                objectName: "availableGamesList"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                spacing: Kirigami.Units.smallSpacing
+                model: page.shownAvailableGames
+                Controls.ScrollBar.vertical: Controls.ScrollBar { id: availableScrollBar }
+                delegate: AvailableGameRow {
+                    required property var modelData
+                    width: availableGamesList.width
+                        - (availableScrollBar.visible ? availableScrollBar.width : 0)
+                    game: modelData
+                    selectable: true
+                    selected: page.selectedAvailable[modelData.app_id] === true
+                    onSelectionToggled: function(selected) {
+                        page.setAvailableSelected([modelData], selected)
+                    }
+                }
+                Kirigami.PlaceholderMessage {
+                    anchors.centerIn: parent
+                    width: parent.width - Kirigami.Units.gridUnit * 2
+                    visible: availableGamesList.count === 0
+                    text: page.availableGames.length === 0
+                        ? qsTr("Every game is in the Library")
+                        : qsTr("No game matches “%1”").arg(page.availableSearch.trim())
+                }
+            }
+            Kirigami.Separator { Layout.fillWidth: true }
+            RowLayout {
+                Layout.fillWidth: true
+                visible: !page.confirmingAddAll
+                Controls.Button {
+                    objectName: "addAllAvailableGamesDialogButton"
+                    text: qsTr("Add all…")
+                    enabled: page.availableGames.length > 0
+                    onClicked: page.confirmingAddAll = true
+                }
+                Item { Layout.fillWidth: true }
+                Controls.Button {
+                    objectName: "addSelectedAvailableGamesButton"
+                    text: qsTr("Add selected (%1)").arg(page.selectedAvailableCount)
+                    icon.name: "list-add"
+                    highlighted: true
+                    enabled: page.selectedAvailableCount > 0
+                    onClicked: page.addSelectedAvailableGames()
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                visible: page.confirmingAddAll
+                Controls.Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: qsTr("Add all %1 games to the Library? Each gets its title, artwork, and achievements fetched.")
+                        .arg(page.availableGames.length)
+                }
+                Controls.Button {
+                    text: qsTr("Cancel")
+                    onClicked: page.confirmingAddAll = false
+                }
+                Controls.Button {
+                    objectName: "confirmAddAllAvailableGamesButton"
+                    text: qsTr("Add all")
+                    highlighted: true
+                    onClicked: {
+                        page.confirmingAddAll = false
+                        page.addAvailableGames(page.availableGames)
+                    }
+                }
+            }
+        }
     }
 
     CompactDialog {
@@ -808,13 +1028,18 @@ Kirigami.ScrollablePage {
                 Layout.fillWidth: true
             }
             Controls.Button {
+                objectName: "showAllAvailableGamesButton"
+                visible: page.availableGames.length > page.availablePreviewCount
+                text: qsTr("Show all %1…").arg(page.availableGames.length)
+                icon.name: "view-list-details"
+                onClicked: page.openAvailableGamesDialog()
+            }
+            Controls.Button {
                 objectName: "addAllAvailableGamesButton"
-                text: page.availableFilter.trim().length > 0
-                    ? qsTr("Add %1 shown").arg(page.filteredAvailableGames.length)
-                    : qsTr("Add all")
+                visible: page.availableGames.length <= page.availablePreviewCount
+                text: qsTr("Add all")
                 icon.name: "list-add"
-                enabled: page.filteredAvailableGames.length > 0
-                onClicked: page.addAvailableGames(page.filteredAvailableGames)
+                onClicked: page.addAvailableGames(page.availableGames)
             }
         }
         Controls.Label {
@@ -824,46 +1049,12 @@ Kirigami.ScrollablePage {
             text: qsTr("Found in Steam's stats folder but not imported. A game joins the Library on its own when it unlocks a new achievement or starts from Steam; add any other here.")
             color: Kirigami.Theme.neutralTextColor
         }
-        Kirigami.SearchField {
-            objectName: "availableGamesSearchField"
-            Layout.fillWidth: true
-            visible: page.availableGames.length > 5
-            text: page.availableFilter
-            onTextChanged: page.availableFilter = text
-        }
         Repeater {
-            model: page.filteredAvailableGames
-            delegate: RowLayout {
-                id: availableGame
+            model: page.availableGames.slice(0, page.availablePreviewCount)
+            delegate: AvailableGameRow {
                 required property var modelData
                 Layout.fillWidth: true
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 0
-                    Controls.Label {
-                        Layout.fillWidth: true
-                        textFormat: Text.PlainText
-                        elide: Text.ElideRight
-                        text: availableGame.modelData.title
-                            || qsTr("Steam %1").arg(availableGame.modelData.app_id)
-                    }
-                    Controls.Label {
-                        Layout.fillWidth: true
-                        elide: Text.ElideRight
-                        text: qsTr("%1 / %2 achievements · %3")
-                            .arg(availableGame.modelData.unlocked_achievements)
-                            .arg(availableGame.modelData.total_achievements)
-                            .arg(page.lastPlayedText(availableGame.modelData.last_played))
-                        color: Kirigami.Theme.neutralTextColor
-                        font: Kirigami.Theme.smallFont
-                    }
-                }
-                Controls.Button {
-                    objectName: "addAvailableGameButton"
-                    text: qsTr("Add")
-                    icon.name: "list-add"
-                    onClicked: page.addAvailableGames([availableGame.modelData])
-                }
+                game: modelData
             }
         }
 
