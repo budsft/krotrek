@@ -21,6 +21,7 @@ fn main() {
     .include_dir("src")
     .qrc("qml/assets.qrc")
     .qt_module("QuickControls2")
+    .qt_module("Widgets")
     .files(["src/main.rs"])
     .build();
 }

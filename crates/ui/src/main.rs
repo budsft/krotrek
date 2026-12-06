@@ -9,7 +9,7 @@ mod client;
 
 use client::ClientRust;
 use cxx_qt::{CxxQtType, Threading};
-use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl};
+use cxx_qt_lib::{QByteArray, QGuiApplication, QQmlApplicationEngine, QString, QUrl, QVector};
 use std::pin::Pin;
 
 #[cxx_qt::bridge(namespace = "io::github::budsft::krotrek")]
@@ -18,9 +18,17 @@ mod ffi {
     unsafe extern "C++" {
         include!("cxx-qt-lib/qstring.h");
         type QString = cxx_qt_lib::QString;
+        include!("cxx-qt-lib/qguiapplication.h");
+        type QGuiApplication = cxx_qt_lib::QGuiApplication;
+        include!("cxx-qt-lib/core/qvector/qvector_QByteArray.h");
+        type QVector_QByteArray = cxx_qt_lib::QVector<cxx_qt_lib::QByteArray>;
         include!("application_style.h");
         type QQmlApplicationEngine = cxx_qt_lib::QQmlApplicationEngine;
-        fn configure_application_style(engine: Pin<&mut QQmlApplicationEngine>);
+        fn configure_application_style(
+            engine: Pin<&mut QQmlApplicationEngine>,
+            style_chosen_by_user: bool,
+        );
+        fn new_desktop_application(args: &QVector_QByteArray) -> UniquePtr<QGuiApplication>;
     }
 
     unsafe extern "RustQt" {
@@ -810,13 +818,20 @@ impl ffi::KrotrekClient {
 }
 
 fn main() {
-    let mut app = QGuiApplication::new();
+    // Read before the application starts: a platform theme may set it.
+    let style_chosen_by_user = std::env::var_os("QT_QUICK_CONTROLS_STYLE").is_some();
+    let mut args = QVector::<QByteArray>::default();
+    for arg in std::env::args_os() {
+        use std::os::unix::ffi::OsStrExt;
+        args.append(QByteArray::from(arg.as_bytes()));
+    }
+    let mut app = ffi::new_desktop_application(&args);
     app.pin_mut().set_organization_name(&qstring("budsft"));
     app.pin_mut().set_organization_domain(&qstring("github.io"));
     app.pin_mut().set_application_name(&qstring("Krotrek"));
     QGuiApplication::set_desktop_file_name(&qstring("io.github.budsft.krotrek"));
     let mut engine = QQmlApplicationEngine::new();
-    ffi::configure_application_style(engine.pin_mut());
+    ffi::configure_application_style(engine.pin_mut(), style_chosen_by_user);
     engine.pin_mut().load(&QUrl::from(
         "qrc:/qt/qml/io/github/budsft/krotrek/qml/Main.qml",
     ));
