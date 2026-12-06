@@ -138,6 +138,21 @@ and Goldberg-compatible notification definition are retained below
 `$XDG_DATA_HOME/krotrek/games/<AppID>`. SQLite retains definitions and asset
 references for tracking and notifications.
 
+Discovering many games at once stays gentle on Steam. Games are fetched most
+recently played first, judged by when their achievement files last changed.
+A game played through the Steam client takes its achievement list from its
+local `UserGameStatsSchema_<appid>.bin`, so the list appears at once and
+offline; Steam's current list then adds newer achievements and rarity when it
+is reachable. Each achievement list is saved before any icon is downloaded.
+Icons come from one background queue shared by every game, at two images a
+second: the game open in the window first, then the color icons of earned
+achievements and the gray icons of locked ones. The queue resumes after a
+restart and waits while the daemon is paused. Requests to the Steam Store and
+Community pages are spaced further apart than image requests, and a host that
+answers "too many requests" (HTTP 429 or 503) gets no request from Krotrek
+until its Retry-After time, or a pause starting at one minute and doubling up
+to an hour.
+
 Krotrek detects emulator DLL and schema evidence in selected game folders.
 Inspection is read-only: Krotrek never writes schemas or emulator DLLs into games.
 

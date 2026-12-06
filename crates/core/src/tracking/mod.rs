@@ -9,7 +9,7 @@ mod achievements;
 mod discovery;
 mod process;
 mod session;
-mod steam;
+pub(crate) mod steam;
 
 pub use achievements::{
     AchievementDefinition, AchievementObservation, AchievementParser, AchievementSnapshot,
@@ -28,3 +28,4 @@ pub use process::{
 pub use session::{
     CompletedSession, OpenSessionCheckpoint, SessionEvent, SessionTracker, SessionTrackerState,
 };
+pub use steam::{SteamSchema, SteamSchemaAchievement, read_steam_schema};

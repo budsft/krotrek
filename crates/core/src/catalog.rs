@@ -30,6 +30,11 @@ pub const MAX_GAME_ARTWORK_BYTES: usize = 2 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
 const MAX_ACHIEVEMENTS: usize = 10_000;
 const HOST_BACKOFF: StdDuration = StdDuration::from_millis(100);
+/// Longest pause after a host answers "too many requests".
+const MAX_RATE_LIMIT_PAUSE: StdDuration = StdDuration::from_secs(3600);
+/// Pause after the first rate-limit answer that carries no Retry-After;
+/// each further answer in a row doubles it.
+const FIRST_RATE_LIMIT_PAUSE: StdDuration = StdDuration::from_secs(60);
 
 const OFFICIAL_ENDPOINT: &str =
     "https://api.steampowered.com/IPlayerService/GetGameAchievements/v1/";
@@ -81,6 +86,11 @@ pub enum CatalogError {
     NoApiNames,
     #[error("catalog sources unavailable: {0}")]
     SourcesUnavailable(String),
+    #[error("{host} is limiting requests; retrying in {} s", retry_after.as_secs())]
+    RateLimited {
+        host: String,
+        retry_after: StdDuration,
+    },
     #[error("catalog I/O failed: {0}")]
     Io(#[from] std::io::Error),
     #[error("catalog JSON serialization failed: {0}")]
@@ -502,6 +512,15 @@ impl FetchedAchievementAsset {
 pub struct CatalogFetcher {
     client: reqwest::Client,
     last_request_by_host: Arc<Mutex<HashMap<String, Instant>>>,
+    /// Hosts that answered "too many requests": no request goes to them
+    /// until the pause ends, from any caller.
+    rate_limits: Arc<Mutex<HashMap<String, RateLimit>>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RateLimit {
+    until: Instant,
+    strikes: u32,
 }
 
 impl std::fmt::Debug for CatalogFetcher {
@@ -537,7 +556,21 @@ impl CatalogFetcher {
         Ok(Self {
             client,
             last_request_by_host: Arc::new(Mutex::new(HashMap::new())),
+            rate_limits: Arc::new(Mutex::new(HashMap::new())),
         })
+    }
+
+    /// Fetch only the keyless official Steam catalog, with no fallback.
+    /// Used to complete a catalog already read from a local Steam schema.
+    pub async fn fetch_official(
+        &self,
+        app_id: impl AsRef<str>,
+        language: impl AsRef<str>,
+    ) -> Result<AchievementCatalog, CatalogError> {
+        let app_id = validate_app_id(app_id.as_ref())?;
+        let language = validate_language(language.as_ref())?;
+        let body = self.fetch_text(official_url(&app_id, &language)?).await?;
+        parse_official_response_at(&body, &app_id, &language, Timestamp::now())
     }
 
     /// Fetch metadata using official Steam first and SteamHunters second.
@@ -845,6 +878,8 @@ impl CatalogFetcher {
             ));
         }
         let mut failures = Vec::new();
+        let mut rate_limited = None;
+        let mut other_failure = false;
         for url in steam_icon_urls(&app_id, identifier) {
             match self
                 .fetch_bytes(url.clone(), MAX_ACHIEVEMENT_ASSET_BYTES)
@@ -861,12 +896,27 @@ impl CatalogFetcher {
                             bytes,
                         });
                     }
-                    Err(error) => failures.push(format!("{}: {error}", url)),
+                    Err(error) => {
+                        other_failure = true;
+                        failures.push(format!("{}: {error}", url));
+                    }
                 },
-                Err(error) => failures.push(error.to_string()),
+                Err(error @ CatalogError::RateLimited { .. }) => {
+                    failures.push(error.to_string());
+                    rate_limited.get_or_insert(error);
+                }
+                Err(error) => {
+                    other_failure = true;
+                    failures.push(error.to_string());
+                }
             }
         }
-        Err(CatalogError::SourcesUnavailable(failures.join("; ")))
+        // Every mirror refusing for load is a reason to wait, not a
+        // missing image.
+        match rate_limited {
+            Some(error) if !other_failure => Err(error),
+            _ => Err(CatalogError::SourcesUnavailable(failures.join("; "))),
+        }
     }
 
     async fn fetch_text(&self, url: Url) -> Result<String, CatalogError> {
@@ -887,6 +937,7 @@ impl CatalogFetcher {
         if !is_allowed_https_url(&url) {
             return Err(CatalogError::DisallowedUrl(url.to_string()));
         }
+        self.check_rate_limit(&url)?;
         self.wait_for_host(&url).await;
         let response =
             self.client
@@ -899,6 +950,16 @@ impl CatalogFetcher {
                 })?;
         let status = response.status();
         let headers = response.headers().clone();
+        if matches!(
+            status,
+            reqwest::StatusCode::TOO_MANY_REQUESTS | reqwest::StatusCode::SERVICE_UNAVAILABLE
+        ) {
+            let retry_after = headers
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok());
+            return Err(self.record_rate_limit(&url, retry_after));
+        }
+        self.clear_rate_limit(&url);
         if !status.is_success() {
             return Err(CatalogError::HttpStatus {
                 url: url.to_string(),
@@ -935,6 +996,48 @@ impl CatalogFetcher {
         Ok((headers, body))
     }
 
+    fn check_rate_limit(&self, url: &Url) -> Result<(), CatalogError> {
+        let Some(host) = url.host_str().map(str::to_ascii_lowercase) else {
+            return Ok(());
+        };
+        let Ok(limits) = self.rate_limits.lock() else {
+            return Ok(());
+        };
+        match limits.get(&host) {
+            Some(limit) if limit.until > Instant::now() => Err(CatalogError::RateLimited {
+                retry_after: limit.until.saturating_duration_since(Instant::now()),
+                host,
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    fn record_rate_limit(&self, url: &Url, retry_after: Option<&str>) -> CatalogError {
+        let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+        let mut pause = FIRST_RATE_LIMIT_PAUSE;
+        if let Ok(mut limits) = self.rate_limits.lock() {
+            let strikes = limits.get(&host).map_or(0, |limit| limit.strikes);
+            pause = rate_limit_pause(retry_after, strikes);
+            limits.insert(
+                host.clone(),
+                RateLimit {
+                    until: Instant::now() + pause,
+                    strikes: strikes.saturating_add(1),
+                },
+            );
+        }
+        CatalogError::RateLimited {
+            host,
+            retry_after: pause,
+        }
+    }
+
+    fn clear_rate_limit(&self, url: &Url) {
+        if let (Some(host), Ok(mut limits)) = (url.host_str(), self.rate_limits.lock()) {
+            limits.remove(&host.to_ascii_lowercase());
+        }
+    }
+
     async fn wait_for_host(&self, url: &Url) {
         let Some(host) = url.host_str().map(str::to_ascii_lowercase) else {
             return;
@@ -947,7 +1050,9 @@ impl CatalogFetcher {
             let now = Instant::now();
             let wait = requests
                 .get(&host)
-                .and_then(|last| HOST_BACKOFF.checked_sub(now.saturating_duration_since(*last)))
+                .and_then(|last| {
+                    host_interval(&host).checked_sub(now.saturating_duration_since(*last))
+                })
                 .unwrap_or_default();
             requests.insert(host, now + wait);
             wait
@@ -956,6 +1061,39 @@ impl CatalogFetcher {
             tokio::time::sleep(wait).await;
         }
     }
+}
+
+/// Least time between two requests to one host.  The Store and Community
+/// web pages are limited per address far more strictly than the image CDNs
+/// and the Web API.
+fn host_interval(host: &str) -> StdDuration {
+    match host {
+        "store.steampowered.com" => StdDuration::from_millis(1500),
+        "steamcommunity.com" => StdDuration::from_secs(3),
+        "steamhunters.com" => StdDuration::from_secs(1),
+        _ => HOST_BACKOFF,
+    }
+}
+
+/// How long to leave a host alone after it refused for load: its
+/// Retry-After (seconds or an HTTP date) when given, otherwise a doubling
+/// pause.
+fn rate_limit_pause(retry_after: Option<&str>, strikes: u32) -> StdDuration {
+    let asked = retry_after.map(str::trim).and_then(|value| {
+        value
+            .parse::<u64>()
+            .ok()
+            .map(StdDuration::from_secs)
+            .or_else(|| {
+                httpdate::parse_http_date(value)
+                    .ok()
+                    .map(|at| at.duration_since(SystemTime::now()).unwrap_or_default())
+            })
+    });
+    asked
+        .map(|pause| pause.max(StdDuration::from_secs(1)))
+        .unwrap_or_else(|| FIRST_RATE_LIMIT_PAUSE.saturating_mul(1 << strikes.min(6)))
+        .min(MAX_RATE_LIMIT_PAUSE)
 }
 
 fn validate_app_id(value: &str) -> Result<SteamAppId, CatalogError> {
@@ -1391,6 +1529,53 @@ pub fn enrich_catalog_from_community(
         }
     }
     Ok(changed)
+}
+
+/// Build a catalog from the Steam client's own `UserGameStatsSchema_<appid>.bin`,
+/// so a game played through Steam needs no catalog request.  Icons are
+/// referenced by their CDN URLs and downloaded later.
+pub fn steam_schema_catalog(
+    schema_path: impl AsRef<Path>,
+    app_id: impl AsRef<str>,
+    language: impl AsRef<str>,
+) -> Result<AchievementCatalog, CatalogError> {
+    let app_id = validate_app_id(app_id.as_ref())?;
+    let language = validate_language(language.as_ref())?;
+    let schema = crate::tracking::read_steam_schema(schema_path.as_ref(), &language)
+        .map_err(|error| CatalogError::InvalidShape(error.to_string()))?;
+    if schema.achievements.len() > MAX_ACHIEVEMENTS {
+        return Err(CatalogError::InvalidShape(format!(
+            "achievement count exceeds {MAX_ACHIEVEMENTS}"
+        )));
+    }
+    let mut achievements = schema
+        .achievements
+        .into_iter()
+        .map(|entry| AchievementMetadata {
+            unlocked_asset: entry
+                .icon
+                .as_deref()
+                .and_then(|icon| icon_ref_from_identifier(&app_id, icon)),
+            locked_asset: entry
+                .icon_gray
+                .as_deref()
+                .and_then(|icon| icon_ref_from_identifier(&app_id, icon)),
+            api_name: entry.api_name,
+            display_name: entry.display_name,
+            description: entry.description,
+            hidden: entry.hidden,
+            rarity_percent: None,
+        })
+        .collect::<Vec<_>>();
+    dedup_metadata(&mut achievements);
+    Ok(AchievementCatalog {
+        app_id,
+        language,
+        source: CatalogSource::Local,
+        fetched_at: Timestamp::now(),
+        completeness: CatalogCompleteness::Complete,
+        achievements,
+    })
 }
 
 /// Import an existing Goldberg/GBE-compatible `achievements.json`.  The file
@@ -2045,18 +2230,23 @@ fn icon_ref_from_object(
     if let Some(asset) = asset_ref_url(&raw) {
         return Some(asset);
     }
-    if is_icon_identifier(&raw) {
-        return steam_icon_urls(app_id, &raw)
-            .into_iter()
-            .next()
-            .map(|source_url| AchievementAssetRef {
-                sha256: None,
-                mime_type: Some("image/jpeg".to_owned()),
-                source_url: Some(source_url),
-                local_path: None,
-            });
+    icon_ref_from_identifier(app_id, &raw)
+}
+
+/// A not yet downloaded Steam CDN icon named by its identifier.
+fn icon_ref_from_identifier(app_id: &str, identifier: &str) -> Option<AchievementAssetRef> {
+    if !is_icon_identifier(identifier) {
+        return None;
     }
-    None
+    steam_icon_urls(app_id, identifier)
+        .into_iter()
+        .next()
+        .map(|source_url| AchievementAssetRef {
+            sha256: None,
+            mime_type: Some("image/jpeg".to_owned()),
+            source_url: Some(source_url),
+            local_path: None,
+        })
 }
 
 fn asset_ref_url(value: &str) -> Option<AchievementAssetRef> {
@@ -2368,6 +2558,75 @@ fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn steam_schema_becomes_a_catalog_without_a_request() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("UserGameStatsSchema_480.bin");
+        fs::write(&path, crate::tracking::steam::test_support::schema_file()).unwrap();
+
+        let catalog = steam_schema_catalog(&path, "480", "english").unwrap();
+        assert_eq!(catalog.source, CatalogSource::Local);
+        assert!(catalog.is_installable());
+        assert_eq!(catalog.achievements.len(), 4);
+        let first = &catalog.achievements[0];
+        assert_eq!(first.api_name, "ACH_A");
+        assert_eq!(first.description.as_deref(), Some("Do it"));
+        assert!(catalog.achievements[3].hidden);
+        let icon = first.unlocked_asset.as_ref().unwrap();
+        assert!(icon.local_path.is_none());
+        assert_eq!(
+            icon.source_url.as_ref().unwrap().as_str(),
+            "https://cdn.cloudflare.steamstatic.com/steamcommunity/public/images/apps/480/\
+             0123456789abcdef0123456789abcdef01234567.jpg"
+        );
+        assert!(first.locked_asset.is_some());
+        assert!(steam_schema_catalog(dir.path().join("missing.bin"), "480", "english").is_err());
+    }
+
+    #[test]
+    fn rate_limited_hosts_are_paused_as_asked_or_with_doubling() {
+        assert_eq!(
+            rate_limit_pause(Some("120"), 3),
+            StdDuration::from_secs(120)
+        );
+        assert_eq!(rate_limit_pause(Some("0"), 0), StdDuration::from_secs(1));
+        assert_eq!(rate_limit_pause(None, 0), StdDuration::from_secs(60));
+        assert_eq!(
+            rate_limit_pause(Some("soon"), 2),
+            StdDuration::from_secs(240)
+        );
+        assert_eq!(rate_limit_pause(None, 30), MAX_RATE_LIMIT_PAUSE);
+        assert_eq!(rate_limit_pause(Some("999999"), 0), MAX_RATE_LIMIT_PAUSE);
+        let soon = httpdate::fmt_http_date(SystemTime::now() + StdDuration::from_secs(90));
+        let pause = rate_limit_pause(Some(&soon), 0);
+        assert!(pause > StdDuration::from_secs(80) && pause <= StdDuration::from_secs(90));
+        let past = httpdate::fmt_http_date(SystemTime::now() - StdDuration::from_secs(90));
+        assert_eq!(rate_limit_pause(Some(&past), 0), StdDuration::from_secs(1));
+        assert!(
+            host_interval("store.steampowered.com")
+                > host_interval("cdn.cloudflare.steamstatic.com")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rate_limited_host_gets_no_request_until_its_pause_ends() {
+        let fetcher = CatalogFetcher::new().unwrap();
+        let url = Url::parse("https://store.steampowered.com/api/appdetails?appids=480").unwrap();
+        let error = fetcher.record_rate_limit(&url, Some("30"));
+        assert!(
+            matches!(error, CatalogError::RateLimited { ref host, .. } if host == "store.steampowered.com")
+        );
+        // Refused locally, before any network request.
+        assert!(matches!(
+            fetcher.fetch_bytes(url.clone(), 1).await,
+            Err(CatalogError::RateLimited { .. })
+        ));
+        let other = Url::parse("https://api.steampowered.com/x").unwrap();
+        assert!(fetcher.check_rate_limit(&other).is_ok());
+        fetcher.clear_rate_limit(&url);
+        assert!(fetcher.check_rate_limit(&url).is_ok());
+    }
 
     fn one_pixel_png() -> Vec<u8> {
         vec![

@@ -476,6 +476,36 @@ impl Database {
         .transpose()
     }
 
+    /// Games whose catalog in `language` has an achievement without a
+    /// downloaded icon.
+    pub fn apps_with_missing_icons(&self, language: &str) -> Result<Vec<String>, DatabaseError> {
+        let mut statement = self.conn.prepare(
+            "SELECT DISTINCT app_id FROM achievement_definitions
+              WHERE language = ?1
+                AND (unlocked_asset_sha256 IS NULL OR locked_asset_sha256 IS NULL)
+              ORDER BY app_id",
+        )?;
+        let rows = statement
+            .query_map([language], |row| row.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// API names of the achievements unlocked in a game.
+    pub fn unlocked_achievement_keys(
+        &self,
+        app_id: &str,
+    ) -> Result<HashSet<String>, DatabaseError> {
+        let mut statement = self.conn.prepare(
+            "SELECT achievement_key FROM achievement_observations
+              WHERE app_id = ?1 AND unlocked = 1",
+        )?;
+        let rows = statement
+            .query_map([app_id], |row| row.get(0))?
+            .collect::<Result<HashSet<_>, _>>()?;
+        Ok(rows)
+    }
+
     /// Locate the durable unlocked image and its retained public source for
     /// notifications. The URL remains available even when the cached file was
     /// removed, allowing the daemon to rebuild the local cache on demand.

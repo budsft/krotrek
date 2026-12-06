@@ -272,6 +272,110 @@ pub(crate) fn parse_steam_stats(
     Ok(observations)
 }
 
+/// A game's achievement definitions as its Steam schema stores them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SteamSchema {
+    pub game_name: Option<String>,
+    pub achievements: Vec<SteamSchemaAchievement>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SteamSchemaAchievement {
+    pub api_name: String,
+    pub display_name: Option<String>,
+    pub description: Option<String>,
+    pub hidden: bool,
+    /// Steam CDN icon identifiers, usually a content hash.
+    pub icon: Option<String>,
+    pub icon_gray: Option<String>,
+}
+
+/// Read the achievement definitions in `UserGameStatsSchema_<appid>.bin`,
+/// with text in `language` when the schema has it, else English.
+pub fn read_steam_schema(path: &Path, language: &str) -> Result<SteamSchema, ParseError> {
+    let entries = parse_kv(&super::achievements::read_bounded_regular_bytes(path)?)?;
+    let game_name = entries.iter().find_map(|(_, value)| match value {
+        KvValue::Section(children) => match child(children, "gamename") {
+            Some(KvValue::String(name)) if !name.trim().is_empty() => Some(name.trim().to_owned()),
+            _ => None,
+        },
+        _ => None,
+    });
+    let mut achievements = Vec::new();
+    schema_definitions(&entries, language, &mut achievements);
+    let mut seen = BTreeSet::new();
+    achievements.retain(|entry: &SteamSchemaAchievement| seen.insert(entry.api_name.clone()));
+    if achievements.is_empty() {
+        return Err(ParseError::InvalidShape(
+            "Steam schema has no achievements".to_owned(),
+        ));
+    }
+    Ok(SteamSchema {
+        game_name,
+        achievements,
+    })
+}
+
+/// Collect each `bits` entry's name, display text, and icons wherever the
+/// `{ "<stat>": { "bits": { ... } } }` shape appears.
+fn schema_definitions(
+    entries: &[(String, KvValue)],
+    language: &str,
+    found: &mut Vec<SteamSchemaAchievement>,
+) {
+    for (key, value) in entries {
+        let KvValue::Section(children) = value else {
+            continue;
+        };
+        if let (Some(_), Some(KvValue::Section(bits))) = (index_key(key), child(children, "bits")) {
+            for (_, bit_value) in bits {
+                let KvValue::Section(bit_entry) = bit_value else {
+                    continue;
+                };
+                let api_name = match child(bit_entry, "name") {
+                    Some(KvValue::String(name)) if !name.trim().is_empty() => name.trim(),
+                    _ => continue,
+                };
+                let display = match child(bit_entry, "display") {
+                    Some(KvValue::Section(display)) => display.as_slice(),
+                    _ => &[],
+                };
+                let text =
+                    |key: &str| child(display, key).and_then(|value| localized(value, language));
+                found.push(SteamSchemaAchievement {
+                    api_name: api_name.to_owned(),
+                    display_name: text("name"),
+                    description: text("desc"),
+                    hidden: child(display, "hidden")
+                        .and_then(index)
+                        .is_some_and(|value| value != 0),
+                    icon: child(display, "icon").and_then(plain_text),
+                    icon_gray: child(display, "icon_gray").and_then(plain_text),
+                });
+            }
+        }
+        schema_definitions(children, language, found);
+    }
+}
+
+/// Text stored either directly or as `{ "<language>": text }`.
+fn localized(value: &KvValue, language: &str) -> Option<String> {
+    match value {
+        KvValue::Section(translations) => [language, "english"]
+            .iter()
+            .find_map(|name| child(translations, name).and_then(plain_text))
+            .or_else(|| translations.iter().find_map(|(_, text)| plain_text(text))),
+        other => plain_text(other),
+    }
+}
+
+fn plain_text(value: &KvValue) -> Option<String> {
+    match value {
+        KvValue::String(text) if !text.trim().is_empty() => Some(text.trim().to_owned()),
+        _ => None,
+    }
+}
+
 /// Split `UserGameStats_<account>_<appid>.bin` into its account and app ids.
 pub(crate) fn parse_user_stats_file_name(name: &str) -> Option<(u64, u64)> {
     let ids = name
@@ -432,7 +536,16 @@ pub(crate) mod test_support {
                 Kv::Str("name", name),
                 Kv::Section(
                     "display",
-                    vec![Kv::Section("name", vec![Kv::Str("english", name)])],
+                    vec![
+                        Kv::Section(
+                            "name",
+                            vec![Kv::Str("english", name), Kv::Str("german", "Deutsch")],
+                        ),
+                        Kv::Section("desc", vec![Kv::Str("english", "Do it")]),
+                        Kv::Int("hidden", i32::from(name == "ACH_D")),
+                        Kv::Str("icon", "0123456789abcdef0123456789abcdef01234567"),
+                        Kv::Str("icon_gray", "89abcdef0123456789abcdef0123456789abcdef"),
+                    ],
                 ),
             ],
         )
@@ -534,6 +647,39 @@ mod tests {
         assert_eq!(by_key["ACH_C"].unlocked_at, None);
         assert!(by_key["ACH_D"].unlocked);
         assert_eq!(by_key["ACH_D"].unlocked_at, Some(1_700_000_500));
+    }
+
+    #[test]
+    fn reads_definitions_and_icons_from_the_schema() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("UserGameStatsSchema_480.bin");
+        std::fs::write(&path, schema_file()).unwrap();
+
+        let schema = read_steam_schema(&path, "german").unwrap();
+        assert_eq!(schema.game_name.as_deref(), Some("Spacewar"));
+        let names: Vec<_> = schema
+            .achievements
+            .iter()
+            .map(|entry| entry.api_name.as_str())
+            .collect();
+        assert_eq!(names, ["ACH_A", "ACH_B", "ACH_C", "ACH_D"]);
+        let first = &schema.achievements[0];
+        assert_eq!(first.display_name.as_deref(), Some("Deutsch"));
+        // German has no description, so English is used.
+        assert_eq!(first.description.as_deref(), Some("Do it"));
+        assert_eq!(
+            first.icon.as_deref(),
+            Some("0123456789abcdef0123456789abcdef01234567")
+        );
+        assert!(!first.hidden && schema.achievements[3].hidden);
+
+        let english = read_steam_schema(&path, "english").unwrap();
+        assert_eq!(
+            english.achievements[0].display_name.as_deref(),
+            Some("ACH_A")
+        );
+        std::fs::write(&path, encode(&[Kv::Section("480", vec![])])).unwrap();
+        assert!(read_steam_schema(&path, "english").is_err());
     }
 
     #[test]

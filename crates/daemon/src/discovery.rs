@@ -2,22 +2,25 @@
 
 use crate::DaemonState;
 use anyhow::{Result, anyhow};
-use krotrek_core::catalog::{CatalogError, persist_asset, save_catalog};
+use krotrek_core::catalog::{CatalogError, persist_asset, save_catalog, steam_schema_catalog};
 use krotrek_core::tracking::discover_selected_roots;
 use krotrek_core::{
     DiscoveryLocation, DiscoveryMode, DiscoveryScanStatus, LibraryGameDetail, Timestamp,
 };
 use serde::Serialize;
 use serde_json::json;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::task::JoinSet;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
+
+/// Language of the achievement catalogs Krotrek keeps.
+pub(crate) const CATALOG_LANGUAGE: &str = "english";
 
 #[derive(Serialize)]
 struct DiscoverySettingsView {
@@ -303,6 +306,8 @@ impl DaemonState {
             self.library_artwork_path(&detail.summary.app_id, &["sgdb_600x900", "library_600x900"]);
         detail.summary.icon_path =
             self.library_artwork_path(&detail.summary.app_id, &["sgdb_icon"]);
+        // The game open in the window gets its icons first.
+        self.prioritize_icons(&detail.summary.app_id);
         Ok(serde_json::to_string(&detail)?)
     }
 
@@ -642,12 +647,14 @@ impl DaemonState {
 
     async fn fetch_due_metadata(self: &Arc<Self>) {
         let _fetch_guard = self.metadata_fetch_gate.lock().await;
-        let app_ids = match self.db.lock() {
+        let due = match self.db.lock() {
             Ok(database) => database
-                .metadata_due_app_ids(Timestamp::now(), 16)
+                .metadata_due_app_ids(Timestamp::now(), 100_000)
                 .unwrap_or_default(),
             Err(_) => return,
         };
+        let mut app_ids = self.most_recent_first(due);
+        app_ids.truncate(16);
         let mut jobs = JoinSet::new();
         for app_id in app_ids {
             while jobs.len() >= 2 {
@@ -744,25 +751,36 @@ impl DaemonState {
                 }
             }
         }
+        // Achievement lists are saved before any icon is downloaded; the icon
+        // queue fetches those slowly afterwards.
         let mut catalog_error = None;
-        match self.catalog_fetcher.fetch(app_id, "english").await {
-            Ok(mut catalog) => {
-                self.persist_catalog_icons(&mut catalog).await;
-                let language_dir = game_dir.join("english");
-                fs::create_dir_all(&language_dir)?;
-                save_catalog(language_dir.join("catalog.json"), &catalog)?;
-                let definition_path = language_dir.join("achievements.json");
-                atomic_write(&definition_path, &catalog.to_goldberg_json_bytes()?)?;
-                let mut database = self
-                    .db
-                    .lock()
-                    .map_err(|_| anyhow!("database lock is poisoned"))?;
-                database.upsert_achievement_catalog(&catalog)?;
-                database.attach_definition_to_app(app_id, &definition_path)?;
+        let local_catalog = self.steam_schema_path(app_id).and_then(|schema| {
+            steam_schema_catalog(&schema, app_id, CATALOG_LANGUAGE)
+                .map_err(|error| debug!(%error, app_id, "Steam schema unusable as a catalog"))
+                .ok()
+        });
+        if let Some(local) = local_catalog {
+            self.store_catalog(&local)?;
+            // Steam's current list adds achievements newer than the local
+            // schema and rarity; the local list stands if this fails.
+            match self
+                .catalog_fetcher
+                .fetch_official(app_id, CATALOG_LANGUAGE)
+                .await
+            {
+                Ok(official) => self.store_catalog(&official)?,
+                Err(error) => {
+                    debug!(%error, app_id, "official catalog did not complete the Steam schema")
+                }
             }
-            Err(CatalogError::NoAchievements | CatalogError::NoApiNames) => {}
-            Err(error) => catalog_error = Some(error.to_string()),
+        } else {
+            match self.catalog_fetcher.fetch(app_id, CATALOG_LANGUAGE).await {
+                Ok(catalog) => self.store_catalog(&catalog)?,
+                Err(CatalogError::NoAchievements | CatalogError::NoApiNames) => {}
+                Err(error) => catalog_error = Some(error.to_string()),
+            }
         }
+        self.icon_wakeup.notify_one();
         if let Err(error) = metadata_result {
             return Err(error.into());
         }
@@ -772,44 +790,76 @@ impl DaemonState {
         Ok(())
     }
 
-    async fn persist_catalog_icons(&self, catalog: &mut krotrek_core::catalog::AchievementCatalog) {
-        for achievement in &mut catalog.achievements {
-            for asset in [
-                &mut achievement.unlocked_asset,
-                &mut achievement.locked_asset,
-            ] {
-                let Some(reference) = asset.as_mut() else {
-                    continue;
-                };
-                if reference
-                    .local_path
-                    .as_ref()
-                    .is_some_and(|path| path.is_file())
+    /// Merge a catalog into the database and rewrite the game's catalog and
+    /// Goldberg-format definition files from the merged result.
+    pub(crate) fn store_catalog(
+        &self,
+        catalog: &krotrek_core::catalog::AchievementCatalog,
+    ) -> Result<()> {
+        let stored = self
+            .db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?
+            .upsert_achievement_catalog(catalog)?;
+        let language_dir = self
+            .paths
+            .game_data_dir(&stored.app_id)
+            .join(&stored.language);
+        fs::create_dir_all(&language_dir)?;
+        save_catalog(language_dir.join("catalog.json"), &stored)?;
+        let definition_path = language_dir.join("achievements.json");
+        atomic_write(&definition_path, &stored.to_goldberg_json_bytes()?)?;
+        self.db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?
+            .attach_definition_to_app(&stored.app_id, &definition_path)?;
+        Ok(())
+    }
+
+    /// The Steam schema beside a game's official Steam stats source.
+    fn steam_schema_path(&self, app_id: &str) -> Option<PathBuf> {
+        let profiles = self.profiles().ok()?;
+        profiles
+            .iter()
+            .filter(|stored| stored.profile.app_id == app_id)
+            .flat_map(|stored| stored.profile.effective_sources())
+            .filter(|source| source.kind == krotrek_core::AchievementParserKind::SteamStats)
+            .find_map(|source| {
+                let name = source.state_path.file_name()?.to_str()?;
+                let app = name.strip_suffix(".bin")?.rsplit_once('_')?.1;
+                let schema = source
+                    .state_path
+                    .with_file_name(format!("UserGameStatsSchema_{app}.bin"));
+                schema.is_file().then_some(schema)
+            })
+    }
+
+    /// Order games by their newest achievement source file, the best local
+    /// sign of when each was last played.
+    pub(crate) fn most_recent_first(&self, app_ids: Vec<String>) -> Vec<String> {
+        let mut newest = HashMap::<String, SystemTime>::new();
+        for stored in self.profiles().unwrap_or_default() {
+            for source in stored.profile.effective_sources() {
+                if let Ok(modified) =
+                    fs::metadata(&source.state_path).and_then(|meta| meta.modified())
                 {
-                    continue;
-                }
-                let Some(identifier) = reference
-                    .source_url
-                    .as_ref()
-                    .and_then(|url| url.path_segments()?.next_back())
-                    .map(str::to_owned)
-                else {
-                    continue;
-                };
-                match self
-                    .catalog_fetcher
-                    .fetch_asset(&catalog.app_id, identifier)
-                    .await
-                    .and_then(|fetched| {
-                        persist_asset(self.paths.achievement_assets_dir(), &fetched)
-                    }) {
-                    Ok(stored) => *reference = stored.as_ref(),
-                    Err(error) => {
-                        debug!(%error, app_id = %catalog.app_id, "achievement image unavailable")
-                    }
+                    let entry = newest
+                        .entry(stored.profile.app_id.clone())
+                        .or_insert(SystemTime::UNIX_EPOCH);
+                    *entry = (*entry).max(modified);
                 }
             }
         }
+        let mut ordered = app_ids;
+        ordered.sort_by_key(|app_id| {
+            std::cmp::Reverse(
+                newest
+                    .get(app_id)
+                    .copied()
+                    .unwrap_or(SystemTime::UNIX_EPOCH),
+            )
+        });
+        ordered
     }
 
     fn defer_metadata(&self, app_id: &str, error: &str) {

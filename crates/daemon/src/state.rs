@@ -85,6 +85,8 @@ pub struct DaemonState {
     pub(crate) discovery_gate: AsyncMutex<()>,
     metadata_gates: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
     pub(crate) metadata_fetch_gate: AsyncMutex<()>,
+    pub(crate) icon_wakeup: Notify,
+    pub(crate) icon_priority: Mutex<Option<String>>,
 }
 
 impl DaemonState {
@@ -131,6 +133,8 @@ impl DaemonState {
             folder_binding_wakeup: Notify::new(),
             metadata_gates: Mutex::new(HashMap::new()),
             metadata_fetch_gate: AsyncMutex::new(()),
+            icon_wakeup: Notify::new(),
+            icon_priority: Mutex::new(None),
         }))
     }
 
@@ -398,6 +402,7 @@ impl DaemonState {
             self.sync_wakeup.notify_one();
             self.discovery_wakeup.notify_one();
             self.binding_wakeup.notify_one();
+            self.icon_wakeup.notify_one();
         }
         Ok(())
     }
