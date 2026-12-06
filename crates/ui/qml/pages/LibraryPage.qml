@@ -52,7 +52,7 @@ Kirigami.ScrollablePage {
             text: qsTr("No games yet. Add a location in Discovery, then run a manual scan.")
             wrapMode: Text.WordWrap
             Layout.fillWidth: true
-            color: Kirigami.Theme.neutralTextColor
+            color: Kirigami.Theme.disabledTextColor
         }
         ListView {
             id: detailList
@@ -89,12 +89,15 @@ Kirigami.ScrollablePage {
                                 .arg(modelData.unlocked_achievements || 0)
                                 .arg(modelData.total_achievements || 0)
                                 .arg(modelData.source_health || qsTr("waiting"))
-                            color: Kirigami.Theme.neutralTextColor
+                            color: modelData.source_health === "unreadable"
+                                    || modelData.source_health === "parse_error"
+                                ? Kirigami.Theme.negativeTextColor
+                                : (modelData.source_health === "missing" ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.disabledTextColor)
                         }
                     }
                     Controls.Label {
                         text: page.playtime(modelData.total_playtime_seconds)
-                        color: Kirigami.Theme.neutralTextColor
+                        color: Kirigami.Theme.disabledTextColor
                     }
                 }
             }

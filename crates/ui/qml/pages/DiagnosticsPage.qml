@@ -128,7 +128,7 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
             text: qsTr("Diagnostics never include the bearer token. Include this status JSON and the daemon journal when reporting a problem; paths may reveal your local game layout.")
-            color: Kirigami.Theme.neutralTextColor
+            color: Kirigami.Theme.disabledTextColor
         }
     }
 }

@@ -123,7 +123,7 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
             text: qsTr("Krotrek records offline play and achievements locally, then sends the durable queues to your Krollect server. The daemon continues tracking when this window is closed.")
-            color: Kirigami.Theme.neutralTextColor
+            color: Kirigami.Theme.disabledTextColor
         }
 
         Kirigami.FormLayout {
@@ -239,7 +239,7 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
             text: qsTr("Sends new sessions and unlocks to Krollect as they are recorded. When off, they wait in the queue until you sync manually.")
-            color: Kirigami.Theme.neutralTextColor
+            color: Kirigami.Theme.disabledTextColor
         }
         Controls.Button {
             text: qsTr("Sync now")
@@ -258,7 +258,7 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
             text: qsTr("The token is written with owner-only permissions and is never sent over Krotrek's D-Bus control interface. KDE Secret Service/KWallet is preferred by the daemon; the local credential file is used only as its explicit fallback. HTTPS is required for non-loopback servers.")
-            color: Kirigami.Theme.neutralTextColor
+            color: Kirigami.Theme.disabledTextColor
         }
     }
 }

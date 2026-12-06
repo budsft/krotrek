@@ -533,7 +533,7 @@ Kirigami.ScrollablePage {
                     elide: Text.ElideRight
                     maximumLineCount: 1
                     font.pixelSize: 11
-                    color: Kirigami.Theme.neutralTextColor
+                    color: Kirigami.Theme.disabledTextColor
                 }
             }
             ColumnLayout {
@@ -548,7 +548,7 @@ Kirigami.ScrollablePage {
                     visible: !!achievementRow.achievement.unlocked
                     text: qsTr("Unlocked at:")
                     font.pixelSize: 10
-                    color: Kirigami.Theme.neutralTextColor
+                    color: Kirigami.Theme.disabledTextColor
                 }
                 Controls.Label {
                     text: page.achievementDate(achievementRow.achievement)
@@ -588,6 +588,8 @@ Kirigami.ScrollablePage {
         property string label: ""
         property string details: ""
         property bool healthy: false
+        // Not healthy but not broken either, such as a step still to do.
+        property bool attention: false
         implicitWidth: chipRow.implicitWidth + 8
         implicitHeight: 23
         HoverHandler { id: chipHover }
@@ -599,7 +601,9 @@ Kirigami.ScrollablePage {
                 Layout.preferredWidth: 7
                 Layout.preferredHeight: 7
                 radius: width / 2
-                color: healthChip.healthy ? "#39c47a" : "#df6570"
+                color: healthChip.healthy ? Kirigami.Theme.positiveTextColor
+                    : (healthChip.attention ? Kirigami.Theme.neutralTextColor
+                                            : Kirigami.Theme.negativeTextColor)
             }
             Controls.Label {
                 text: healthChip.label
@@ -929,20 +933,22 @@ Kirigami.ScrollablePage {
                                 objectName: "executableStatus"
                                 label: "exe"
                                 healthy: page.executableBound()
+                                attention: true
                                 details: healthy ? qsTr("bind complete") : qsTr("bind incomplete")
                             }
-                            Controls.Label { text: "|"; font.pixelSize: 11; color: Kirigami.Theme.neutralTextColor }
+                            Controls.Label { text: "|"; font.pixelSize: 11; color: Kirigami.Theme.disabledTextColor }
                             HealthChip {
                                 objectName: "runtimeStatus"
                                 label: "runtime"
                                 healthy: page.runtimeHealthy()
                                 details: healthy ? qsTr("healthy") : qsTr("unhealthy")
                             }
-                            Controls.Label { text: "|"; font.pixelSize: 11; color: Kirigami.Theme.neutralTextColor }
+                            Controls.Label { text: "|"; font.pixelSize: 11; color: Kirigami.Theme.disabledTextColor }
                             HealthChip {
                                 objectName: "installDirectoryStatus"
                                 label: "data_dir"
                                 healthy: page.installDirectorySet()
+                                attention: true
                                 details: healthy ? qsTr("set") : qsTr("unset")
                             }
                             Item { Layout.fillWidth: true }
@@ -950,12 +956,12 @@ Kirigami.ScrollablePage {
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 5
-                            Controls.Label { text: qsTr("Catalog"); font.pixelSize: 11; color: Kirigami.Theme.neutralTextColor }
+                            Controls.Label { text: qsTr("Catalog"); font.pixelSize: 11; color: Kirigami.Theme.disabledTextColor }
                             Controls.Label {
                                 objectName: "catalogStatus"
                                 text: page.detail.summary && page.detail.summary.cached_catalog ? qsTr("Cached") : qsTr("Pending")
                                 font.pixelSize: 11
-                                color: page.detail.summary && page.detail.summary.cached_catalog ? "#39c47a" : Kirigami.Theme.neutralTextColor
+                                color: page.detail.summary && page.detail.summary.cached_catalog ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.neutralTextColor
                             }
                             Item { Layout.fillWidth: true }
                         }
@@ -1127,7 +1133,8 @@ Kirigami.ScrollablePage {
                                            ? qsTr("Locked achievements appear below")
                                            : qsTr("Restart the service after updating to load them"))
                                 font.pixelSize: 10
-                                color: Kirigami.Theme.neutralTextColor
+                                color: page.featuredAchievement() || page.hasAchievementData()
+                                    ? Kirigami.Theme.disabledTextColor : Kirigami.Theme.neutralTextColor
                                 elide: Text.ElideRight
                                 maximumLineCount: 2
                             }
@@ -1201,7 +1208,7 @@ Kirigami.ScrollablePage {
                       .arg(page.detail.sync_state || "idle")
                     : ""
             wrapMode: Text.WordWrap
-            color: Kirigami.Theme.neutralTextColor
+            color: Kirigami.Theme.disabledTextColor
         }
         Controls.Label {
             textFormat: Text.PlainText
@@ -1218,7 +1225,7 @@ Kirigami.ScrollablePage {
                 text: qsTr("%1 · %2 seconds · %3")
                         .arg(modelData.ended_at).arg(modelData.duration_seconds)
                         .arg(modelData.synced ? qsTr("synced") : qsTr("pending"))
-                color: Kirigami.Theme.neutralTextColor
+                color: modelData.synced ? Kirigami.Theme.disabledTextColor : Kirigami.Theme.neutralTextColor
                 Layout.fillWidth: true
                 elide: Text.ElideRight
             }
@@ -1248,7 +1255,8 @@ Kirigami.ScrollablePage {
                     page.detail.profile.matchers.length > 0
                     ? qsTr("Bound to %1").arg(page.detail.profile.matchers[0].executable)
                     : qsTr("No executable bound yet. Choose one below or bind a running process.")
-            color: Kirigami.Theme.neutralTextColor
+            color: page.detail.profile && page.detail.profile.matchers &&
+                    page.detail.profile.matchers.length > 0 ? Kirigami.Theme.disabledTextColor : Kirigami.Theme.neutralTextColor
         }
         Controls.Label {
             objectName: "bindingMethodSummary"
@@ -1307,7 +1315,7 @@ Kirigami.ScrollablePage {
             text: qsTr("Install inspection · %1").arg(page.inspectionSummary())
             wrapMode: Text.WordWrap
             color: page.folderInspectionError.length
-                    ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.neutralTextColor
+                    ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.disabledTextColor
             font.pixelSize: 11
         }
         Repeater {
@@ -1320,7 +1328,7 @@ Kirigami.ScrollablePage {
                         .arg(modelData.family || qsTr("Emulator"))
                         .arg(modelData.config_path || qsTr("not found"))
                         .arg(modelData.dll_path || qsTr("not detected"))
-                color: Kirigami.Theme.neutralTextColor
+                color: Kirigami.Theme.disabledTextColor
                 font.pixelSize: 11
             }
         }
@@ -1362,7 +1370,7 @@ Kirigami.ScrollablePage {
                         Layout.minimumWidth: 0
                         text: runtimeSource.modelData.state_path || qsTr("Not set")
                         wrapMode: Text.WrapAnywhere
-                        color: Kirigami.Theme.neutralTextColor
+                        color: Kirigami.Theme.disabledTextColor
                     }
                 }
                 Controls.Label {
@@ -1407,7 +1415,7 @@ Kirigami.ScrollablePage {
                 text: page.gamePathDraft.length ? page.gamePathDraft : qsTr("Not set")
                 elide: Text.ElideMiddle
                 color: page.gamePathDraft.length
-                        ? Kirigami.Theme.textColor : Kirigami.Theme.neutralTextColor
+                        ? Kirigami.Theme.textColor : Kirigami.Theme.disabledTextColor
                 HoverHandler { id: installPathHover }
                 Controls.ToolTip.text: page.installPathTooltip()
                 Controls.ToolTip.visible: installPathHover.hovered
@@ -1497,7 +1505,7 @@ Kirigami.ScrollablePage {
                     text: page.detail.summary && page.detail.summary.cached_catalog
                             ? qsTr("No achievements are listed in the cached catalog.")
                             : qsTr("No achievement catalog is available yet.")
-                    color: Kirigami.Theme.neutralTextColor
+                    color: Kirigami.Theme.disabledTextColor
                 }
 
                 RowLayout {
@@ -1568,7 +1576,7 @@ Kirigami.ScrollablePage {
                             page.unlockedAchievements().length === 0
                     text: qsTr("No achievements unlocked yet.")
                     Layout.fillWidth: true
-                    color: Kirigami.Theme.neutralTextColor
+                    color: Kirigami.Theme.disabledTextColor
                 }
                 Repeater {
                     model: page.unlockedAchievements()
@@ -1591,7 +1599,7 @@ Kirigami.ScrollablePage {
                             page.lockedAchievements().length === 0
                     text: qsTr("No locked achievements.")
                     Layout.fillWidth: true
-                    color: Kirigami.Theme.neutralTextColor
+                    color: Kirigami.Theme.disabledTextColor
                 }
                 Repeater {
                     model: page.lockedAchievements()

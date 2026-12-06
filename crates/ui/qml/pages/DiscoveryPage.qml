@@ -228,7 +228,7 @@ Kirigami.ScrollablePage {
                     .arg(availableGameRow.game.unlocked_achievements)
                     .arg(availableGameRow.game.total_achievements)
                     .arg(page.lastPlayedText(availableGameRow.game.last_played))
-                color: Kirigami.Theme.neutralTextColor
+                color: Kirigami.Theme.disabledTextColor
                 font: Kirigami.Theme.smallFont
             }
         }
@@ -396,7 +396,7 @@ Kirigami.ScrollablePage {
                         ? qsTr("%1 of %2 shown").arg(page.shownAvailableGames.length)
                               .arg(page.availableGames.length)
                         : ""
-                    color: Kirigami.Theme.neutralTextColor
+                    color: Kirigami.Theme.disabledTextColor
                 }
             }
             Kirigami.Separator { Layout.fillWidth: true }
@@ -652,7 +652,7 @@ Kirigami.ScrollablePage {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         text: page.selectedLocation ? page.selectedLocation.path : ""
-                        color: Kirigami.Theme.neutralTextColor
+                        color: Kirigami.Theme.disabledTextColor
                         wrapMode: Text.WrapAnywhere
                     }
                 }
@@ -686,7 +686,8 @@ Kirigami.ScrollablePage {
                             .arg(scan.duration_ms || 0)
                             .arg(scan.truncated ? qsTr(" · truncated") : "")
                     }
-                    color: Kirigami.Theme.neutralTextColor
+                    color: page.selectedLocation && page.scanFor(page.selectedLocation.id).truncated
+                        ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.disabledTextColor
                 }
                 Controls.Label {
                     Layout.fillWidth: true
@@ -737,7 +738,7 @@ Kirigami.ScrollablePage {
                                 visible: !page.selectedLocation
                                     || (page.selectedLocation.ignored_app_ids || []).length === 0
                                 text: qsTr("No ignored games.")
-                                color: Kirigami.Theme.neutralTextColor
+                                color: Kirigami.Theme.disabledTextColor
                             }
                             Repeater {
                                 model: page.selectedLocation
@@ -799,7 +800,7 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
             text: qsTr("New locations are manual by default. Turn on automatic scanning for locations you want checked on the shared interval.")
-            color: Kirigami.Theme.neutralTextColor
+            color: Kirigami.Theme.disabledTextColor
         }
         RowLayout {
             Layout.fillWidth: true
@@ -807,7 +808,6 @@ Kirigami.ScrollablePage {
             Controls.Label {
                 objectName: "currentScanIntervalLabel"
                 text: qsTr("%1 seconds").arg(page.settings.auto_scan_interval_seconds || 60)
-                color: Kirigami.Theme.positiveTextColor
             }
             Controls.Button {
                 objectName: "editScanIntervalButton"
@@ -917,7 +917,7 @@ Kirigami.ScrollablePage {
                                 Layout.minimumWidth: 0
                                 text: locationCard.modelData.path
                                 elide: Text.ElideMiddle
-                                color: Kirigami.Theme.neutralTextColor
+                                color: Kirigami.Theme.disabledTextColor
                             }
                             Controls.ToolButton {
                                 objectName: "changeLocationPathButton"
@@ -938,7 +938,7 @@ Kirigami.ScrollablePage {
                             Controls.Label {
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
-                                color: Kirigami.Theme.neutralTextColor
+                                color: Kirigami.Theme.disabledTextColor
                                 text: {
                                     var tick = page.relativeTimeTick
                                     return locationCard.scan.completed_at
@@ -1047,7 +1047,7 @@ Kirigami.ScrollablePage {
             visible: page.availableGames.length > 0
             wrapMode: Text.WordWrap
             text: qsTr("Found in Steam's stats folder but not imported. A game joins the Library on its own when it unlocks a new achievement or starts from Steam; add any other here.")
-            color: Kirigami.Theme.neutralTextColor
+            color: Kirigami.Theme.disabledTextColor
         }
         Repeater {
             model: page.availableGames.slice(0, page.availablePreviewCount)
@@ -1078,7 +1078,7 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
             text: qsTr("Tracks playtime by checking running processes. Turning it off stops playtime tracking for every game until you turn it back on; to stop everything for a while, pause the daemon on the Status page instead.")
-            color: Kirigami.Theme.neutralTextColor
+            color: Kirigami.Theme.disabledTextColor
         }
         RowLayout {
             Layout.fillWidth: true
@@ -1087,7 +1087,6 @@ Kirigami.ScrollablePage {
             Controls.Label {
                 objectName: "currentProcessScanIntervalLabel"
                 text: qsTr("%1 seconds").arg(page.processScanInterval)
-                color: Kirigami.Theme.positiveTextColor
             }
             Controls.Button {
                 objectName: "editProcessScanIntervalButton"
@@ -1108,7 +1107,7 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     text: qsTr("Tracks games started by Steam by their AppID, without binding an executable, and adds them to the Library when they are not there yet.")
-                    color: Kirigami.Theme.neutralTextColor
+                    color: Kirigami.Theme.disabledTextColor
                 }
             }
             Controls.Switch {
@@ -1131,7 +1130,7 @@ Kirigami.ScrollablePage {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 text: qsTr("Removed and ignored games that Steam game detection will not add back:")
-                color: Kirigami.Theme.neutralTextColor
+                color: Kirigami.Theme.disabledTextColor
             }
             Repeater {
                 model: Object.keys(page.ignoredLaunchedGames)

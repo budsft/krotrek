@@ -222,7 +222,7 @@ Kirigami.Page {
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
             text: qsTr("Move play sessions and achievement unlocks to Krotrek on another system. Importing never duplicates a session, and games that are not installed there are still added to its Library.")
-            color: Kirigami.Theme.neutralTextColor
+            color: Kirigami.Theme.disabledTextColor
         }
 
         // A compact filter bar: each picker is only as wide as its widest
@@ -315,7 +315,7 @@ Kirigami.Page {
                 : (page.rangeMode === 0
                     ? qsTr("Every session matching these filters has been exported. Choose All or a date range to export again.")
                     : qsTr("No sessions match these filters."))
-            color: Kirigami.Theme.neutralTextColor
+            color: Kirigami.Theme.disabledTextColor
         }
         ListView {
             id: sessionList
@@ -346,7 +346,7 @@ Kirigami.Page {
                     }
                     Controls.Label {
                         text: page.startedText(row.modelData)
-                        color: Kirigami.Theme.neutralTextColor
+                        color: Kirigami.Theme.disabledTextColor
                     }
                     Controls.Label {
                         Layout.preferredWidth: 64
@@ -453,7 +453,7 @@ Kirigami.Page {
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
                         text: page.gameReportText(gameReport.modelData)
-                        color: Kirigami.Theme.neutralTextColor
+                        color: Kirigami.Theme.disabledTextColor
                     }
                 }
             }
@@ -462,7 +462,7 @@ Kirigami.Page {
                 visible: page.importChanges(page.importPreview) === 0
                 wrapMode: Text.WordWrap
                 text: qsTr("Everything in this file is already here. There is nothing new to import.")
-                color: Kirigami.Theme.neutralTextColor
+                color: Kirigami.Theme.disabledTextColor
             }
             Controls.Label {
                 Layout.fillWidth: true

@@ -54,7 +54,7 @@ Kirigami.ScrollablePage {
             wrapMode: Text.WordWrap
             textFormat: Text.PlainText
             text: qsTr("Known layouts supported by Krotrek. PREFIX is the Wine/Proton prefix, <USER> is its Windows user, and <APPID> is the Steam AppID. <ACCOUNT> is the Steam account ID; Steam games are read from the Steam client's own folder, not from a prefix. These paths are shown whether or not they exist on disk.")
-            color: Kirigami.Theme.neutralTextColor
+            color: Kirigami.Theme.disabledTextColor
         }
 
         Repeater {

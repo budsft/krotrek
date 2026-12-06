@@ -36,7 +36,7 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
             text: qsTr("Poster is the default. Icon uses square artwork when available; Detail shows tracking information in a list.")
-            color: Kirigami.Theme.neutralTextColor
+            color: Kirigami.Theme.disabledTextColor
         }
 
         Kirigami.Separator { Layout.fillWidth: true }
@@ -57,7 +57,7 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
             text: qsTr("When a configured game starts, krotrekd sends one native Plasma notification and begins tracking the play session. New achievement unlocks also notify, with the game name and achievement; a Goldberg-compatible definition file supplies a friendly name, description, and icon. Unlocks found on the first scan or imported from another Krotrek are recorded silently.")
-            color: Kirigami.Theme.neutralTextColor
+            color: Kirigami.Theme.disabledTextColor
         }
 
         Kirigami.Separator { Layout.fillWidth: true }
@@ -69,7 +69,7 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
             text: qsTr("Optional community posters and icons. Enter your SteamGridDB API key; Krotrek stores it locally with owner-only access. New or refreshed games use it. Steam artwork remains the fallback.")
-            color: Kirigami.Theme.neutralTextColor
+            color: Kirigami.Theme.disabledTextColor
         }
         RowLayout {
             Layout.fillWidth: true
@@ -100,7 +100,7 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
             text: qsTr("Get a personal API key from steamgriddb.com/profile/preferences/api. Use a game's Refresh metadata action to update existing artwork.")
-            color: Kirigami.Theme.neutralTextColor
+            color: Kirigami.Theme.disabledTextColor
         }
         Kirigami.InlineMessage {
             Layout.fillWidth: true
