@@ -489,7 +489,7 @@ impl DaemonState {
         for summary in &mut library {
             summary.poster_path =
                 self.library_artwork_path(&summary.app_id, &["sgdb_600x900", "library_600x900"]);
-            summary.icon_path = self.library_artwork_path(&summary.app_id, &["sgdb_icon"]);
+            summary.icon_path = self.game_icon_path(&summary.app_id);
         }
         Ok(serde_json::to_string(&library)?)
     }
@@ -504,11 +504,36 @@ impl DaemonState {
             .ok_or_else(|| anyhow!("library game does not exist"))?;
         detail.summary.poster_path =
             self.library_artwork_path(&detail.summary.app_id, &["sgdb_600x900", "library_600x900"]);
-        detail.summary.icon_path =
-            self.library_artwork_path(&detail.summary.app_id, &["sgdb_icon"]);
+        detail.summary.icon_path = self.game_icon_path(&detail.summary.app_id);
         // The game open in the window gets its icons first.
         self.prioritize_icons(&detail.summary.app_id);
         Ok(serde_json::to_string(&detail)?)
+    }
+
+    /// A game's square icon: SteamGridDB's when configured, else the one
+    /// copied from the local Steam client.
+    pub(crate) fn game_icon_path(&self, app_id: &str) -> Option<PathBuf> {
+        self.library_artwork_path(app_id, &["sgdb_icon", "steam_icon"])
+    }
+
+    /// Keep the local Steam client's icon for a game.
+    pub(crate) fn save_steam_icon(
+        &self,
+        app_id: &str,
+        icon: &krotrek_core::tracking::SteamIcon,
+    ) -> Result<()> {
+        krotrek_core::canonical_steam_app_id(app_id)?;
+        let artwork_dir = self.paths.game_data_dir(app_id).join("artwork");
+        atomic_write(
+            &artwork_dir.join(format!("steam_icon.{}", icon.extension)),
+            &icon.bytes,
+        )?;
+        for extension in ["jpg", "png", "webp", "gif"] {
+            if extension != icon.extension {
+                let _ = fs::remove_file(artwork_dir.join(format!("steam_icon.{extension}")));
+            }
+        }
+        Ok(())
     }
 
     fn library_artwork_path(&self, app_id: &str, names: &[&str]) -> Option<PathBuf> {

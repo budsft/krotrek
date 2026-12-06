@@ -593,6 +593,9 @@ impl CatalogFetcher {
                 parse_official_response_at(&body, &app_id, &language, Timestamp::now())
             }) {
             Ok(catalog) => return Ok(catalog),
+            // Steam's own answer that the game has none is final: the
+            // fallbacks would only fail or agree.
+            Err(CatalogError::NoAchievements) => return Err(CatalogError::NoAchievements),
             Err(error) => failures.push(format!("official Steam: {error}")),
         }
 
@@ -1241,7 +1244,7 @@ fn parse_official_response_at(
     fetched_at: Timestamp,
 ) -> Result<AchievementCatalog, CatalogError> {
     let root: Value = serde_json::from_str(input)?;
-    let entries = find_array_at_paths(
+    let Some(entries) = find_array_at_paths(
         &root,
         &[
             &["playerstats", "achievements"],
@@ -1249,10 +1252,19 @@ fn parse_official_response_at(
             &["game", "availableGameStats", "achievements"],
             &["achievements"],
         ],
-    )
-    .ok_or_else(|| {
-        CatalogError::InvalidShape("official response has no achievements array".to_owned())
-    })?;
+    ) else {
+        // Steam answers `{"response":{}}` for a game without achievements.
+        if root
+            .get("response")
+            .and_then(Value::as_object)
+            .is_some_and(|response| !response.contains_key("achievements"))
+        {
+            return Err(CatalogError::NoAchievements);
+        }
+        return Err(CatalogError::InvalidShape(
+            "official response has no achievements array".to_owned(),
+        ));
+    };
     parse_array_catalog(
         entries,
         app_id,
@@ -2662,6 +2674,18 @@ mod tests {
                 .source_url
                 .is_some()
         );
+    }
+
+    #[test]
+    fn official_empty_response_means_the_game_has_no_achievements() {
+        assert!(matches!(
+            parse_official_response(r#"{"response":{}}"#, "2707900", "english"),
+            Err(CatalogError::NoAchievements)
+        ));
+        assert!(matches!(
+            parse_official_response(r#"{"unexpected":{}}"#, "2707900", "english"),
+            Err(CatalogError::InvalidShape(_))
+        ));
     }
 
     #[test]

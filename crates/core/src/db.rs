@@ -1429,7 +1429,13 @@ impl Database {
     /// Add a game the Steam client launched to the Library, with no sources
     /// or matchers; it is tracked by AppID.  Returns false when the AppID is
     /// already in the Library.
-    pub fn add_launched_game(&mut self, app_id: &str) -> Result<bool, DatabaseError> {
+    /// Add a game the Steam client launched.  Without a local `title` it is
+    /// named `Steam <appid>` until its metadata arrives.
+    pub fn add_launched_game(
+        &mut self,
+        app_id: &str,
+        title: Option<&str>,
+    ) -> Result<bool, DatabaseError> {
         crate::models::canonical_steam_app_id(app_id)
             .map_err(|error| DatabaseError::Profile(error.to_string()))?;
         let now = Timestamp::now().to_rfc3339();
@@ -1443,7 +1449,10 @@ impl Database {
             params![
                 Uuid::new_v4().to_string(),
                 app_id,
-                format!("Steam {app_id}"),
+                title
+                    .map(str::trim)
+                    .filter(|title| !title.is_empty())
+                    .map_or_else(|| format!("Steam {app_id}"), ToOwned::to_owned),
                 AchievementParserKind::GoldbergJson.as_str(),
                 now,
             ],
@@ -4128,17 +4137,35 @@ mod tests {
     #[test]
     fn launched_games_join_the_library_once_without_sources() {
         let mut db = Database::open_in_memory().unwrap();
-        assert!(db.add_launched_game("570").unwrap());
-        assert!(!db.add_launched_game("570").unwrap());
-        assert!(db.add_launched_game("0570").is_err());
+        assert!(db.add_launched_game("570", None).unwrap());
+        assert!(!db.add_launched_game("570", Some("Dota 2")).unwrap());
+        assert!(db.add_launched_game("0570", None).is_err());
+        assert!(db.add_launched_game("480", Some(" Spacewar ")).unwrap());
         let profiles = db.list_profiles().unwrap();
-        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles.len(), 2);
+        let names = profiles
+            .iter()
+            .map(|stored| {
+                (
+                    stored.profile.app_id.as_str(),
+                    stored.profile.display_name.as_str(),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(
+            names,
+            BTreeMap::from([("480", "Spacewar"), ("570", "Steam 570")])
+        );
+        let profiles = profiles
+            .into_iter()
+            .filter(|stored| stored.profile.app_id == "570")
+            .collect::<Vec<_>>();
         assert_eq!(profiles[0].profile.app_id, "570");
         assert!(profiles[0].profile.effective_sources().is_empty());
         assert!(profiles[0].profile.matchers.is_empty());
         assert_eq!(
             db.metadata_due_app_ids(Timestamp::now(), 16).unwrap(),
-            ["570"]
+            ["480", "570"]
         );
     }
 

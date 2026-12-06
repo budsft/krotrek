@@ -550,7 +550,8 @@ impl DaemonState {
             .map_err(|_| anyhow!("configuration lock is poisoned"))?
             .notifications_enabled;
         if global_notifications_enabled && profile_notifications_enabled {
-            match self.notifier.game_started(game_name).await {
+            let icon = self.game_icon_path(app_id);
+            match self.notifier.game_started(game_name, icon.as_deref()).await {
                 Ok(notification_id) => {
                     info!(app_id, notification_id, "game-start notification delivered")
                 }
