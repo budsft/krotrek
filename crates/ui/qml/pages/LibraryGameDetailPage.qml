@@ -264,7 +264,7 @@ Kirigami.ScrollablePage {
         var fields = ["title", "running", "playtime_configured", "total_playtime_seconds",
                       "unlocked_achievements", "total_achievements", "source_health",
                       "cached_catalog", "metadata_state", "poster_path", "icon_path",
-                      "cover_path", "artwork_version"]
+                      "cover_path", "hero_path", "artwork_version"]
         for (var i = 0; i < fields.length; ++i) {
             var key = fields[i]
             if ((left[key] || "") !== (right[key] || "")) return true
@@ -656,29 +656,35 @@ Kirigami.ScrollablePage {
         width: page.availableWidth
         implicitHeight: content.implicitHeight + 2 * content.anchors.margins
 
-        // The game's poster as a faded backdrop behind the header: it fades out
-        // toward the title on the left and into the page below.
+        // The game's hero, or else its poster, as a faded backdrop behind the
+        // header: it fades out toward the title on the left and into the page
+        // below.
         Item {
             id: backdrop
             objectName: "gameBackdrop"
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            height: content.anchors.margins + heroGrid.y + heroGrid.height + Kirigami.Units.gridUnit * 5
+            readonly property real headerHeight: content.anchors.margins + heroGrid.y + heroGrid.height
+                                                 + Kirigami.Units.gridUnit * 5
+            // Heroes are about 3:1; a taller backdrop would show only a thin slice.
+            height: backdropImage.hero ? Math.min(headerHeight, width / 2) : headerHeight
             visible: backdropImage.status === Image.Ready
             clip: true
             Image {
                 id: backdropImage
+                readonly property var summary: page.detail.summary || ({})
+                readonly property bool hero: !!summary.hero_path
+                readonly property string path: summary.hero_path || summary.poster_path
+                                               || summary.cover_path || ""
                 anchors.top: parent.top
                 anchors.right: parent.right
-                width: Math.max(parent.width * 0.72, height / 1.5)
+                width: hero ? parent.width : Math.max(parent.width * 0.72, height / 1.5)
                 height: parent.height
-                source: page.detail.summary
-                    && (page.detail.summary.poster_path || page.detail.summary.cover_path)
-                    // Refreshed artwork keeps its path; the version makes Qt load the new file.
-                    ? page.localUrl(page.detail.summary.poster_path || page.detail.summary.cover_path)
-                      + "?v=" + (page.detail.summary.artwork_version || 0) : ""
-                sourceSize.width: 1000
+                // Refreshed artwork keeps its path; the version makes Qt load the new file.
+                source: path ? page.localUrl(path) + "?v=" + (summary.artwork_version || 0) : ""
+                // A hero is wider than the header, so its height limits the detail.
+                sourceSize: hero ? Qt.size(0, 800) : Qt.size(1000, 0)
                 fillMode: Image.PreserveAspectCrop
                 verticalAlignment: Image.AlignTop
                 asynchronous: true
@@ -689,8 +695,9 @@ Kirigami.ScrollablePage {
                 gradient: Gradient {
                     orientation: Gradient.Horizontal
                     GradientStop { position: 0.0; color: Kirigami.Theme.backgroundColor }
-                    GradientStop { position: 0.3; color: Qt.alpha(Kirigami.Theme.backgroundColor, 0.7) }
-                    GradientStop { position: 0.65; color: Qt.alpha(Kirigami.Theme.backgroundColor, 0.2) }
+                    // A hero also lies behind the title and stats, so it fades more.
+                    GradientStop { position: 0.3; color: Qt.alpha(Kirigami.Theme.backgroundColor, backdropImage.hero ? 0.85 : 0.7) }
+                    GradientStop { position: 0.65; color: Qt.alpha(Kirigami.Theme.backgroundColor, backdropImage.hero ? 0.45 : 0.2) }
                     GradientStop { position: 1.0; color: "transparent" }
                 }
             }
@@ -869,6 +876,19 @@ Kirigami.ScrollablePage {
                                 preferredWidth: 240
                             }
                             onClicked: page.client.refresh_game_metadata(page.detail.summary.app_id)
+                        }
+                        Controls.Button {
+                            id: changeArtworkButton
+                            objectName: "changeArtworkButton"
+                            text: qsTr("Change artwork")
+                            icon.name: "folder-pictures"
+                            enabled: !!page.detail.summary
+                            WideToolTip {
+                                text: qsTr("Pick a poster, icon or banner from SteamGridDB")
+                                visible: changeArtworkButton.hovered
+                                preferredWidth: 240
+                            }
+                            onClicked: artworkDialog.open()
                         }
                         Controls.Button {
                             id: removeGameButton
@@ -1588,6 +1608,14 @@ Kirigami.ScrollablePage {
 
             }
         }
+    }
+
+    ArtworkDialog {
+        id: artworkDialog
+        parent: page.appWindow && page.appWindow.contentItem
+                ? page.appWindow.contentItem : page
+        client: page.client
+        appId: page.detail.summary ? page.detail.summary.app_id : ""
     }
 
     Controls.Dialog {

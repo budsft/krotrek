@@ -27,6 +27,8 @@ pub const MAX_CATALOG_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum size accepted for one achievement image.
 pub const MAX_ACHIEVEMENT_ASSET_BYTES: usize = 512 * 1024;
 pub const MAX_GAME_ARTWORK_BYTES: usize = 2 * 1024 * 1024;
+/// Heroes are up to 3840x1240.
+const MAX_HERO_BYTES: usize = 8 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
 const MAX_ACHIEVEMENTS: usize = 10_000;
 /// The Library draws icons at 90px; this covers a 2x display.
@@ -720,18 +722,35 @@ impl CatalogFetcher {
         None
     }
 
-    /// Fetch one static community poster or icon for a Steam AppID.
-    /// The key is sent only to the fixed SteamGridDB API origin.
+    /// Fetch the preferred static community image for a Steam AppID.
     pub async fn fetch_steamgriddb_artwork(
         &self,
         app_id: impl AsRef<str>,
         key: &str,
-        icon: bool,
+        kind: SteamGridDbArtwork,
     ) -> Result<Option<FetchedAchievementAsset>, CatalogError> {
+        let images = self.list_steamgriddb_artwork(app_id, key, kind).await?;
+        match select_steamgriddb_image(&images, kind) {
+            Some(image) => self
+                .fetch_steamgriddb_image(image.url.clone(), kind)
+                .await
+                .map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// List the static community images for a Steam AppID, best-ranked first.
+    /// The key is sent only to the fixed SteamGridDB API origin.
+    pub async fn list_steamgriddb_artwork(
+        &self,
+        app_id: impl AsRef<str>,
+        key: &str,
+        kind: SteamGridDbArtwork,
+    ) -> Result<Vec<SteamGridDbImage>, CatalogError> {
         let app_id = validate_app_id(app_id.as_ref())?;
-        let kind = if icon { "icons" } else { "grids" };
         let mut url = Url::parse(&format!(
-            "https://www.steamgriddb.com/api/v2/{kind}/steam/{app_id}"
+            "https://www.steamgriddb.com/api/v2/{}/steam/{app_id}",
+            kind.endpoint()
         ))?;
         {
             let mut query = url.query_pairs_mut();
@@ -739,7 +758,7 @@ impl CatalogFetcher {
             query.append_pair("nsfw", "false");
             query.append_pair("humor", "false");
             query.append_pair("epilepsy", "false");
-            if !icon {
+            if kind == SteamGridDbArtwork::Poster {
                 query.append_pair("dimensions", "600x900");
             }
         }
@@ -764,7 +783,7 @@ impl CatalogFetcher {
                 message: error.to_string(),
             })?;
         if response.status().as_u16() == 404 {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         if !response.status().is_success() {
             return Err(CatalogError::HttpStatus {
@@ -797,30 +816,39 @@ impl CatalogFetcher {
             body.extend_from_slice(&chunk);
         }
         let root: Value = serde_json::from_slice(&body)?;
-        let Some(image_url) = select_steamgriddb_image(&root, icon) else {
-            return Ok(None);
-        };
+        Ok(parse_steamgriddb_images(&root, kind))
+    }
+
+    /// Download one image listed by [`Self::list_steamgriddb_artwork`].
+    pub async fn fetch_steamgriddb_image(
+        &self,
+        image_url: Url,
+        kind: SteamGridDbArtwork,
+    ) -> Result<FetchedAchievementAsset, CatalogError> {
+        if !is_allowed_steamgriddb_image_url(&image_url) {
+            return Err(CatalogError::InvalidShape(
+                "artwork must be a SteamGridDB image".to_owned(),
+            ));
+        }
         let (headers, bytes) = self
-            .fetch_bytes(image_url.clone(), MAX_GAME_ARTWORK_BYTES)
+            .fetch_bytes(image_url.clone(), kind.max_bytes())
             .await?;
         let mime_type = validated_image(&headers, &bytes)?;
-        if !image_dimensions(&mime_type, &bytes).is_some_and(|(width, height)| {
-            width > 0
-                && if icon {
-                    width == height
-                } else {
-                    height > width
-                }
-        }) {
-            return Ok(None);
+        if !image_dimensions(&mime_type, &bytes)
+            .is_some_and(|(width, height)| kind.has_shape(width, height))
+        {
+            return Err(CatalogError::InvalidShape(format!(
+                "SteamGridDB image has the wrong shape for a {}",
+                kind.name()
+            )));
         }
-        Ok(Some(FetchedAchievementAsset {
+        Ok(FetchedAchievementAsset {
             sha256: hex_digest(&bytes),
             mime_type,
             size: bytes.len() as u64,
             source_url: image_url,
             bytes,
-        }))
+        })
     }
 
     /// Fetch metadata, falling back to a previously exported compatible local
@@ -1197,53 +1225,142 @@ fn is_allowed_https_url(url: &Url) -> bool {
         })
 }
 
-/// Pick the best-ranked image. Icons come in every size from 8px up, so prefer
-/// the best-ranked one that stays sharp in the Library, else the largest.
-fn select_steamgriddb_image(root: &Value, icon: bool) -> Option<Url> {
-    let mut images = root
-        .get("data")
+/// The kinds of SteamGridDB artwork Krotrek keeps for a game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SteamGridDbArtwork {
+    Poster,
+    Icon,
+    /// The wide banner behind the game page's header.
+    Hero,
+}
+
+impl SteamGridDbArtwork {
+    pub const ALL: [Self; 3] = [Self::Poster, Self::Icon, Self::Hero];
+
+    /// Name used over D-Bus and for saved choices.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Poster => "poster",
+            Self::Icon => "icon",
+            Self::Hero => "hero",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+
+    /// File name, without extension, in the game's artwork folder.
+    pub const fn file_stem(self) -> &'static str {
+        match self {
+            Self::Poster => "sgdb_600x900",
+            Self::Icon => "sgdb_icon",
+            Self::Hero => "sgdb_hero",
+        }
+    }
+
+    const fn endpoint(self) -> &'static str {
+        match self {
+            Self::Poster => "grids",
+            Self::Icon => "icons",
+            Self::Hero => "heroes",
+        }
+    }
+
+    const fn max_bytes(self) -> usize {
+        match self {
+            Self::Poster | Self::Icon => MAX_GAME_ARTWORK_BYTES,
+            Self::Hero => MAX_HERO_BYTES,
+        }
+    }
+
+    const fn has_shape(self, width: u32, height: u32) -> bool {
+        match self {
+            Self::Poster => height > width,
+            Self::Icon => width == height,
+            Self::Hero => width > height,
+        }
+    }
+}
+
+/// One community image offered by SteamGridDB.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SteamGridDbImage {
+    pub url: Url,
+    pub thumb: Url,
+    pub width: u64,
+    pub height: u64,
+}
+
+/// The usable images in a SteamGridDB response, in its ranking order.
+fn parse_steamgriddb_images(root: &Value, kind: SteamGridDbArtwork) -> Vec<SteamGridDbImage> {
+    let image_url = |value: &Value| {
+        Url::parse(value.as_str()?)
+            .ok()
+            .filter(is_allowed_steamgriddb_image_url)
+    };
+    root.get("data")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(|item| {
-            let url = Url::parse(item.get("url")?.as_str()?).ok()?;
+            let url = image_url(item.get("url")?)?;
             let side = |name| item.get(name).and_then(Value::as_u64).unwrap_or(0);
-            is_allowed_steamgriddb_image_url(&url).then(|| (url, side("width"), side("height")))
-        });
-    if !icon {
-        return images.next().map(|(url, ..)| url);
-    }
-    // ICO files are not a supported artwork format.
-    let icons: Vec<_> = images
-        .filter(|(url, width, height)| {
-            width == height && !url.path().to_ascii_lowercase().ends_with(".ico")
+            Some(SteamGridDbImage {
+                thumb: item
+                    .get("thumb")
+                    .and_then(image_url)
+                    .unwrap_or_else(|| url.clone()),
+                url,
+                width: side("width"),
+                height: side("height"),
+            })
         })
-        .collect();
-    icons
+        .filter(|image| {
+            // ICO files are not a supported artwork format.
+            !image.url.path().to_ascii_lowercase().ends_with(".ico")
+                && (kind != SteamGridDbArtwork::Icon || image.width == image.height)
+        })
+        .collect()
+}
+
+/// Pick the best-ranked image. Icons come in every size from 8px up, so prefer
+/// the best-ranked one that stays sharp in the Library, else the largest.
+fn select_steamgriddb_image(
+    images: &[SteamGridDbImage],
+    kind: SteamGridDbArtwork,
+) -> Option<&SteamGridDbImage> {
+    if kind != SteamGridDbArtwork::Icon {
+        return images.first();
+    }
+    images
         .iter()
-        .find(|(_, width, _)| *width >= MIN_STEAMGRIDDB_ICON_SIDE)
+        .find(|image| image.width >= MIN_STEAMGRIDDB_ICON_SIDE)
         // `max_by_key` keeps the last of equals; reverse to keep the best-ranked.
-        .or_else(|| icons.iter().rev().max_by_key(|(_, width, _)| *width))
-        .map(|(url, ..)| url.clone())
+        .or_else(|| images.iter().rev().max_by_key(|image| image.width))
 }
 
 fn is_allowed_steamgriddb_image_url(url: &Url) -> bool {
     if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
         return false;
     }
-    match url.host_str() {
-        Some("cdn2.steamgriddb.com" | "cdn.steamgriddb.com") => ["/grid/", "/icon/", "/thumb/"]
-            .iter()
-            .any(|prefix| url.path().starts_with(prefix)),
-        Some("s3.amazonaws.com") => [
-            "/steamgriddb/grid/",
-            "/steamgriddb/icon/",
-            "/steamgriddb/thumb/",
+    let path = match url.host_str() {
+        Some("cdn2.steamgriddb.com" | "cdn.steamgriddb.com") => Some(url.path()),
+        Some("s3.amazonaws.com") => url.path().strip_prefix("/steamgriddb"),
+        _ => None,
+    };
+    path.is_some_and(|path| {
+        [
+            "/grid/",
+            "/hero/",
+            "/icon/",
+            "/thumb/",
+            "/hero_thumb/",
+            "/icon_thumb/",
         ]
         .iter()
-        .any(|prefix| url.path().starts_with(prefix)),
-        _ => false,
-    }
+        .any(|prefix| path.starts_with(prefix))
+    })
 }
 
 /// Exposed for tests and callers that construct source URLs themselves.
@@ -2943,6 +3060,9 @@ mod tests {
             &Url::parse("https://cdn2.steamgriddb.com/grid/asset.png").unwrap()
         ));
         assert!(url_is_allowed(
+            &Url::parse("https://cdn2.steamgriddb.com/hero/asset.png").unwrap()
+        ));
+        assert!(url_is_allowed(
             &Url::parse("https://s3.amazonaws.com/steamgriddb/icon/asset.png").unwrap()
         ));
         assert!(!url_is_allowed(
@@ -2955,7 +3075,7 @@ mod tests {
 
     #[test]
     fn steamgriddb_icons_prefer_sharp_sizes_over_rank() {
-        let select = |images: &[(&str, u64, u64)], icon| {
+        let select = |images: &[(&str, u64, u64)], kind| {
             let data: Vec<_> = images
                 .iter()
                 .map(|(name, width, height)| {
@@ -2966,9 +3086,11 @@ mod tests {
                     })
                 })
                 .collect();
-            select_steamgriddb_image(&serde_json::json!({ "data": data }), icon)
-                .and_then(|url| url.path().strip_prefix("/icon/").map(str::to_owned))
+            let images = parse_steamgriddb_images(&serde_json::json!({ "data": data }), kind);
+            select_steamgriddb_image(&images, kind)
+                .and_then(|image| image.url.path().strip_prefix("/icon/").map(str::to_owned))
         };
+        let icon = SteamGridDbArtwork::Icon;
         let ranked = [
             ("small.png", 32, 32),
             ("windows.ico", 256, 256),
@@ -2976,13 +3098,48 @@ mod tests {
             ("sharp.png", 256, 256),
             ("huge.png", 1024, 1024),
         ];
-        assert_eq!(select(&ranked, true).as_deref(), Some("sharp.png"));
-        // Posters are already filtered by size and keep their ranking.
-        assert_eq!(select(&ranked, false).as_deref(), Some("small.png"));
+        assert_eq!(select(&ranked, icon).as_deref(), Some("sharp.png"));
+        // Posters and heroes keep their ranking.
+        for kind in [SteamGridDbArtwork::Poster, SteamGridDbArtwork::Hero] {
+            assert_eq!(select(&ranked, kind).as_deref(), Some("small.png"));
+        }
         let only_small = [("a.png", 32, 32), ("b.png", 64, 64), ("c.png", 64, 64)];
-        assert_eq!(select(&only_small, true).as_deref(), Some("b.png"));
-        assert_eq!(select(&[("only.ico", 256, 256)], true), None);
-        assert_eq!(select(&[], true), None);
+        assert_eq!(select(&only_small, icon).as_deref(), Some("b.png"));
+        assert_eq!(select(&[("only.ico", 256, 256)], icon), None);
+        assert_eq!(select(&[], icon), None);
+    }
+
+    #[test]
+    fn steamgriddb_images_keep_only_allowed_urls() {
+        let root = serde_json::json!({ "data": [
+            {
+                "url": "https://cdn2.steamgriddb.com/hero/a.png",
+                "thumb": "https://cdn2.steamgriddb.com/hero_thumb/a.jpg",
+                "width": 1920,
+                "height": 620,
+            },
+            { "url": "https://evil.example/hero/b.png" },
+            {
+                "url": "https://cdn2.steamgriddb.com/hero/c.png",
+                "thumb": "https://evil.example/c.jpg",
+            },
+        ]});
+        let images = parse_steamgriddb_images(&root, SteamGridDbArtwork::Hero);
+        let urls: Vec<_> = images
+            .iter()
+            .map(|image| (image.url.path(), image.thumb.as_str()))
+            .collect();
+        assert_eq!(
+            urls,
+            [
+                (
+                    "/hero/a.png",
+                    "https://cdn2.steamgriddb.com/hero_thumb/a.jpg"
+                ),
+                ("/hero/c.png", "https://cdn2.steamgriddb.com/hero/c.png"),
+            ]
+        );
+        assert_eq!((images[0].width, images[0].height), (1920, 620));
     }
 
     #[test]

@@ -2,7 +2,10 @@
 
 use crate::DaemonState;
 use anyhow::{Result, anyhow};
-use krotrek_core::catalog::{CatalogError, persist_asset, save_catalog, steam_schema_catalog};
+use krotrek_core::catalog::{
+    CatalogError, FetchedAchievementAsset, SteamGridDbArtwork, persist_asset, save_catalog,
+    steam_schema_catalog,
+};
 use krotrek_core::tracking::discover_selected_roots;
 use krotrek_core::{
     AvailableGame, DiscoveryLocation, DiscoveryMode, DiscoveryScanStatus, LibraryGameDetail,
@@ -525,7 +528,10 @@ impl DaemonState {
         summary.poster_path =
             self.library_artwork_path(&summary.app_id, &["sgdb_600x900", "library_600x900"]);
         summary.icon_path = self.game_icon_path(&summary.app_id);
-        summary.artwork_version = [&summary.poster_path, &summary.icon_path]
+        summary.hero_path =
+            self.library_artwork_path(&summary.app_id, &[SteamGridDbArtwork::Hero.file_stem()]);
+        let artwork = [&summary.poster_path, &summary.icon_path, &summary.hero_path];
+        summary.artwork_version = artwork
             .into_iter()
             .flatten()
             .filter_map(|path| fs::metadata(path).ok()?.modified().ok())
@@ -574,6 +580,148 @@ impl DaemonState {
             }
         }
         None
+    }
+
+    fn artwork_choices_path(&self, app_id: &str) -> PathBuf {
+        self.paths
+            .game_data_dir(app_id)
+            .join("artwork/choices.json")
+    }
+
+    /// SteamGridDB images the player picked for a game, by artwork kind.
+    fn artwork_choices(&self, app_id: &str) -> BTreeMap<String, url::Url> {
+        let choices: BTreeMap<String, String> = fs::read(self.artwork_choices_path(app_id))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        choices
+            .into_iter()
+            .filter_map(|(kind, url)| Some((kind, url::Url::parse(&url).ok()?)))
+            .collect()
+    }
+
+    fn save_artwork_choice(
+        &self,
+        app_id: &str,
+        kind: SteamGridDbArtwork,
+        url: Option<url::Url>,
+    ) -> Result<()> {
+        let mut choices = self.artwork_choices(app_id);
+        match url {
+            Some(url) => choices.insert(kind.name().to_owned(), url),
+            None => choices.remove(kind.name()),
+        };
+        let choices: BTreeMap<_, _> = choices
+            .iter()
+            .map(|(kind, url)| (kind, url.as_str()))
+            .collect();
+        atomic_write(
+            &self.artwork_choices_path(app_id),
+            &serde_json::to_vec_pretty(&choices)?,
+        )
+    }
+
+    fn save_steamgriddb_artwork(
+        &self,
+        app_id: &str,
+        kind: SteamGridDbArtwork,
+        asset: &FetchedAchievementAsset,
+    ) -> Result<()> {
+        let extension = match asset.mime_type.as_str() {
+            "image/png" => "png",
+            "image/webp" => "webp",
+            "image/gif" => "gif",
+            _ => "jpg",
+        };
+        let artwork_dir = self.paths.game_data_dir(app_id).join("artwork");
+        let name = kind.file_stem();
+        atomic_write(
+            &artwork_dir.join(format!("{name}.{extension}")),
+            &asset.bytes,
+        )?;
+        for old_extension in ["jpg", "png", "webp", "gif"] {
+            if old_extension != extension {
+                let _ = fs::remove_file(artwork_dir.join(format!("{name}.{old_extension}")));
+            }
+        }
+        Ok(())
+    }
+
+    fn steamgriddb_key(&self) -> Result<String> {
+        self.config_store
+            .load_steamgriddb_key()?
+            .ok_or_else(|| anyhow!("Save a SteamGridDB API key in Settings first."))
+    }
+
+    fn require_library_game(&self, app_id: &str) -> Result<()> {
+        let known = self
+            .db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?
+            .known_game_ids()?
+            .contains(app_id);
+        if known {
+            Ok(())
+        } else {
+            Err(anyhow!("library game does not exist"))
+        }
+    }
+
+    /// The SteamGridDB images a player can pick from, and their current pick.
+    pub async fn artwork_options_json(&self, app_id: &str, kind: &str) -> Result<String> {
+        let kind = artwork_kind(kind)?;
+        self.require_library_game(app_id)?;
+        let images = self
+            .catalog_fetcher
+            .list_steamgriddb_artwork(app_id, &self.steamgriddb_key()?, kind)
+            .await
+            .map_err(steamgriddb_error)?;
+        let images: Vec<_> = images
+            .iter()
+            .map(|image| {
+                json!({
+                    "url": image.url.as_str(),
+                    "thumb": image.thumb.as_str(),
+                    "width": image.width,
+                    "height": image.height,
+                })
+            })
+            .collect();
+        let selected = self.artwork_choices(app_id).remove(kind.name());
+        Ok(json!({
+            "images": images,
+            "selected": selected.as_ref().map_or("", url::Url::as_str),
+        })
+        .to_string())
+    }
+
+    /// Use one SteamGridDB image for a game and keep it across metadata
+    /// refreshes.  An empty `url` returns to the automatic choice.
+    pub async fn choose_artwork(&self, app_id: &str, kind: &str, url: &str) -> Result<()> {
+        let kind = artwork_kind(kind)?;
+        let choice = match url {
+            "" => None,
+            url => Some(url::Url::parse(url)?),
+        };
+        let gate = self.metadata_gate(app_id)?;
+        let _metadata_guard = gate.lock().await;
+        self.require_library_game(app_id)?;
+        let asset = match &choice {
+            Some(url) => Some(
+                self.catalog_fetcher
+                    .fetch_steamgriddb_image(url.clone(), kind)
+                    .await?,
+            ),
+            None => self
+                .catalog_fetcher
+                .fetch_steamgriddb_artwork(app_id, &self.steamgriddb_key()?, kind)
+                .await
+                .map_err(steamgriddb_error)?,
+        };
+        if let Some(asset) = asset {
+            self.save_steamgriddb_artwork(app_id, kind, &asset)?;
+        }
+        self.save_artwork_choice(app_id, kind, choice)
     }
 
     pub fn refresh_game_metadata(&self, app_id: &str) -> Result<()> {
@@ -991,31 +1139,32 @@ impl DaemonState {
                 )?;
         }
         if let Ok(Some(key)) = self.config_store.load_steamgriddb_key() {
-            for (name, icon) in [("sgdb_600x900", false), ("sgdb_icon", true)] {
-                match self
-                    .catalog_fetcher
-                    .fetch_steamgriddb_artwork(app_id, &key, icon)
-                    .await
-                {
+            let choices = self.artwork_choices(app_id);
+            for kind in SteamGridDbArtwork::ALL {
+                let fetched = match choices.get(kind.name()) {
+                    // The player's choice stays until they change it.
+                    Some(_)
+                        if self
+                            .library_artwork_path(app_id, &[kind.file_stem()])
+                            .is_some() =>
+                    {
+                        continue;
+                    }
+                    Some(url) => self
+                        .catalog_fetcher
+                        .fetch_steamgriddb_image(url.clone(), kind)
+                        .await
+                        .map(Some),
+                    None => {
+                        self.catalog_fetcher
+                            .fetch_steamgriddb_artwork(app_id, &key, kind)
+                            .await
+                    }
+                };
+                match fetched {
                     Ok(Some(asset)) => {
-                        let extension = match asset.mime_type.as_str() {
-                            "image/png" => "png",
-                            "image/webp" => "webp",
-                            "image/gif" => "gif",
-                            _ => "jpg",
-                        };
-                        let artwork_dir = game_dir.join("artwork");
-                        let path = artwork_dir.join(format!("{name}.{extension}"));
-                        if let Err(error) = atomic_write(&path, &asset.bytes) {
+                        if let Err(error) = self.save_steamgriddb_artwork(app_id, kind, &asset) {
                             warn!(%error, app_id, "could not persist SteamGridDB artwork");
-                        } else {
-                            for old_extension in ["jpg", "png", "webp", "gif"] {
-                                if old_extension != extension {
-                                    let _ = fs::remove_file(
-                                        artwork_dir.join(format!("{name}.{old_extension}")),
-                                    );
-                                }
-                            }
                         }
                     }
                     Ok(None) => {}
@@ -1291,6 +1440,19 @@ fn uncovered_steam_installs(
         .collect()
 }
 
+fn artwork_kind(name: &str) -> Result<SteamGridDbArtwork> {
+    SteamGridDbArtwork::from_name(name).ok_or_else(|| anyhow!("unknown artwork kind {name}"))
+}
+
+fn steamgriddb_error(error: CatalogError) -> anyhow::Error {
+    match error {
+        CatalogError::HttpStatus {
+            status: 401 | 403, ..
+        } => anyhow!("SteamGridDB rejected the API key. Save a new one in Settings."),
+        error => error.into(),
+    }
+}
+
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path
         .parent()
@@ -1551,6 +1713,42 @@ mod tests {
             .unwrap()
             .set_modified(SystemTime::now() + Duration::from_secs(age))
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn artwork_choices_are_kept_per_kind_and_only_from_steamgriddb() {
+        let state = Fixture::new().await;
+        let state = &state.state;
+        let image = |name: &str| {
+            url::Url::parse(&format!("https://cdn2.steamgriddb.com/{name}.png")).unwrap()
+        };
+        let (poster, hero) = (image("grid/a"), image("hero/b"));
+        state
+            .save_artwork_choice("480", SteamGridDbArtwork::Poster, Some(poster))
+            .unwrap();
+        state
+            .save_artwork_choice("480", SteamGridDbArtwork::Hero, Some(hero.clone()))
+            .unwrap();
+        state
+            .save_artwork_choice("480", SteamGridDbArtwork::Poster, None)
+            .unwrap();
+        assert_eq!(
+            state.artwork_choices("480"),
+            BTreeMap::from([("hero".to_owned(), hero)])
+        );
+        assert!(state.artwork_choices("570").is_empty());
+
+        // Only Library games have artwork, and only SteamGridDB provides it.
+        assert!(state.choose_artwork("480", "poster", "").await.is_err());
+        assert!(state.choose_artwork("480", "banner", "").await.is_err());
+        let elsewhere = url::Url::parse("https://example.com/grid/a.png").unwrap();
+        assert!(
+            state
+                .catalog_fetcher
+                .fetch_steamgriddb_image(elsewhere, SteamGridDbArtwork::Poster)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
