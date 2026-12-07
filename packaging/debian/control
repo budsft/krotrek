@@ -1,7 +1,7 @@
 Source: krotrek
 Section: utils
 Priority: optional
-Maintainer: budsft <maintainers@krotrek.invalid>
+Maintainer: budsft <budsft@gmail.com>
 Build-Depends:
  debhelper-compat (= 13),
  cargo,

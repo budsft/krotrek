@@ -13,7 +13,7 @@ krotrek (0.2.1) unstable; urgency=medium
   * Fix a metadata error for games without achievements and a wrong
     "history was imported" banner.
 
- -- budsft <maintainers@krotrek.invalid>  Sun, 06 Dec 2026 13:22:42 -0700
+ -- budsft <budsft@gmail.com>  Sun, 06 Dec 2026 13:22:42 -0700
 
 krotrek (0.2.0) unstable; urgency=medium
 
@@ -27,20 +27,20 @@ krotrek (0.2.0) unstable; urgency=medium
   * Fix discovery scheduling; replace chrono with time and upgrade sha2.
   * Upgrade the database schema to version 10; earlier releases cannot open it.
 
- -- budsft <maintainers@krotrek.invalid>  Sat, 05 Dec 2026 03:15:24 -0700
+ -- budsft <budsft@gmail.com>  Sat, 05 Dec 2026 03:15:24 -0700
 
 krotrek (0.1.9) unstable; urgency=medium
 
   * Add a Directory tab with known emulator runtime path templates.
 
- -- budsft <maintainers@krotrek.invalid>  Tue, 06 Oct 2026 20:19:26 -0700
+ -- budsft <budsft@gmail.com>  Tue, 06 Oct 2026 20:19:26 -0700
 
 krotrek (0.1.8) unstable; urgency=medium
 
   * Restore the standard Auto Scan switch and clarify the scan interval label.
   * Fix folder picker colors, application icon, and breadcrumb spacing.
 
- -- budsft <maintainers@krotrek.invalid>  Mon, 28 Sep 2026 06:58:23 +0000
+ -- budsft <budsft@gmail.com>  Mon, 28 Sep 2026 06:58:23 +0000
 
 krotrek (0.1.7) unstable; urgency=medium
 
@@ -48,41 +48,41 @@ krotrek (0.1.7) unstable; urgency=medium
   * Add Krollect connection testing and saved contact history; simplify service controls.
   * Add rare achievement sunburst animation and align package build versions.
 
- -- budsft <maintainers@krotrek.invalid>  Sun, 27 Sep 2026 10:21:09 +0000
+ -- budsft <budsft@gmail.com>  Sun, 27 Sep 2026 10:21:09 +0000
 
 krotrek (0.1.6) unstable; urgency=medium
 
   * Refine Library poster sizing, window controls, and Discovery profiles and dialogs.
   * Show ignored game names and prevent duplicate runtime sources after discovery changes.
 
- -- budsft <maintainers@krotrek.invalid>  Sat, 26 Sep 2026 11:29:38 +0000
+ -- budsft <budsft@gmail.com>  Sat, 26 Sep 2026 11:29:38 +0000
 
 krotrek (0.1.5) unstable; urgency=medium
 
   * Improve library artwork and controls, and restore the tray icon after session startup.
 
- -- budsft <maintainers@krotrek.invalid>  Fri, 25 Sep 2026 05:43:34 +0000
+ -- budsft <budsft@gmail.com>  Fri, 25 Sep 2026 05:43:34 +0000
 
 krotrek (0.1.4) unstable; urgency=medium
 
   * Automate executable binding and improve discovery metadata recovery.
 
- -- budsft <maintainers@krotrek.invalid>  Fri, 25 Sep 2026 02:01:21 +0000
+ -- budsft <budsft@gmail.com>  Fri, 25 Sep 2026 02:01:21 +0000
 
 krotrek (0.1.3) unstable; urgency=medium
 
   * Add prefix discovery, Library UI, and tray launch fixes.
 
- -- budsft <maintainers@krotrek.invalid>  Thu, 24 Sep 2026 10:35:00 +0000
+ -- budsft <budsft@gmail.com>  Thu, 24 Sep 2026 10:35:00 +0000
 
 krotrek (0.1.2) unstable; urgency=medium
 
   * Add URL-backed achievement image recovery and unlocked-only local artwork.
 
- -- budsft <maintainers@krotrek.invalid>  Mon, 21 Sep 2026 20:05:00 +0000
+ -- budsft <budsft@gmail.com>  Mon, 21 Sep 2026 20:05:00 +0000
 
 krotrek (0.1.0) unstable; urgency=medium
 
   * Initial release of the KDE Plasma offline game tracker.
 
- -- budsft <maintainers@krotrek.invalid>  Wed, 09 Sep 2026 00:00:00 +0000
+ -- budsft <budsft@gmail.com>  Wed, 09 Sep 2026 00:00:00 +0000

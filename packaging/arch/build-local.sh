@@ -31,10 +31,8 @@ tar \
   -czf "$archive" \
   .
 
-source_b2sum=$(b2sum "$archive" | cut -d' ' -f1)
-
 cd "$build_root"
-export KROTREK_SOURCE_ARCHIVE="file://$archive"
-export KROTREK_SOURCE_B2SUM="$source_b2sum"
+# makepkg uses the archive already in SRCDEST instead of downloading the tag.
+export SRCDEST="$build_root"
 export PKGDEST="$output_dir"
 makepkg --clean --cleanbuild --force "$@"
