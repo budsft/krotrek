@@ -23,8 +23,9 @@
     </p>
     <p>
       The resident daemon is designed for KDE Plasma, Wine/Proton prefixes,
-      and Flatpak-installed launchers. It has no game library or launcher
-      features and never scans the home directory without a selected root.
+      and Flatpak-installed launchers. It keeps a local game library but is
+      not a launcher, and never scans the home directory without a selected
+      root.
     </p>
   </description>
 </component>
