@@ -859,51 +859,6 @@ Kirigami.ScrollablePage {
                             details: healthy ? qsTr("Achievement list cached") : qsTr("Achievement list pending")
                         }
                     }
-
-                    RowLayout {
-                        objectName: "gameActions"
-                        Layout.topMargin: 2
-                        spacing: Kirigami.Units.smallSpacing
-                        Controls.Button {
-                            id: refreshMetadataButton
-                            objectName: "refreshMetadataButton"
-                            text: qsTr("Refresh metadata")
-                            icon.name: "view-refresh"
-                            enabled: !!page.detail.summary
-                            WideToolTip {
-                                text: qsTr("Fetch the title, artwork and achievement list again")
-                                visible: refreshMetadataButton.hovered
-                                preferredWidth: 240
-                            }
-                            onClicked: page.client.refresh_game_metadata(page.detail.summary.app_id)
-                        }
-                        Controls.Button {
-                            id: changeArtworkButton
-                            objectName: "changeArtworkButton"
-                            text: qsTr("Change artwork")
-                            icon.name: "folder-pictures"
-                            enabled: !!page.detail.summary
-                            WideToolTip {
-                                text: qsTr("Pick a poster, icon or banner from SteamGridDB")
-                                visible: changeArtworkButton.hovered
-                                preferredWidth: 240
-                            }
-                            onClicked: artworkDialog.open()
-                        }
-                        Controls.Button {
-                            id: removeGameButton
-                            objectName: "removeGameButton"
-                            text: qsTr("Remove")
-                            icon.name: "edit-delete"
-                            Accessible.name: qsTr("Remove game")
-                            WideToolTip {
-                                text: qsTr("Remove and ignore this game")
-                                visible: removeGameButton.hovered
-                                preferredWidth: 240
-                            }
-                            onClicked: removeDialog.open()
-                        }
-                    }
                 }
 
                 Controls.ItemDelegate {
@@ -1423,6 +1378,58 @@ Kirigami.ScrollablePage {
                         }
                     }
                 }
+
+                SectionCard {
+                    objectName: "manageSection"
+                    Layout.columnSpan: content.wide ? 2 : 1
+                    heading: qsTr("Manage game")
+                    symbol: "configure"
+                    RowLayout {
+                        objectName: "gameActions"
+                        Layout.fillWidth: true
+                        spacing: Kirigami.Units.smallSpacing
+                        Controls.Button {
+                            id: refreshMetadataButton
+                            objectName: "refreshMetadataButton"
+                            text: qsTr("Refresh metadata")
+                            icon.name: "view-refresh"
+                            enabled: !!page.detail.summary
+                            WideToolTip {
+                                text: qsTr("Fetch the title, artwork and achievement list again")
+                                visible: refreshMetadataButton.hovered
+                                preferredWidth: 240
+                            }
+                            onClicked: page.client.refresh_game_metadata(page.detail.summary.app_id)
+                        }
+                        Controls.Button {
+                            id: changeArtworkButton
+                            objectName: "changeArtworkButton"
+                            text: qsTr("Change artwork")
+                            icon.name: "folder-pictures"
+                            enabled: !!page.detail.summary
+                            WideToolTip {
+                                text: qsTr("Pick a poster, icon or banner from SteamGridDB")
+                                visible: changeArtworkButton.hovered
+                                preferredWidth: 240
+                            }
+                            onClicked: artworkDialog.open()
+                        }
+                        Item { Layout.fillWidth: true }
+                        Controls.Button {
+                            id: removeGameButton
+                            objectName: "removeGameButton"
+                            text: qsTr("Remove")
+                            icon.name: "edit-delete"
+                            Accessible.name: qsTr("Remove game")
+                            WideToolTip {
+                                text: qsTr("Remove and ignore this game")
+                                visible: removeGameButton.hovered
+                                preferredWidth: 240
+                            }
+                            onClicked: removeDialog.open()
+                        }
+                    }
+                }
             }
         }
     }
@@ -1616,31 +1623,16 @@ Kirigami.ScrollablePage {
                 ? page.appWindow.contentItem : page
         client: page.client
         appId: page.detail.summary ? page.detail.summary.app_id : ""
+        gameTitle: page.detail.summary ? page.detail.summary.title || "" : ""
     }
 
-    Controls.Dialog {
+    RemoveGameDialog {
         id: removeDialog
-        objectName: "removeGameDialog"
         parent: page.appWindow && page.appWindow.contentItem
                 ? page.appWindow.contentItem : page
-        width: Math.min(480, parent.width * 0.8)
-        height: Math.min(implicitHeight, parent.height * 0.8)
-        x: (parent.width - width) / 2
-        y: (parent.height - height) / 2
-        title: qsTr("Remove from Library?")
-        modal: true
-        standardButtons: Controls.Dialog.Cancel | Controls.Dialog.Ok
-        onAccepted: {
-            if (page.client.remove_profile(page.profileId))
-                page.backToLibrary()
-        }
-        ColumnLayout {
-            width: removeDialog.availableWidth
-            Controls.Label {
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-                text: qsTr("Local playtime, achievement history, metadata, artwork, and cached catalogs will be deleted. The game installation, prefix, runtime saves, and emulator files will not be changed.")
-            }
-        }
+        client: page.client
+        profileId: page.profileId
+        gameTitle: page.detail.summary ? page.detail.summary.title || "" : ""
+        onRemoved: page.backToLibrary()
     }
 }

@@ -11,6 +11,7 @@ Controls.Dialog {
     objectName: "artworkDialog"
     property var client
     property string appId: ""
+    property string gameTitle: ""
     readonly property var kinds: ["poster", "icon", "hero"]
     readonly property string kind: kinds[tabs.currentIndex]
     property var images: []
@@ -62,7 +63,9 @@ Controls.Dialog {
             anchors.topMargin: Kirigami.Units.gridUnit
             Kirigami.Heading {
                 Layout.fillWidth: true
-                text: qsTr("Change artwork")
+                text: dialog.gameTitle ? qsTr("Change artwork · %1").arg(dialog.gameTitle)
+                                       : qsTr("Change artwork")
+                textFormat: Text.PlainText
                 level: 2
                 elide: Text.ElideRight
             }

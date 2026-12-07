@@ -179,8 +179,9 @@ references for tracking and notifications.
 
 With a SteamGridDB API key saved in Settings, games also get a community poster,
 icon, and hero (the wide banner behind the game page's header). **Change
-artwork** on a game's page picks a different image. The choice is kept in the
-game's `artwork/choices.json`, so refreshing metadata does not replace it;
+artwork**, under **Manage game** on a game's page or in its right-click menu in
+the Library, picks a different image. The choice is kept in the game's
+`artwork/choices.json`, so refreshing metadata does not replace it;
 **Automatic** undoes it.
 
 Discovering many games at once stays gentle on Steam. Games are fetched most
