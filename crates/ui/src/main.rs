@@ -829,6 +829,8 @@ fn main() {
     app.pin_mut().set_organization_name(&qstring("budsft"));
     app.pin_mut().set_organization_domain(&qstring("github.io"));
     app.pin_mut().set_application_name(&qstring("Krotrek"));
+    app.pin_mut()
+        .set_application_version(&qstring(env!("CARGO_PKG_VERSION")));
     QGuiApplication::set_desktop_file_name(&qstring("io.github.budsft.krotrek"));
     let mut engine = QQmlApplicationEngine::new();
     ffi::configure_application_style(engine.pin_mut(), style_chosen_by_user);

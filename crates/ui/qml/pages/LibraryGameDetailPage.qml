@@ -264,7 +264,7 @@ Kirigami.ScrollablePage {
         var fields = ["title", "running", "playtime_configured", "total_playtime_seconds",
                       "unlocked_achievements", "total_achievements", "source_health",
                       "cached_catalog", "metadata_state", "poster_path", "icon_path",
-                      "cover_path"]
+                      "cover_path", "artwork_version"]
         for (var i = 0; i < fields.length; ++i) {
             var key = fields[i]
             if ((left[key] || "") !== (right[key] || "")) return true
@@ -674,7 +674,10 @@ Kirigami.ScrollablePage {
                 width: Math.max(parent.width * 0.72, height / 1.5)
                 height: parent.height
                 source: page.detail.summary
-                    ? page.localUrl(page.detail.summary.poster_path || page.detail.summary.cover_path) : ""
+                    && (page.detail.summary.poster_path || page.detail.summary.cover_path)
+                    // Refreshed artwork keeps its path; the version makes Qt load the new file.
+                    ? page.localUrl(page.detail.summary.poster_path || page.detail.summary.cover_path)
+                      + "?v=" + (page.detail.summary.artwork_version || 0) : ""
                 sourceSize.width: 1000
                 fillMode: Image.PreserveAspectCrop
                 verticalAlignment: Image.AlignTop
@@ -1603,10 +1606,13 @@ Kirigami.ScrollablePage {
             if (page.client.remove_profile(page.profileId))
                 page.backToLibrary()
         }
-        Controls.Label {
+        ColumnLayout {
             width: removeDialog.availableWidth
-            wrapMode: Text.WordWrap
-            text: qsTr("Local playtime, achievement history, metadata, artwork, and cached catalogs will be deleted. The game installation, prefix, runtime saves, and emulator files will not be changed.")
+            Controls.Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: qsTr("Local playtime, achievement history, metadata, artwork, and cached catalogs will be deleted. The game installation, prefix, runtime saves, and emulator files will not be changed.")
+            }
         }
     }
 }

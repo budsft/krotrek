@@ -200,5 +200,13 @@ Kirigami.ScrollablePage {
                 }
             }
         }
+
+        Controls.Label {
+            objectName: "appVersionLabel"
+            Layout.alignment: Qt.AlignHCenter
+            text: qsTr("Krotrek %1").arg(Qt.application.version)
+            font.pixelSize: 11
+            color: Kirigami.Theme.disabledTextColor
+        }
     }
 }

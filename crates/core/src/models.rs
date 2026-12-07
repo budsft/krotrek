@@ -203,6 +203,10 @@ pub struct LibraryGameSummary {
     pub poster_path: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon_path: Option<PathBuf>,
+    /// Changes when the poster or icon file is replaced under the same path,
+    /// so the window can tell its cached image is stale.
+    #[serde(default)]
+    pub artwork_version: u64,
     pub metadata_state: String,
     pub cached_catalog: bool,
 }

@@ -2047,6 +2047,7 @@ impl Database {
             cover_path: cover_path.map(PathBuf::from),
             poster_path: None,
             icon_path: None,
+            artwork_version: 0,
             metadata_state,
             cached_catalog,
         })
