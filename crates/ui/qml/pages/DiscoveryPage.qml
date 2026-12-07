@@ -867,6 +867,9 @@ Kirigami.ScrollablePage {
             GridLayout {
                 id: locationGrid
                 Layout.fillWidth: true
+                // Otherwise the grid is limited to the Add button's maximum width,
+                // which depends on the grid's: with no locations both become 0.
+                Layout.maximumWidth: Number.POSITIVE_INFINITY
                 columns: width >= 520 ? 2 : 1
                 columnSpacing: Kirigami.Units.largeSpacing
                 rowSpacing: Kirigami.Units.largeSpacing
