@@ -1,7 +1,7 @@
 # Maintainer: budsft <budsft@gmail.com>
 
 pkgname=krotrek
-pkgver=0.2.2
+pkgver=0.2.3
 pkgrel=1
 pkgdesc='Lightweight offline game playtime and achievement tracker for Krollect'
 arch=('x86_64')
