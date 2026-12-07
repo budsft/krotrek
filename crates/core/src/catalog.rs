@@ -29,6 +29,8 @@ pub const MAX_ACHIEVEMENT_ASSET_BYTES: usize = 512 * 1024;
 pub const MAX_GAME_ARTWORK_BYTES: usize = 2 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
 const MAX_ACHIEVEMENTS: usize = 10_000;
+/// The Library draws icons at 90px; this covers a 2x display.
+const MIN_STEAMGRIDDB_ICON_SIDE: u64 = 180;
 const HOST_BACKOFF: StdDuration = StdDuration::from_millis(100);
 /// Longest pause after a host answers "too many requests".
 const MAX_RATE_LIMIT_PAUSE: StdDuration = StdDuration::from_secs(3600);
@@ -795,15 +797,7 @@ impl CatalogFetcher {
             body.extend_from_slice(&chunk);
         }
         let root: Value = serde_json::from_slice(&body)?;
-        let image_url = root
-            .get("data")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|item| item.get("url").and_then(Value::as_str))
-            .filter_map(|value| Url::parse(value).ok())
-            .find(is_allowed_steamgriddb_image_url);
-        let Some(image_url) = image_url else {
+        let Some(image_url) = select_steamgriddb_image(&root, icon) else {
             return Ok(None);
         };
         let (headers, bytes) = self
@@ -1202,6 +1196,37 @@ fn is_allowed_https_url(url: &Url) -> bool {
                 || is_allowed_steamgriddb_image_url(url)
         })
 }
+
+/// Pick the best-ranked image. Icons come in every size from 8px up, so prefer
+/// the best-ranked one that stays sharp in the Library, else the largest.
+fn select_steamgriddb_image(root: &Value, icon: bool) -> Option<Url> {
+    let mut images = root
+        .get("data")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let url = Url::parse(item.get("url")?.as_str()?).ok()?;
+            let side = |name| item.get(name).and_then(Value::as_u64).unwrap_or(0);
+            is_allowed_steamgriddb_image_url(&url).then(|| (url, side("width"), side("height")))
+        });
+    if !icon {
+        return images.next().map(|(url, ..)| url);
+    }
+    // ICO files are not a supported artwork format.
+    let icons: Vec<_> = images
+        .filter(|(url, width, height)| {
+            width == height && !url.path().to_ascii_lowercase().ends_with(".ico")
+        })
+        .collect();
+    icons
+        .iter()
+        .find(|(_, width, _)| *width >= MIN_STEAMGRIDDB_ICON_SIDE)
+        // `max_by_key` keeps the last of equals; reverse to keep the best-ranked.
+        .or_else(|| icons.iter().rev().max_by_key(|(_, width, _)| *width))
+        .map(|(url, ..)| url.clone())
+}
+
 fn is_allowed_steamgriddb_image_url(url: &Url) -> bool {
     if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
         return false;
@@ -2926,6 +2951,38 @@ mod tests {
         assert!(!url_is_allowed(
             &Url::parse("https://cdn2.steamgriddb.com/private/asset.png").unwrap()
         ));
+    }
+
+    #[test]
+    fn steamgriddb_icons_prefer_sharp_sizes_over_rank() {
+        let select = |images: &[(&str, u64, u64)], icon| {
+            let data: Vec<_> = images
+                .iter()
+                .map(|(name, width, height)| {
+                    serde_json::json!({
+                        "url": format!("https://cdn2.steamgriddb.com/icon/{name}"),
+                        "width": width,
+                        "height": height,
+                    })
+                })
+                .collect();
+            select_steamgriddb_image(&serde_json::json!({ "data": data }), icon)
+                .and_then(|url| url.path().strip_prefix("/icon/").map(str::to_owned))
+        };
+        let ranked = [
+            ("small.png", 32, 32),
+            ("windows.ico", 256, 256),
+            ("wide.png", 512, 256),
+            ("sharp.png", 256, 256),
+            ("huge.png", 1024, 1024),
+        ];
+        assert_eq!(select(&ranked, true).as_deref(), Some("sharp.png"));
+        // Posters are already filtered by size and keep their ranking.
+        assert_eq!(select(&ranked, false).as_deref(), Some("small.png"));
+        let only_small = [("a.png", 32, 32), ("b.png", 64, 64), ("c.png", 64, 64)];
+        assert_eq!(select(&only_small, true).as_deref(), Some("b.png"));
+        assert_eq!(select(&[("only.ico", 256, 256)], true), None);
+        assert_eq!(select(&[], true), None);
     }
 
     #[test]

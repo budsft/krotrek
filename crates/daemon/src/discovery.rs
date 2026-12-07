@@ -6,7 +6,7 @@ use krotrek_core::catalog::{CatalogError, persist_asset, save_catalog, steam_sch
 use krotrek_core::tracking::discover_selected_roots;
 use krotrek_core::{
     AvailableGame, DiscoveryLocation, DiscoveryMode, DiscoveryScanStatus, LibraryGameDetail,
-    Timestamp,
+    LibraryGameSummary, Timestamp,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -502,9 +502,7 @@ impl DaemonState {
             .map_err(|_| anyhow!("database lock is poisoned"))?
             .library_summaries()?;
         for summary in &mut library {
-            summary.poster_path =
-                self.library_artwork_path(&summary.app_id, &["sgdb_600x900", "library_600x900"]);
-            summary.icon_path = self.game_icon_path(&summary.app_id);
+            self.add_artwork(summary);
         }
         Ok(serde_json::to_string(&library)?)
     }
@@ -517,12 +515,24 @@ impl DaemonState {
             .map_err(|_| anyhow!("database lock is poisoned"))?
             .library_detail(profile_id)?
             .ok_or_else(|| anyhow!("library game does not exist"))?;
-        detail.summary.poster_path =
-            self.library_artwork_path(&detail.summary.app_id, &["sgdb_600x900", "library_600x900"]);
-        detail.summary.icon_path = self.game_icon_path(&detail.summary.app_id);
+        self.add_artwork(&mut detail.summary);
         // The game open in the window gets its icons first.
         self.prioritize_icons(&detail.summary.app_id);
         Ok(serde_json::to_string(&detail)?)
+    }
+
+    fn add_artwork(&self, summary: &mut LibraryGameSummary) {
+        summary.poster_path =
+            self.library_artwork_path(&summary.app_id, &["sgdb_600x900", "library_600x900"]);
+        summary.icon_path = self.game_icon_path(&summary.app_id);
+        summary.artwork_version = [&summary.poster_path, &summary.icon_path]
+            .into_iter()
+            .flatten()
+            .filter_map(|path| fs::metadata(path).ok()?.modified().ok())
+            .filter_map(|modified| modified.duration_since(SystemTime::UNIX_EPOCH).ok())
+            .map(|age| age.as_millis() as u64)
+            .max()
+            .unwrap_or(0);
     }
 
     /// A game's square icon: SteamGridDB's when configured, else the one

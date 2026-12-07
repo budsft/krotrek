@@ -941,6 +941,26 @@ mod tests {
         assert_eq!(std::fs::read(&icon).unwrap(), b"\xff\xd8\xff\xe0icon");
         assert!(!observer.add_launched_games(&processes, &profiles, &ignored));
 
+        // Replacing the icon under the same path is visible to the window.
+        let artwork = || {
+            let library: serde_json::Value =
+                serde_json::from_str(&fixture.state.library_json().unwrap()).unwrap();
+            (
+                library[0]["icon_path"].clone(),
+                library[0]["artwork_version"].as_u64().unwrap(),
+            )
+        };
+        let (path, version) = artwork();
+        std::fs::File::options()
+            .write(true)
+            .open(&icon)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
+            .unwrap();
+        let (new_path, new_version) = artwork();
+        assert_eq!(path, new_path);
+        assert!(new_version > version);
+
         // A game already in the Library gets Steam's icon when it has none.
         std::fs::remove_file(&icon).unwrap();
         let mut restarted = Observer::new(fixture.state.clone());

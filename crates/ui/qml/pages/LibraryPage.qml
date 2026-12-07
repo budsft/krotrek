@@ -21,6 +21,10 @@ Kirigami.ScrollablePage {
     function reloadLibrary() {
         if (client) library = parse(client.library_json, [])
     }
+    // Refreshed artwork keeps its path; the version makes Qt load the new file.
+    function artworkUrl(path, version) {
+        return path ? "file://" + path + "?v=" + (version || 0) : ""
+    }
     function playtime(seconds) {
         var minutes = Math.floor((Number(seconds) || 0) / 60)
         if (minutes < 60) return qsTr("%1m").arg(minutes)
@@ -106,7 +110,7 @@ Kirigami.ScrollablePage {
                 opacity: 0.92 + 0.08 * card.glow
                 source: Image {
                     id: posterImage
-                    source: card.modelData.poster_path ? "file://" + card.modelData.poster_path : ""
+                    source: page.artworkUrl(card.modelData.poster_path, card.modelData.artwork_version)
                     sourceSize.width: 400
                     asynchronous: true
                     visible: false
@@ -422,8 +426,7 @@ Kirigami.ScrollablePage {
                             visible: iconImage.status === Image.Ready
                             source: Image {
                                 id: iconImage
-                                source: iconCard.modelData.icon_path
-                                    ? "file://" + iconCard.modelData.icon_path : ""
+                                source: page.artworkUrl(iconCard.modelData.icon_path, iconCard.modelData.artwork_version)
                                 sourceSize.width: 180
                                 asynchronous: true
                                 visible: false
