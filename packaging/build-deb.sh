@@ -26,7 +26,7 @@ cat >"$package_root/DEBIAN/control" <<EOF
 Package: krotrek
 Version: $version
 Architecture: $architecture
-Maintainer: budsft <maintainers@krotrek.invalid>
+Maintainer: budsft <budsft@gmail.com>
 Section: utils
 Priority: optional
 Installed-Size: $installed_size

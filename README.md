@@ -267,18 +267,40 @@ checkout on an Arch machine with the build dependencies installed, run:
 ./packaging/arch/build-local.sh
 ```
 
-The helper creates a clean source archive from the checkout, verifies it with a
-BLAKE2 checksum, runs the normal `PKGBUILD`, and writes the resulting
+The helper creates a clean source archive from the checkout, runs the normal
+`PKGBUILD`, and writes the resulting
 `krotrek-<version>-1-x86_64.pkg.tar.zst` to `dist/`. The version comes from
 `Cargo.toml`, and the helper stops if the `PKGBUILD` `pkgver` differs. Pass normal `makepkg` options
 after the command; for example, `-s` installs missing repository dependencies
 and `-i` installs the completed package.
 
-For release or clean-chroot builds, copy `packaging/arch/PKGBUILD` to an empty
-packaging directory and run `makepkg`. Its default source is the matching
-GitHub `v<version>` tag. Replace the temporary `SKIP` release checksum with the
-tagged archive’s BLAKE2 checksum before publishing the recipe to the AUR or an
-Arch repository.
+### AUR
+
+Krotrek is not on the AUR yet. Publishing needs an AUR account with an SSH key.
+After the GitHub release for the version in `packaging/arch/PKGBUILD` exists,
+generate the AUR files:
+
+```sh
+./packaging/arch/prepare-aur.sh
+```
+
+It downloads the tagged source archive, fills in its BLAKE2 checksum, and writes
+`PKGBUILD` and `.SRCINFO` to `dist/aur/`. Check that the result builds, then
+push it:
+
+```sh
+(cd dist/aur && makepkg -s --cleanbuild)
+git clone ssh://aur@aur.archlinux.org/krotrek.git ../krotrek-aur
+cp dist/aur/PKGBUILD dist/aur/.SRCINFO ../krotrek-aur/
+cd ../krotrek-aur
+git add PKGBUILD .SRCINFO
+git commit -m "Update to <version>"
+git push origin HEAD:master
+```
+
+The first push creates the package; cloning before that gives an empty
+repository. Commit only these two files. For later releases, pull the existing
+clone instead of cloning again.
 
 ### Checks
 

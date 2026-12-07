@@ -1,4 +1,4 @@
-# Maintainer: budsft <maintainers@krotrek.invalid>
+# Maintainer: budsft <budsft@gmail.com>
 
 pkgname=krotrek
 pkgver=0.2.1
@@ -29,10 +29,9 @@ optdepends=(
 )
 options=('!lto' '!debug')
 
-_release_source="$url/archive/refs/tags/v$pkgver.tar.gz"
-_source_archive="${KROTREK_SOURCE_ARCHIVE:-$_release_source}"
-source=("$pkgname-$pkgver.tar.gz::$_source_archive")
-b2sums=("${KROTREK_SOURCE_B2SUM:-SKIP}")
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+# The tag does not exist until the release; prepare-aur.sh fills in the checksum.
+b2sums=('SKIP')
 
 export RUSTUP_TOOLCHAIN=stable
 export CARGO_TARGET_DIR=target
