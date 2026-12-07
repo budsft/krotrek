@@ -14,6 +14,7 @@ fn main() {
             .qml_file("qml/pages/DiagnosticsPage.qml")
             .qml_file("qml/pages/DirectoryPage.qml")
             .qml_file("qml/pages/ArtworkDialog.qml")
+            .qml_file("qml/pages/RemoveGameDialog.qml")
             .qml_file("qml/pages/PageHeader.qml")
             .qml_file("qml/pages/SectionCard.qml")
             .qml_file("qml/pages/StatBlock.qml")

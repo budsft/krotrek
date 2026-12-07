@@ -341,6 +341,7 @@ Controls.ApplicationWindow {
                     LibraryPage {
                         id: trackedGamesPage
                         client: daemonClient
+                        appWindow: window
                         viewMode: window.libraryViewMode
                         onOpenGame: function(profileId) { window.openGame(profileId) }
                     }

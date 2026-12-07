@@ -7,6 +7,7 @@ import org.kde.kirigami as Kirigami
 Kirigami.ScrollablePage {
     id: page
     property var client
+    property var appWindow
     property var library: []
     property string viewMode: "poster"
     readonly property real posterMinWidth: 130
@@ -34,6 +35,11 @@ Kirigami.ScrollablePage {
     }
     function gameTitle(game) {
         return game.title || qsTr("Steam %1").arg(game.app_id)
+    }
+    // `position` is where the item was clicked.
+    function showGameMenu(item, position) {
+        gameMenu.game = item.modelData
+        gameMenu.popup(item, position)
     }
     // "Today", "Yesterday", "5 days ago", "3 months ago" or "2 years ago".
     function lastPlayed(value) {
@@ -74,6 +80,11 @@ Kirigami.ScrollablePage {
         focusPolicy: Qt.StrongFocus
         Accessible.name: qsTr("Open %1").arg(page.gameTitle(modelData))
         onClicked: page.openGame(modelData.profile_id)
+        TapHandler {
+            acceptedButtons: Qt.RightButton
+            onTapped: point => page.showGameMenu(card, point.position)
+        }
+        Keys.onMenuPressed: page.showGameMenu(card, Qt.point(card.width / 2, card.height / 2))
         background: null
         contentItem: null
 
@@ -274,6 +285,50 @@ Kirigami.ScrollablePage {
     }
     Component.onCompleted: reloadLibrary()
 
+    Controls.Menu {
+        id: gameMenu
+        objectName: "libraryGameMenu"
+        property var game: ({})
+        Controls.MenuItem {
+            text: qsTr("Refresh metadata")
+            icon.name: "view-refresh"
+            onTriggered: page.client.refresh_game_metadata(gameMenu.game.app_id)
+        }
+        Controls.MenuItem {
+            text: qsTr("Change artwork")
+            icon.name: "folder-pictures"
+            onTriggered: {
+                artworkDialog.appId = gameMenu.game.app_id
+                artworkDialog.gameTitle = page.gameTitle(gameMenu.game)
+                artworkDialog.open()
+            }
+        }
+        Controls.MenuSeparator {}
+        Controls.MenuItem {
+            text: qsTr("Remove")
+            icon.name: "edit-delete"
+            onTriggered: {
+                removeDialog.profileId = gameMenu.game.profile_id
+                removeDialog.gameTitle = page.gameTitle(gameMenu.game)
+                removeDialog.open()
+            }
+        }
+    }
+
+    ArtworkDialog {
+        id: artworkDialog
+        parent: page.appWindow && page.appWindow.contentItem
+                ? page.appWindow.contentItem : page
+        client: page.client
+    }
+
+    RemoveGameDialog {
+        id: removeDialog
+        parent: page.appWindow && page.appWindow.contentItem
+                ? page.appWindow.contentItem : page
+        client: page.client
+    }
+
     ColumnLayout {
         width: page.availableWidth
         spacing: 4
@@ -304,6 +359,11 @@ Kirigami.ScrollablePage {
                 width: detailList.width
                 padding: Kirigami.Units.smallSpacing
                 onClicked: page.openGame(detailRow.modelData.profile_id)
+                TapHandler {
+                    acceptedButtons: Qt.RightButton
+                    onTapped: point => page.showGameMenu(detailRow, point.position)
+                }
+                Keys.onMenuPressed: page.showGameMenu(detailRow, Qt.point(detailRow.width / 2, detailRow.height / 2))
                 background: Kirigami.AbstractCard {}
                 contentItem: RowLayout {
                     spacing: Kirigami.Units.largeSpacing
@@ -396,6 +456,11 @@ Kirigami.ScrollablePage {
                 padding: 5
                 hoverEnabled: true
                 onClicked: page.openGame(modelData.profile_id)
+                TapHandler {
+                    acceptedButtons: Qt.RightButton
+                    onTapped: point => page.showGameMenu(iconCard, point.position)
+                }
+                Keys.onMenuPressed: page.showGameMenu(iconCard, Qt.point(iconCard.width / 2, iconCard.height / 2))
                 Controls.ToolTip {
                     id: iconTip
                     visible: iconCard.hovered
