@@ -160,7 +160,7 @@ Kirigami.ScrollablePage {
                 Controls.Label {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
-                    text: qsTr("Optional community posters and icons. Krotrek stores the key locally with owner-only access. New or refreshed games use it; Steam artwork remains the fallback.")
+                    text: qsTr("Optional community posters, icons and game page banners. Krotrek stores the key locally with owner-only access. New or refreshed games use it; Steam artwork remains the fallback.")
                     color: Kirigami.Theme.disabledTextColor
                 }
                 Controls.TextField {

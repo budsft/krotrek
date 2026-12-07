@@ -58,6 +58,9 @@ mod ffi {
         #[qproperty(bool, notifications_enabled)]
         #[qproperty(bool, token_configured)]
         #[qproperty(bool, steamgriddb_key_configured)]
+        #[qproperty(QString, artwork_json)]
+        #[qproperty(QString, artwork_error)]
+        #[qproperty(bool, artwork_saving)]
         #[qproperty(i32, pending_sessions)]
         #[qproperty(i32, pending_achievements)]
         #[qproperty(i32, pending_catalogs)]
@@ -120,6 +123,15 @@ mod ffi {
         );
         #[qinvokable]
         fn refresh_game_metadata(self: Pin<&mut KrotrekClient>, app_id: QString);
+        #[qinvokable]
+        fn load_artwork(self: Pin<&mut KrotrekClient>, app_id: QString, kind: QString);
+        #[qinvokable]
+        fn choose_artwork(
+            self: Pin<&mut KrotrekClient>,
+            app_id: QString,
+            kind: QString,
+            url: QString,
+        );
         #[qinvokable]
         fn bind_profile_process(
             self: Pin<&mut KrotrekClient>,
@@ -768,6 +780,56 @@ impl ffi::KrotrekClient {
                 false
             }
         }
+    }
+
+    /// The session bus for a background artwork request.
+    fn artwork_bus(mut self: Pin<&mut Self>) -> Option<zbus::Connection> {
+        self.as_mut().set_artwork_error(qstring(""));
+        match self.as_mut().rust_mut().bus() {
+            Ok(bus) => Some(bus),
+            Err(error) => {
+                self.set_artwork_error(qstring(&error.to_string()));
+                None
+            }
+        }
+    }
+
+    fn load_artwork(mut self: Pin<&mut Self>, app_id: QString, kind: QString) {
+        self.as_mut().set_artwork_json(qstring("{}"));
+        let Some(bus) = self.as_mut().artwork_bus() else {
+            return;
+        };
+        let qt_thread = self.qt_thread();
+        let (app_id, kind) = (string(&app_id), string(&kind));
+        std::thread::spawn(move || {
+            let result = client::list_artwork(&bus, &app_id, &kind);
+            let _ = qt_thread.queue(move |mut this| match result {
+                Ok(json) => this.as_mut().set_artwork_json(qstring(&json)),
+                Err(message) => this.as_mut().set_artwork_error(qstring(&message)),
+            });
+        });
+    }
+
+    fn choose_artwork(mut self: Pin<&mut Self>, app_id: QString, kind: QString, url: QString) {
+        if *self.artwork_saving() {
+            return;
+        }
+        let Some(bus) = self.as_mut().artwork_bus() else {
+            return;
+        };
+        self.as_mut().set_artwork_saving(true);
+        let qt_thread = self.qt_thread();
+        let (app_id, kind, url) = (string(&app_id), string(&kind), string(&url));
+        std::thread::spawn(move || {
+            let result = client::set_artwork(&bus, &app_id, &kind, &url);
+            let _ = qt_thread.queue(move |mut this| {
+                if let Err(message) = result {
+                    this.as_mut().set_artwork_error(qstring(&message));
+                }
+                this.as_mut().set_artwork_saving(false);
+                this.as_mut().refresh();
+            });
+        });
     }
 
     fn test_connection(

@@ -123,6 +123,8 @@ service `io.github.budsft.Krotrek1` at
 | `RemoveProfile` | profile UUID | boolean |
 | `RemoveAndIgnore` | profile UUID | boolean |
 | `RefreshGameMetadata` | AppID | — |
+| `ListArtwork` | AppID, `poster`/`icon`/`hero` | SteamGridDB images and current choice JSON |
+| `SetArtwork` | AppID, `poster`/`icon`/`hero`, image URL or empty for automatic | — |
 | `GetCleanupStatus` | — | pending cleanup JSON |
 | `Rescan` | Steam app ID, or empty for all profiles | queued acknowledgement JSON |
 | `Pause` / `Resume` | — | — |
@@ -174,6 +176,12 @@ achievement API name. Validated achievement icons are stored by SHA-256 below
 and emulator-compatible notification definition are retained below
 `$XDG_DATA_HOME/krotrek/games/<AppID>`. SQLite retains definitions and asset
 references for tracking and notifications.
+
+With a SteamGridDB API key saved in Settings, games also get a community poster,
+icon, and hero (the wide banner behind the game page's header). **Change
+artwork** on a game's page picks a different image. The choice is kept in the
+game's `artwork/choices.json`, so refreshing metadata does not replace it;
+**Automatic** undoes it.
 
 Discovering many games at once stays gentle on Steam. Games are fetched most
 recently played first, judged by when their achievement files last changed.

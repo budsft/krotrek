@@ -145,6 +145,27 @@ impl DbusApi {
         self.state.refresh_game_metadata(&app_id).map_err(fdo_error)
     }
 
+    /// SteamGridDB images for a game; `kind` is `poster`, `icon` or `hero`.
+    async fn list_artwork(&self, app_id: String, kind: String) -> zbus::fdo::Result<String> {
+        self.state
+            .artwork_options_json(&app_id, &kind)
+            .await
+            .map_err(fdo_error)
+    }
+
+    /// Use one image from `ListArtwork`; an empty `url` is automatic.
+    async fn set_artwork(
+        &self,
+        app_id: String,
+        kind: String,
+        url: String,
+    ) -> zbus::fdo::Result<()> {
+        self.state
+            .choose_artwork(&app_id, &kind, &url)
+            .await
+            .map_err(fdo_error)
+    }
+
     async fn get_cleanup_status(&self) -> zbus::fdo::Result<String> {
         self.state.cleanup_status_json().map_err(fdo_error)
     }

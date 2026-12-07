@@ -114,6 +114,9 @@ pub struct ClientRust {
     pub(crate) notifications_enabled: bool,
     pub(crate) token_configured: bool,
     pub(crate) steamgriddb_key_configured: bool,
+    pub(crate) artwork_json: QString,
+    pub(crate) artwork_error: QString,
+    pub(crate) artwork_saving: bool,
     pub(crate) pending_sessions: i32,
     pub(crate) pending_achievements: i32,
     pub(crate) pending_catalogs: i32,
@@ -186,6 +189,9 @@ impl Default for ClientRust {
             notifications_enabled,
             token_configured: false,
             steamgriddb_key_configured: store.load_steamgriddb_key().ok().flatten().is_some(),
+            artwork_json: QString::from("{}"),
+            artwork_error: QString::from(""),
+            artwork_saving: false,
             pending_sessions: 0,
             pending_achievements: 0,
             pending_catalogs: 0,
@@ -207,7 +213,7 @@ impl ClientRust {
     /// `zbus::block_on` on the Qt main thread, which also drives the cached
     /// connection while the call is in flight.  Never call these methods from
     /// an async task.
-    fn bus(&mut self) -> Result<Connection, ClientError> {
+    pub(crate) fn bus(&mut self) -> Result<Connection, ClientError> {
         if self.bus.is_none() {
             self.bus = Some(
                 zbus::block_on(Connection::session())
@@ -224,16 +230,7 @@ impl ClientRust {
         B: serde::Serialize + zbus::DynamicType,
         R: for<'d> zbus::wire::DynamicDeserialize<'d>,
     {
-        let bus = self.bus()?;
-        zbus::block_on(async {
-            let proxy = Proxy::new(&bus, BUS_NAME, OBJECT_PATH, INTERFACE)
-                .await
-                .map_err(ClientError::from)?;
-            proxy
-                .call(method, body)
-                .await
-                .map_err(|error: zbus::Error| ClientError::Daemon(error.to_string()))
-        })
+        call_daemon(&self.bus()?, method, body)
     }
 
     fn json_method(&mut self, method: &str) -> Result<String, ClientError> {
@@ -673,6 +670,40 @@ impl ClientRust {
     pub fn stop_service(&self) -> Result<(), String> {
         self.control_service("stop")
     }
+}
+
+fn call_daemon<B, R>(bus: &Connection, method: &str, body: &B) -> Result<R, ClientError>
+where
+    B: serde::Serialize + zbus::DynamicType,
+    R: for<'d> zbus::wire::DynamicDeserialize<'d>,
+{
+    zbus::block_on(async {
+        let proxy = Proxy::new(bus, BUS_NAME, OBJECT_PATH, INTERFACE)
+            .await
+            .map_err(ClientError::from)?;
+        proxy
+            .call(method, body)
+            .await
+            .map_err(|error: zbus::Error| ClientError::Daemon(error.to_string()))
+    })
+}
+
+/// Waits for SteamGridDB, so call it off the UI thread.  The result names the
+/// game and kind it is for, since the player may have moved on.
+pub fn list_artwork(bus: &Connection, app_id: &str, kind: &str) -> Result<String, String> {
+    let json: String = call_daemon(bus, "ListArtwork", &(app_id, kind))
+        .map_err(|error| redact_error(&user_error(&error)))?;
+    let mut options: serde_json::Value =
+        serde_json::from_str(&json).map_err(|error| error.to_string())?;
+    options["app_id"] = app_id.into();
+    options["kind"] = kind.into();
+    Ok(options.to_string())
+}
+
+/// Downloads the image, so call it off the UI thread.
+pub fn set_artwork(bus: &Connection, app_id: &str, kind: &str, url: &str) -> Result<(), String> {
+    call_daemon(bus, "SetArtwork", &(app_id, kind, url))
+        .map_err(|error| redact_error(&user_error(&error)))
 }
 
 pub fn test_connection(
