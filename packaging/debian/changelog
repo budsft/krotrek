@@ -1,3 +1,11 @@
+krotrek (0.2.2) unstable; urgency=medium
+
+  * Fix Add location on the Discovery page not being clickable when there are
+    no locations yet, as on a new install.
+  * Update serde_json to 1.0.157 for RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
+
+ -- budsft <budsft@gmail.com>  Mon, 07 Dec 2026 03:39:06 -0700
+
 krotrek (0.2.1) unstable; urgency=medium
 
   * Track official Steam achievements from the Steam client's stats folder,
