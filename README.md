@@ -5,6 +5,30 @@ It maintains a local game Library, tracks playtime offline and offline achieveme
 unlocks, and is not a launcher. `krotrekd` is the only resident process. The
 `krotrek` Qt 6 / Kirigami window opens the Library, settings, and diagnostics.
 
+## Install
+
+Download the x86-64 package for your distribution from the
+[latest release](https://github.com/budsft/krotrek/releases/latest), then install
+it from the download folder:
+
+```sh
+# Arch Linux
+sudo pacman -U ./krotrek-<version>-1-x86_64.pkg.tar.zst
+
+# Debian 13 (trixie)
+sudo apt install ./krotrek_<version>_amd64.deb
+```
+
+Start the daemon for your user, then open **Krotrek** from the application menu:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now krotrekd.service
+```
+
+To build it yourself, see [Build from a checkout](#build-from-a-checkout).
+Report problems in the [issue tracker](https://github.com/budsft/krotrek/issues).
+
 ## Design
 
 The daemon scans only Wine prefixes or prefix containers explicitly added by
@@ -147,7 +171,7 @@ Public title/artwork and achievement metadata are fetched automatically after
 discovery. Metadata is normalized by Steam AppID, language, source, and stable
 achievement API name. Validated achievement icons are stored by SHA-256 below
 `$XDG_DATA_HOME/krotrek/achievement-assets`; each game's cover, catalog export,
-and Goldberg-compatible notification definition are retained below
+and emulator-compatible notification definition are retained below
 `$XDG_DATA_HOME/krotrek/games/<AppID>`. SQLite retains definitions and asset
 references for tracking and notifications.
 
@@ -311,12 +335,14 @@ output are cached; only `main` saves the cache, and pull requests reuse it.
 
 ### Releases
 
-Releases are built on demand, not on every push. Bump the version in
-`Cargo.toml` and `packaging/arch/PKGBUILD`, push to `main`, wait for the
-**Checks** workflow to pass, then start the **Release** workflow from the
-Actions tab (or `gh workflow run release.yml`). It builds the Arch package on
-Arch Linux and the Debian package on Debian trixie, then publishes both to a
-`v<version>` GitHub release. It does not run tests itself.
+Bump the version in `Cargo.toml`, `Cargo.lock`, and `packaging/arch/PKGBUILD`,
+add a `packaging/debian/changelog` entry, and merge to `main`. When the
+**Checks** workflow passes there and the version has no GitHub release yet, the
+**Release** workflow builds the Arch package on Arch Linux and the Debian package
+on Debian trixie, then publishes both as release `v<version>`, which also creates
+the tag. Other pushes to `main` release nothing. The workflow can also be started
+from the Actions tab (or `gh workflow run release.yml`). It does not run tests
+itself.
 
 ## Resource expectations
 
