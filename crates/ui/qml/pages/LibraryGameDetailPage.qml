@@ -18,6 +18,8 @@ Kirigami.ScrollablePage {
     property string folderInspectionError: ""
     property bool previewLockedFallback: true
     property real rareAchievementThreshold: 10
+    readonly property bool krollectConfigured: !!client && client.krollect_configured
+    readonly property bool syncShown: krollectConfigured && client.auto_sync
     signal backToLibrary()
     signal exportSessionsRequested(string appId)
     title: detail.profile ? detail.profile.display_name : qsTr("Game details")
@@ -1084,7 +1086,7 @@ Kirigami.ScrollablePage {
 
                 SectionCard {
                     objectName: "sessionsSection"
-                    heading: qsTr("Sessions and sync")
+                    heading: page.syncShown ? qsTr("Sessions and sync") : qsTr("Sessions")
                     symbol: "view-history"
                     RowLayout {
                         objectName: "sessionsSyncSummary"
@@ -1096,6 +1098,7 @@ Kirigami.ScrollablePage {
                             value: String(page.detail.session_count || 0)
                         }
                         StatBlock {
+                            visible: page.syncShown
                             small: true
                             label: qsTr("Waiting to sync")
                             value: String((page.detail.pending_sessions || 0) + (page.detail.pending_achievements || 0))
@@ -1105,6 +1108,7 @@ Kirigami.ScrollablePage {
                                 .arg(page.detail.pending_sessions || 0).arg(page.detail.pending_achievements || 0)
                         }
                         StatBlock {
+                            visible: page.syncShown
                             small: true
                             label: qsTr("Sync")
                             value: page.detail.sync_state || qsTr("idle")
@@ -1113,7 +1117,7 @@ Kirigami.ScrollablePage {
                     }
                     Controls.Label {
                         textFormat: Text.PlainText
-                        visible: !!page.detail.sync_error
+                        visible: page.krollectConfigured && !!page.detail.sync_error
                         text: page.detail.sync_error || ""
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
@@ -1147,6 +1151,7 @@ Kirigami.ScrollablePage {
                                 font.weight: Font.DemiBold
                             }
                             Controls.Label {
+                                visible: page.syncShown
                                 Layout.preferredWidth: 56
                                 horizontalAlignment: Text.AlignRight
                                 text: sessionRow.modelData.synced ? qsTr("synced") : qsTr("pending")

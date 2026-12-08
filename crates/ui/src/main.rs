@@ -64,7 +64,6 @@ mod ffi {
         #[qproperty(i32, pending_sessions)]
         #[qproperty(i32, pending_achievements)]
         #[qproperty(i32, pending_catalogs)]
-        #[qproperty(i32, pending_assets)]
         #[qproperty(QString, emulator_inspection_json)]
         #[qproperty(QString, sessions_json)]
         #[qproperty(QString, import_preview_json)]
@@ -288,8 +287,6 @@ impl ffi::KrotrekClient {
                 );
                 this.as_mut()
                     .set_pending_catalogs(snapshot.pending_catalogs.min(i32::MAX as u64) as i32);
-                this.as_mut()
-                    .set_pending_assets(snapshot.pending_assets.min(i32::MAX as u64) as i32);
                 this.as_mut()
                     .set_last_sync_error(qstring(&snapshot.last_sync_error));
                 this.as_mut()

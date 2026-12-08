@@ -55,8 +55,6 @@ struct DaemonSync {
     pending_achievements: u64,
     #[serde(alias = "pendingCatalogs")]
     pending_catalogs: u64,
-    #[serde(alias = "pendingAssets")]
-    pending_assets: u64,
     #[serde(alias = "lastError")]
     last_error: Option<String>,
 }
@@ -120,7 +118,6 @@ pub struct ClientRust {
     pub(crate) pending_sessions: i32,
     pub(crate) pending_achievements: i32,
     pub(crate) pending_catalogs: i32,
-    pub(crate) pending_assets: i32,
     pub(crate) emulator_inspection_json: QString,
     pub(crate) sessions_json: QString,
     pub(crate) import_preview_json: QString,
@@ -145,7 +142,6 @@ pub struct RefreshSnapshot {
     pub pending_sessions: u64,
     pub pending_achievements: u64,
     pub pending_catalogs: u64,
-    pub pending_assets: u64,
     pub last_sync_error: String,
     pub last_krollect_contact: String,
     pub token_configured: bool,
@@ -195,7 +191,6 @@ impl Default for ClientRust {
             pending_sessions: 0,
             pending_achievements: 0,
             pending_catalogs: 0,
-            pending_assets: 0,
             emulator_inspection_json: QString::from("{}"),
             sessions_json: QString::from("[]"),
             import_preview_json: QString::from("{}"),
@@ -425,7 +420,6 @@ impl ClientRust {
             pending_sessions: values.pending_sessions,
             pending_achievements: values.pending_achievements,
             pending_catalogs: values.pending_catalogs,
-            pending_assets: values.pending_assets,
             last_sync_error: values.last_error,
             last_krollect_contact: values.last_krollect_contact,
             token_configured: self.token_configured(),
@@ -769,7 +763,6 @@ pub fn status_values(raw: &str) -> Result<StatusValues, ClientError> {
         pending_sessions: status.sync.pending_sessions,
         pending_achievements: status.sync.pending_achievements,
         pending_catalogs: status.sync.pending_catalogs,
-        pending_assets: status.sync.pending_assets,
         last_error: status
             .sync
             .last_error
@@ -788,7 +781,6 @@ pub struct StatusValues {
     pub pending_sessions: u64,
     pub pending_achievements: u64,
     pub pending_catalogs: u64,
-    pub pending_assets: u64,
     pub last_error: String,
 }
 
@@ -954,7 +946,6 @@ mod tests {
                 pending_sessions: 1,
                 pending_achievements: 2,
                 pending_catalogs: 3,
-                pending_assets: 4,
                 next_attempt_at: Some(contact),
                 last_error: Some("offline".to_owned()),
             },
@@ -968,10 +959,9 @@ mod tests {
             [
                 values.pending_sessions,
                 values.pending_achievements,
-                values.pending_catalogs,
-                values.pending_assets
+                values.pending_catalogs
             ],
-            [1, 2, 3, 4]
+            [1, 2, 3]
         );
         assert_eq!(values.last_error, "offline");
     }

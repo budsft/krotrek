@@ -1,9 +1,11 @@
 # Krotrek
 
-Krotrek is a small Linux client for [Krollect](https://github.com/budsft/krollect).
-It maintains a local game Library, tracks playtime offline and offline achievement
-unlocks, and is not a launcher. `krotrekd` is the only resident process. The
-`krotrek` Qt 6 / Kirigami window opens the Library, settings, and diagnostics.
+Krotrek is a small Linux tracker for offline games. It maintains a local game
+Library, tracks playtime and achievement unlocks, and is not a launcher.
+Everything works on one computer without a server; to keep a copy elsewhere, it
+can sync to a self-hosted [Krollect](https://github.com/budsft/krollect).
+`krotrekd` is the only resident process. The `krotrek` Qt 6 / Kirigami window
+opens the Library, settings, and diagnostics.
 
 ## Install
 
@@ -95,9 +97,11 @@ normalized into the shared core model. Atomic file replacement, partial writes, 
 restarts, and offline sync are handled without relocking a previously observed
 achievement.
 
-Queued sessions and unlocks are sent to Krollect as they are recorded while
-**Auto Sync** is on (the default, on the Connection page); with it off they
-wait until **Sync now**. **Pause daemon** on the Status page stops all
+Krollect is optional. Until a server is saved on the Connection page, the
+window shows nothing about sync. Once one is, sessions and unlocks are sent as
+they are recorded, starting with everything recorded before, while **Auto
+Sync** is on (the default). With it off they stay local until **Sync now**, and
+only the Connection and Status pages show how many there are. **Pause daemon** on the Status page stops all
 automatic work until resumed: process, folder, and achievement scans, artwork
 and catalog fetches, and automatic sync. Running sessions end, and explicit
 requests such as Sync now, Scan now, and Rescan still run. Resuming runs any
@@ -220,11 +224,11 @@ queue and is restricted to Krotrek's data directory; game installations, Wine
 prefixes, emulator schemas/saves/backups, and remote Krollect data are never
 removed.
 
-Achievement catalogs and content-addressed images are uploaded to Krollect
-through an independent queue. Progress acknowledgements are never blocked by
-catalog or image failures. The normalized AppID/language/API-name identity,
-provenance, source URLs, and content hashes are server-facing fields; machine-
-local paths remain client-only. The SQLite queue discovers pending catalogs on
+Achievement catalogs are uploaded to Krollect through an independent queue, so
+a catalog failure never blocks progress acknowledgements. Images are never
+uploaded: a catalog names each icon's public Steam URL, and Krollect fetches it
+from there. Machine-local paths remain client-only, and downloading an icon
+does not queue its catalog again. The SQLite queue discovers pending catalogs on
 daemon startup.
 
 ## Adjusting the window and Library sizes

@@ -105,19 +105,23 @@ Kirigami.ScrollablePage {
     ColumnLayout {
         id: content
         readonly property bool wide: width >= 860
+        readonly property bool configured: !!page.client && page.client.krollect_configured
         readonly property int waiting: page.client
             ? (page.client.pending_sessions || 0) + (page.client.pending_achievements || 0) : 0
         width: page.availableWidth
         spacing: Kirigami.Units.gridUnit
 
         PageHeader {
-            eyebrow: qsTr("Sync")
+            eyebrow: qsTr("Optional")
             title: qsTr("Krollect")
-            description: qsTr("Krotrek records offline play and achievements locally, then sends the durable queues to your Krollect server. The daemon continues tracking when this window is closed.")
+            description: content.configured
+                ? qsTr("Krotrek keeps your playtime and achievements on this computer and sends a copy to your Krollect server.")
+                : qsTr("Krotrek works fully without a server. If you host Krollect, connect it here to keep a copy of your playtime and achievements there. Everything you have already recorded is sent too.")
         }
 
         RowLayout {
             objectName: "connectionStats"
+            visible: content.configured
             Layout.fillWidth: true
             spacing: Kirigami.Units.gridUnit * 2
             StatBlock {
@@ -133,15 +137,13 @@ Kirigami.ScrollablePage {
             StatBlock {
                 label: qsTr("Waiting to sync")
                 value: String(content.waiting)
-                valueColor: content.waiting > 0 ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.textColor
+                valueColor: content.waiting > 0 && page.client.auto_sync ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.textColor
                 tip: page.client ? qsTr("%1 sessions · %2 achievements")
                     .arg(page.client.pending_sessions || 0).arg(page.client.pending_achievements || 0) : ""
             }
             StatBlock {
                 label: qsTr("Auto sync")
                 value: page.client && page.client.auto_sync ? qsTr("On") : qsTr("Off")
-                valueColor: page.client && page.client.auto_sync
-                    ? Kirigami.Theme.textColor : Kirigami.Theme.neutralTextColor
             }
             Item { Layout.fillWidth: true }
         }
@@ -161,7 +163,7 @@ Kirigami.ScrollablePage {
                         text: page.client && page.client.krollect_configured
                             ? qsTr("Configured") : qsTr("Not set up")
                         tone: page.client && page.client.krollect_configured
-                            ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.neutralTextColor
+                            ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.disabledTextColor
                     }
                 ]
                 ColumnLayout {
@@ -264,6 +266,7 @@ Kirigami.ScrollablePage {
 
                 SectionCard {
                     objectName: "autoSyncSection"
+                    visible: content.configured
                     heading: qsTr("Auto Sync")
                     symbol: "view-refresh"
                     actions: [
@@ -281,13 +284,13 @@ Kirigami.ScrollablePage {
                     Controls.Label {
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
-                        text: qsTr("Sends new sessions and unlocks to Krollect as they are recorded. When off, they wait in the queue until you sync manually.")
+                        text: qsTr("Sends new sessions and unlocks to Krollect as they are recorded. When off, they stay on this computer until you sync manually.")
                         color: Kirigami.Theme.disabledTextColor
                     }
                     Controls.Button {
                         text: qsTr("Sync now")
                         icon.name: "view-refresh"
-                        enabled: page.client && page.client.connected && page.client.krollect_configured
+                        enabled: page.client && page.client.connected
                         onClicked: page.client.sync_now()
                     }
                 }

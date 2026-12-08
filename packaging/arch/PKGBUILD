@@ -3,7 +3,7 @@
 pkgname=krotrek
 pkgver=0.2.3
 pkgrel=1
-pkgdesc='Lightweight offline game playtime and achievement tracker for Krollect'
+pkgdesc='Lightweight offline game playtime and achievement tracker'
 arch=('x86_64')
 url='https://github.com/budsft/krotrek'
 license=('MIT')
