@@ -163,6 +163,8 @@ mod ffi {
             allow_insecure_http: bool,
         ) -> bool;
         #[qinvokable]
+        fn disconnect_krollect(self: Pin<&mut KrotrekClient>) -> bool;
+        #[qinvokable]
         fn save_notifications(self: Pin<&mut KrotrekClient>, enabled: bool) -> bool;
         #[qinvokable]
         fn save_auto_sync(self: Pin<&mut KrotrekClient>, enabled: bool) -> bool;
@@ -629,8 +631,22 @@ impl ffi::KrotrekClient {
                     self.as_mut().set_last_krollect_contact(qstring(""));
                 }
                 self.as_mut().clear_error();
+                self.as_mut().refresh();
                 true
             }
+            Err(message) => {
+                self.as_mut().set_error(message);
+                false
+            }
+        }
+    }
+
+    fn disconnect_krollect(mut self: Pin<&mut Self>) -> bool {
+        let result = self.as_mut().rust_mut().disconnect();
+        // The server can be gone although its token could not be removed.
+        self.as_mut().refresh();
+        match result {
+            Ok(()) => true,
             Err(message) => {
                 self.as_mut().set_error(message);
                 false

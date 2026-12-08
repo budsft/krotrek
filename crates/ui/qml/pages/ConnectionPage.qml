@@ -94,6 +94,36 @@ Kirigami.ScrollablePage {
         type: Kirigami.MessageType.Error
     }
 
+    Controls.Dialog {
+        id: disconnectDialog
+        objectName: "disconnectDialog"
+        parent: Controls.Overlay.overlay
+        width: parent ? Math.min(480, parent.width * 0.8) : 480
+        anchors.centerIn: parent
+        title: qsTr("Disconnect Krollect?")
+        modal: true
+        standardButtons: Controls.Dialog.Cancel | Controls.Dialog.Ok
+        onAccepted: {
+            savedMessage.visible = false
+            page.testResultStale = true
+            if (page.client.disconnect_krollect()) {
+                tokenField.clear()
+                contactHistory.lastTestServerUrl = ""
+                contactHistory.lastTestContact = ""
+            }
+            // Show the saved address again: none, or the kept one on failure.
+            page.serverUrlEdited = false
+        }
+        ColumnLayout {
+            width: disconnectDialog.availableWidth
+            Controls.Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: qsTr("Krotrek stops syncing and forgets the server address and API token. Your playtime and achievements stay on this computer, and what Krollect already received stays there.")
+            }
+        }
+    }
+
     component FieldCaption: Controls.Label {
         font.pixelSize: 10
         font.weight: Font.DemiBold
@@ -233,6 +263,15 @@ Kirigami.ScrollablePage {
                                 page.testResultStale = true
                             }
                         }
+                    }
+                    Item { Layout.fillWidth: true }
+                    Controls.Button {
+                        objectName: "disconnectButton"
+                        visible: page.client && page.client.server_url.length > 0
+                        text: qsTr("Disconnect")
+                        icon.name: "network-disconnect"
+                        enabled: page.client && page.client.connected
+                        onClicked: disconnectDialog.open()
                     }
                 }
                 Kirigami.InlineMessage {

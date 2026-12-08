@@ -80,6 +80,24 @@ pub fn save_token(config: &ConfigStore, origin: &str, token: &str) -> Result<boo
     }
 }
 
+/// Delete the token saved for `origin`.
+pub fn remove_token(config: &ConfigStore, origin: &str) -> Result<(), KeyringError> {
+    // The file is used only where Secret Service is not, so with one an
+    // unavailable Secret Service is expected and not a failure.
+    let had_file = config.paths().fallback_token_file().exists();
+    if let Err(error) = config.remove_fallback_token() {
+        return Err(KeyringError::PlatformFailure(Box::new(error)));
+    }
+    match entry(origin).and_then(|entry| entry.delete_credential()) {
+        Ok(()) | Err(KeyringError::NoEntry) => Ok(()),
+        Err(error) if had_file => {
+            warn!(error = %error, "KDE Secret Service unavailable; removed only the token file");
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub fn token_configured(config: &ConfigStore, origin: &str) -> bool {
     load_token(config, origin).is_some()
 }
