@@ -427,18 +427,20 @@ Controls.ApplicationWindow {
                         text: daemonClient.auto_sync
                             ? qsTr("· Auto sync on")
                             : qsTr("· Auto sync off")
-                        color: daemonClient.auto_sync ? Kirigami.Theme.disabledTextColor : Kirigami.Theme.neutralTextColor
+                        color: Kirigami.Theme.disabledTextColor
                     }
                     Item { Layout.fillWidth: true }
+                    // Krollect is optional, and with auto sync off waiting is
+                    // what the user chose: the queue is shown only while it
+                    // is meant to empty itself.
                     Controls.Label {
-                        text: daemonClient.pending_sessions + daemonClient.pending_achievements
-                            + daemonClient.pending_catalogs + daemonClient.pending_assets > 0
-                            ? qsTr("%1 item(s) waiting to sync").arg(
-                                daemonClient.pending_sessions + daemonClient.pending_achievements
-                                + daemonClient.pending_catalogs + daemonClient.pending_assets)
-                            : qsTr("Up to date")
-                        color: daemonClient.pending_sessions + daemonClient.pending_achievements
-                            + daemonClient.pending_catalogs + daemonClient.pending_assets > 0
+                        objectName: "syncQueueStatusLabel"
+                        readonly property int waiting: daemonClient.pending_sessions
+                            + daemonClient.pending_achievements + daemonClient.pending_catalogs
+                        visible: daemonClient.connected && daemonClient.krollect_configured
+                            && daemonClient.auto_sync
+                        text: waiting > 0 ? qsTr("%1 item(s) waiting to sync").arg(waiting) : qsTr("Up to date")
+                        color: waiting > 0
                             ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.positiveTextColor
                     }
                 }

@@ -23,6 +23,7 @@ Kirigami.ScrollablePage {
         readonly property bool wide: width >= 860
         readonly property bool connected: !!page.client && page.client.connected
         readonly property bool paused: !!page.client && page.client.paused
+        readonly property bool krollect: !!page.client && page.client.krollect_configured
         width: page.availableWidth
         spacing: Kirigami.Units.gridUnit
 
@@ -36,7 +37,9 @@ Kirigami.ScrollablePage {
         PageHeader {
             eyebrow: qsTr("Daemon")
             title: qsTr("Status")
-            description: qsTr("What krotrekd is doing right now, and what is waiting to reach Krollect.")
+            description: content.krollect
+                ? qsTr("What krotrekd is doing right now, and what is waiting to reach Krollect.")
+                : qsTr("What krotrekd is doing right now.")
             Controls.ToolButton {
                 id: refreshButton
                 icon.name: "view-refresh"
@@ -81,10 +84,9 @@ Kirigami.ScrollablePage {
                             ? Kirigami.Theme.textColor : Kirigami.Theme.neutralTextColor
                     }
                     StatBlock {
+                        visible: content.krollect
                         label: qsTr("Auto sync")
                         value: page.client && page.client.auto_sync ? qsTr("On") : qsTr("Off")
-                        valueColor: page.client && page.client.auto_sync
-                            ? Kirigami.Theme.textColor : Kirigami.Theme.neutralTextColor
                     }
                 }
                 Flow {
@@ -109,6 +111,7 @@ Kirigami.ScrollablePage {
 
             SectionCard {
                 objectName: "syncQueueSection"
+                visible: content.krollect
                 heading: qsTr("Sync queue")
                 symbol: "folder-sync"
                 actions: [
@@ -126,14 +129,13 @@ Kirigami.ScrollablePage {
                         model: [
                             {label: qsTr("Sessions"), value: page.client ? page.client.pending_sessions : 0},
                             {label: qsTr("Achievements"), value: page.client ? page.client.pending_achievements : 0},
-                            {label: qsTr("Catalogs"), value: page.client ? page.client.pending_catalogs : 0},
-                            {label: qsTr("Images"), value: page.client ? page.client.pending_assets : 0}
+                            {label: qsTr("Catalogs"), value: page.client ? page.client.pending_catalogs : 0}
                         ]
                         delegate: StatBlock {
                             required property var modelData
                             label: modelData.label
                             value: String(modelData.value || 0)
-                            valueColor: modelData.value > 0 ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.textColor
+                            valueColor: modelData.value > 0 && page.client.auto_sync ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.textColor
                         }
                     }
                 }

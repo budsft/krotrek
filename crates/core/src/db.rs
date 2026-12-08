@@ -63,15 +63,6 @@ pub struct PendingCatalog {
     pub catalog: AchievementCatalog,
 }
 
-#[derive(Debug, Clone)]
-pub struct PendingAsset {
-    pub sha256: String,
-    pub mime_type: String,
-    pub byte_length: u64,
-    pub local_path: PathBuf,
-    pub attempts: u32,
-}
-
 pub type CleanupStatusEntry = (Uuid, PathBuf, String, Option<String>);
 
 /// App id, title, duration, end time, origin instance id, and origin label.
@@ -293,6 +284,8 @@ impl Database {
                      ON DELETE CASCADE
                  );
 
+                 -- No longer used: images are never uploaded.  Kept because
+                 -- older builds with this schema version query it.
                  CREATE TABLE IF NOT EXISTS krollect_asset_sync (
                    sha256 TEXT PRIMARY KEY NOT NULL,
                    state TEXT NOT NULL DEFAULT 'idle',
@@ -661,7 +654,7 @@ impl Database {
                 json,
             ],
         )?;
-        let digest = digest_bytes(json.as_bytes());
+        let digest = krollect_digest(&catalog)?;
         tx.execute(
             "INSERT INTO krollect_catalog_sync
                (app_id, language, digest, state, attempts, next_attempt_at, last_error)
@@ -719,61 +712,6 @@ impl Database {
         Ok(catalog)
     }
 
-    /// Mark one persisted catalog for an independent Krollect upload.  This
-    /// queue deliberately has no relationship with progress rows: a failed
-    /// catalog or icon upload must never block playtime acknowledgements.
-    pub fn mark_krollect_catalog_pending(
-        &mut self,
-        app_id: &str,
-        language: &str,
-    ) -> Result<(), DatabaseError> {
-        let json: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT catalog_json FROM achievement_catalogs
-                   WHERE app_id = ?1 AND language = ?2",
-                params![app_id, language],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let Some(json) = json else {
-            return Ok(());
-        };
-        let digest = digest_bytes(json.as_bytes());
-        self.conn.execute(
-            "INSERT INTO krollect_catalog_sync
-               (app_id, language, digest, state, attempts, next_attempt_at, last_error)
-             VALUES (?1, ?2, ?3, 'pending', 0, NULL, NULL)
-             ON CONFLICT(app_id, language) DO UPDATE SET
-               digest = excluded.digest, state = 'pending', attempts = 0,
-               next_attempt_at = NULL, last_error = NULL",
-            params![app_id, language, digest],
-        )?;
-        Ok(())
-    }
-
-    /// Mark a durable image for Krollect upload. Missing files are left in
-    /// the queue and reported by the sync worker as a retryable local error.
-    pub fn mark_krollect_asset_pending(&mut self, sha256: &str) -> Result<(), DatabaseError> {
-        let exists: bool = self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM achievement_assets WHERE sha256 = ?1)",
-            [sha256],
-            |row| row.get(0),
-        )?;
-        if !exists {
-            return Ok(());
-        }
-        self.conn.execute(
-            "INSERT INTO krollect_asset_sync
-               (sha256, state, attempts, next_attempt_at, last_error)
-             VALUES (?1, 'pending', 0, NULL, NULL)
-             ON CONFLICT(sha256) DO UPDATE SET
-               state = 'pending', attempts = 0, next_attempt_at = NULL, last_error = NULL",
-            [sha256],
-        )?;
-        Ok(())
-    }
-
     pub fn pending_krollect_catalogs(
         &self,
         now: Timestamp,
@@ -813,59 +751,16 @@ impl Database {
             let catalog: AchievementCatalog = serde_json::from_str(&json).map_err(|error| {
                 DatabaseError::Profile(format!("stored catalog is invalid: {error}"))
             })?;
-            let digest = digest.unwrap_or_else(|| digest_bytes(json.as_bytes()));
+            let digest = match digest {
+                Some(digest) => digest,
+                None => krollect_digest(&catalog)?,
+            };
             pending.push(PendingCatalog {
                 app_id,
                 language,
                 digest,
                 attempts: u32::try_from(attempts).map_err(|_| DatabaseError::IntegerRange)?,
                 catalog,
-            });
-        }
-        Ok(pending)
-    }
-
-    pub fn pending_krollect_assets(
-        &self,
-        now: Timestamp,
-    ) -> Result<Vec<PendingAsset>, DatabaseError> {
-        let mut statement = self.conn.prepare(
-            "SELECT a.sha256, a.mime_type, a.byte_length, a.local_path,
-                    COALESCE(q.state, 'pending'), q.next_attempt_at,
-                    COALESCE(q.attempts, 0)
-               FROM achievement_assets a
-               LEFT JOIN krollect_asset_sync q ON q.sha256 = a.sha256
-              ORDER BY a.sha256",
-        )?;
-        let rows = statement
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, Option<String>>(5)?,
-                    row.get::<_, i64>(6)?,
-                ))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut pending = Vec::new();
-        for (sha256, mime_type, byte_length, local_path, state, next_attempt_at, attempts) in rows {
-            if state == "blocked" || state == "synced" {
-                continue;
-            }
-            if let Some(next_attempt_at) = next_attempt_at
-                && parse_timestamp(&next_attempt_at)? > now
-            {
-                continue;
-            }
-            pending.push(PendingAsset {
-                sha256,
-                mime_type,
-                byte_length: u64::try_from(byte_length).map_err(|_| DatabaseError::IntegerRange)?,
-                local_path: PathBuf::from(local_path),
-                attempts: u32::try_from(attempts).map_err(|_| DatabaseError::IntegerRange)?,
             });
         }
         Ok(pending)
@@ -885,19 +780,6 @@ impl Database {
                digest = excluded.digest, state = 'synced', attempts = 0,
                next_attempt_at = NULL, last_error = NULL",
             params![app_id, language, digest],
-        )?;
-        Ok(())
-    }
-
-    pub fn mark_krollect_asset_succeeded(&mut self, sha256: &str) -> Result<(), DatabaseError> {
-        self.conn.execute(
-            "INSERT INTO krollect_asset_sync
-               (sha256, state, attempts, next_attempt_at, last_error)
-             VALUES (?1, 'synced', 0, NULL, NULL)
-             ON CONFLICT(sha256) DO UPDATE SET
-               state = 'synced', attempts = 0,
-               next_attempt_at = NULL, last_error = NULL",
-            [sha256],
         )?;
         Ok(())
     }
@@ -924,22 +806,6 @@ impl Database {
         Ok(())
     }
 
-    pub fn mark_krollect_asset_retry(
-        &mut self,
-        sha256: &str,
-        next_attempt_at: Timestamp,
-        error: &str,
-    ) -> Result<(), DatabaseError> {
-        self.conn.execute(
-            "UPDATE krollect_asset_sync
-                SET state = 'retrying', attempts = attempts + 1,
-                    next_attempt_at = ?2, last_error = ?3
-              WHERE sha256 = ?1",
-            params![sha256, next_attempt_at.to_rfc3339(), truncate_error(error)],
-        )?;
-        Ok(())
-    }
-
     pub fn block_krollect_catalog(
         &mut self,
         app_id: &str,
@@ -955,16 +821,6 @@ impl Database {
         Ok(())
     }
 
-    pub fn block_krollect_asset(&mut self, sha256: &str, error: &str) -> Result<(), DatabaseError> {
-        self.conn.execute(
-            "UPDATE krollect_asset_sync
-                SET state = 'blocked', next_attempt_at = NULL, last_error = ?2
-              WHERE sha256 = ?1",
-            params![sha256, truncate_error(error)],
-        )?;
-        Ok(())
-    }
-
     pub fn krollect_next_attempt_at(
         &self,
         now: Timestamp,
@@ -975,22 +831,11 @@ impl Database {
             [],
             |row| row.get(0),
         )?;
-        let asset: Option<String> = self.conn.query_row(
-            "SELECT MIN(next_attempt_at) FROM krollect_asset_sync
-              WHERE state = 'retrying' AND next_attempt_at IS NOT NULL",
-            [],
-            |row| row.get(0),
-        )?;
-        let mut values = [catalog, asset]
-            .into_iter()
-            .flatten()
-            .map(|value| parse_timestamp(&value))
-            .collect::<Result<Vec<_>, _>>()?;
-        values.retain(|value| *value > now);
-        Ok(values.into_iter().min())
+        let next = catalog.map(|value| parse_timestamp(&value)).transpose()?;
+        Ok(next.filter(|value| *value > now))
     }
 
-    pub fn krollect_pending_counts(&self) -> Result<(u64, u64), DatabaseError> {
+    pub fn krollect_pending_catalog_count(&self) -> Result<u64, DatabaseError> {
         let catalogs: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM achievement_catalogs c
               LEFT JOIN krollect_catalog_sync q
@@ -999,17 +844,7 @@ impl Database {
             [],
             |row| row.get(0),
         )?;
-        let assets: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM achievement_assets a
-              LEFT JOIN krollect_asset_sync q ON q.sha256 = a.sha256
-             WHERE q.state IS NULL OR q.state NOT IN ('blocked', 'synced')",
-            [],
-            |row| row.get(0),
-        )?;
-        Ok((
-            u64::try_from(catalogs).map_err(|_| DatabaseError::IntegerRange)?,
-            u64::try_from(assets).map_err(|_| DatabaseError::IntegerRange)?,
-        ))
+        u64::try_from(catalogs).map_err(|_| DatabaseError::IntegerRange)
     }
 
     pub fn list_profiles(&self) -> Result<Vec<StoredProfile>, DatabaseError> {
@@ -3103,11 +2938,6 @@ impl Database {
                             next_attempt_at = NULL, last_error = NULL WHERE state = 'blocked'",
                     [],
                 )?;
-                self.conn.execute(
-                    "UPDATE krollect_asset_sync SET state = 'pending', attempts = 0,
-                            next_attempt_at = NULL, last_error = NULL WHERE state = 'blocked'",
-                    [],
-                )?;
             }
         }
         Ok(())
@@ -3124,7 +2954,7 @@ impl Database {
             [],
             |row| row.get(0),
         )?;
-        let (pending_catalogs, pending_assets) = self.krollect_pending_counts()?;
+        let pending_catalogs = self.krollect_pending_catalog_count()?;
         let blocked: bool = self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM sync_state WHERE state = 'blocked')",
             [],
@@ -3165,7 +2995,6 @@ impl Database {
             || pending_sessions > 0
             || pending_achievements > 0
             || pending_catalogs > 0
-            || pending_assets > 0
         {
             SyncState::Retrying
         } else {
@@ -3178,7 +3007,6 @@ impl Database {
             pending_achievements: u64::try_from(pending_achievements)
                 .map_err(|_| DatabaseError::IntegerRange)?,
             pending_catalogs,
-            pending_assets,
             next_attempt_at,
             last_error,
         })
@@ -3682,6 +3510,40 @@ fn enqueue_cleanup(tx: &Transaction<'_>, path: &Path, kind: &str) -> Result<(), 
 
 fn truncate_error(value: &str) -> String {
     value.chars().take(512).collect()
+}
+
+/// Identifies what Krollect learns from a catalog, so that only a change to
+/// that queues another upload.  Downloading an icon changes local paths and
+/// perhaps the Steam mirror in its URL, but not the image's file name, from
+/// which Krollect builds the URLs itself.
+fn krollect_digest(catalog: &AchievementCatalog) -> Result<String, DatabaseError> {
+    let achievements = catalog
+        .achievements
+        .iter()
+        .map(|entry| {
+            let icon = entry
+                .unlocked_asset
+                .as_ref()
+                .and_then(|asset| asset.source_url.as_ref())
+                .and_then(|url| url.path_segments()?.next_back());
+            (
+                &entry.api_name,
+                &entry.display_name,
+                &entry.description,
+                entry.hidden,
+                entry.rarity_percent,
+                icon,
+            )
+        })
+        .collect::<Vec<_>>();
+    let json = serde_json::to_vec(&(
+        catalog.source.as_str(),
+        catalog.fetched_at,
+        catalog_completeness_name(catalog.completeness),
+        achievements,
+    ))
+    .map_err(|error| DatabaseError::Profile(error.to_string()))?;
+    Ok(digest_bytes(&json))
 }
 
 fn digest_bytes(value: &[u8]) -> String {
@@ -4319,7 +4181,7 @@ mod tests {
             .unwrap();
         let pending = db.pending_krollect_catalogs(now).unwrap();
         assert_eq!(pending.len(), 1);
-        assert_eq!(db.krollect_pending_counts().unwrap().0, 1);
+        assert_eq!(db.krollect_pending_catalog_count().unwrap(), 1);
         db.mark_krollect_catalog_succeeded(
             &pending[0].app_id,
             &pending[0].language,
@@ -4327,7 +4189,40 @@ mod tests {
         )
         .unwrap();
         assert!(db.pending_krollect_catalogs(now).unwrap().is_empty());
-        assert_eq!(db.krollect_pending_counts().unwrap().0, 0);
+        assert_eq!(db.krollect_pending_catalog_count().unwrap(), 0);
+    }
+
+    #[test]
+    fn downloading_icons_queues_nothing_for_krollect() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("icon.jpg");
+        fs::write(&file, b"icon").unwrap();
+        let mut db = Database::open_in_memory().unwrap();
+        let now = Timestamp::now();
+        let icon = |host: &str, name: &str, local_path: Option<&Path>| {
+            Some(crate::catalog::AchievementAssetRef {
+                sha256: local_path.map(|_| "a".repeat(64)),
+                mime_type: local_path.map(|_| "image/jpeg".to_owned()),
+                source_url: Some(format!("https://{host}/apps/480/{name}").parse().unwrap()),
+                local_path: local_path.map(Path::to_path_buf),
+            })
+        };
+        let mut catalog = catalog("WIN", now);
+        catalog.achievements[0].unlocked_asset = icon("one.example", "win.jpg", None);
+        db.upsert_achievement_catalog(&catalog).unwrap();
+        let pending = db.pending_krollect_catalogs(now).unwrap().remove(0);
+        db.mark_krollect_catalog_succeeded(&pending.app_id, &pending.language, &pending.digest)
+            .unwrap();
+
+        catalog.achievements[0].unlocked_asset = icon("two.example", "win.jpg", Some(&file));
+        catalog.achievements[0].locked_asset = icon("two.example", "gray.jpg", Some(&file));
+        db.upsert_achievement_catalog(&catalog).unwrap();
+        assert_eq!(db.known_asset_paths().unwrap().len(), 1);
+        assert_eq!(db.sync_status(now).unwrap().state, SyncState::Idle);
+
+        catalog.achievements[0].unlocked_asset = icon("two.example", "new.jpg", Some(&file));
+        db.upsert_achievement_catalog(&catalog).unwrap();
+        assert_eq!(db.sync_status(now).unwrap().pending_catalogs, 1);
     }
 
     #[test]

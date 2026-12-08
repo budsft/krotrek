@@ -432,8 +432,6 @@ pub struct SyncStatus {
     pub pending_achievements: u64,
     #[serde(default)]
     pub pending_catalogs: u64,
-    #[serde(default)]
-    pub pending_assets: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_attempt_at: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -18,7 +18,7 @@ pub mod transfer;
 pub use config::{
     AppConfig, AppPaths, ConfigError, ConfigStore, DiscoveryLocation, DiscoveryMode, FallbackToken,
 };
-pub use db::{Database, DatabaseError, PendingAsset, PendingBatch, PendingCatalog, StoredProfile};
+pub use db::{Database, DatabaseError, PendingBatch, PendingCatalog, StoredProfile};
 pub use models::*;
 pub use sync::{SyncClient, SyncError, SyncOutcome};
 pub use timestamp::Timestamp;

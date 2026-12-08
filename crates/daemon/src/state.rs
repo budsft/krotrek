@@ -50,7 +50,6 @@ impl Default for DaemonStatus {
                 pending_sessions: 0,
                 pending_achievements: 0,
                 pending_catalogs: 0,
-                pending_assets: 0,
                 next_attempt_at: None,
                 last_error: None,
             },
@@ -747,7 +746,7 @@ impl DaemonState {
                     }
                 } else {
                     for warning in &outcome.warnings {
-                        warn!(warning = %warning, "Krollect catalog or asset sync deferred");
+                        warn!(warning = %warning, "Krollect catalog sync deferred");
                     }
                     self.set_last_error(outcome.warnings.join("; "));
                 }
@@ -782,8 +781,7 @@ impl DaemonState {
                 .is_some();
             let has_work = status.pending_sessions > 0
                 || status.pending_achievements > 0
-                || status.pending_catalogs > 0
-                || status.pending_assets > 0;
+                || status.pending_catalogs > 0;
             if !self.auto_sync_allowed()
                 || !has_client
                 || !has_work
@@ -871,12 +869,11 @@ fn host_label() -> String {
         .unwrap_or_else(|| "Krotrek".to_owned())
 }
 
-fn pending_work(status: &SyncStatus) -> [u64; 4] {
+fn pending_work(status: &SyncStatus) -> [u64; 3] {
     [
         status.pending_sessions,
         status.pending_achievements,
         status.pending_catalogs,
-        status.pending_assets,
     ]
 }
 
@@ -1155,13 +1152,12 @@ mod tests {
         assert!(state.take_rescan_requests().is_empty());
     }
 
-    fn sync_status(pending_assets: u64) -> SyncStatus {
+    fn sync_status(pending_catalogs: u64) -> SyncStatus {
         SyncStatus {
             state: SyncState::Retrying,
             pending_sessions: 0,
             pending_achievements: 0,
-            pending_catalogs: 0,
-            pending_assets,
+            pending_catalogs,
             next_attempt_at: None,
             last_error: None,
         }

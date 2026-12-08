@@ -50,7 +50,6 @@ pub struct SyncOutcome {
     pub inserted_achievements: u64,
     pub updated_achievements: u64,
     pub catalogs: u64,
-    pub assets: u64,
     pub warnings: Vec<String>,
 }
 
@@ -147,8 +146,8 @@ impl SyncClient {
     }
 
     /// Upload all currently eligible local rows. Progress is authoritative and
-    /// is handled first. Catalog and asset queues are intentionally additive:
-    /// failures there are reported after progress has been acknowledged and do
+    /// is handled first. The catalog queue is intentionally additive: failures
+    /// there are reported after progress has been acknowledged and do
     /// not roll progress rows back into the queue.
     pub async fn sync_pending(&self, database: &Mutex<Database>) -> Result<SyncOutcome, SyncError> {
         let game_ids = {
@@ -203,8 +202,7 @@ impl SyncClient {
             }
         }
 
-        self.sync_catalogs_and_assets(database, &mut outcome)
-            .await?;
+        self.sync_catalogs(database, &mut outcome).await?;
         Ok(outcome)
     }
 
@@ -271,7 +269,7 @@ impl SyncClient {
         }
     }
 
-    async fn sync_catalogs_and_assets(
+    async fn sync_catalogs(
         &self,
         database: &Mutex<Database>,
         outcome: &mut SyncOutcome,
@@ -303,20 +301,6 @@ impl SyncClient {
             }
         }
 
-        let assets = {
-            let database = database
-                .lock()
-                .map_err(|_| SyncError::Transport("database lock is poisoned".to_owned()))?;
-            database.pending_krollect_assets(Timestamp::now())?
-        };
-        // Krollect catalogs are URL-only. Retire queues created by older
-        // Krotrek versions without negotiating or uploading local bytes.
-        for asset in assets {
-            let mut database = database
-                .lock()
-                .map_err(|_| SyncError::Transport("database lock is poisoned".to_owned()))?;
-            database.mark_krollect_asset_succeeded(&asset.sha256)?;
-        }
         Ok(())
     }
 
