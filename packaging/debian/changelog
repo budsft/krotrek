@@ -1,3 +1,19 @@
+krotrek (0.2.4) unstable; urgency=medium
+
+  * Fix games getting stuck with a missing achievement source, and no longer
+    recording achievements, after a location's folder is changed on the
+    Discovery page. The next scan of the location repairs affected games.
+  * Remove games that a changed location no longer contains if they have no
+    playtime, unlocks or settings.
+  * Add Remove source to the game page, for missing achievement sources.
+  * Show sync counts only when Krollect is set up, and no longer count
+    downloaded icons as waiting to sync.
+  * Add Disconnect to the Connection page, to stop syncing and forget the
+    Krollect server and its token.
+  * Send the full history when another Krollect server is connected.
+
+ -- budsft <budsft@gmail.com>  Tue, 08 Dec 2026 06:40:14 -0700
+
 krotrek (0.2.3) unstable; urgency=medium
 
   * Show a wide SteamGridDB banner behind the game page's header.
