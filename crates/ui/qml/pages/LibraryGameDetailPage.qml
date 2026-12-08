@@ -1232,8 +1232,28 @@ Kirigami.ScrollablePage {
                                     font.weight: Font.DemiBold
                                 }
                                 Controls.Label {
+                                    Layout.fillWidth: true
                                     text: runtimeSource.health.replace("_", " ")
                                     color: Kirigami.Theme.disabledTextColor
+                                }
+                                Controls.ToolButton {
+                                    id: removeSourceButton
+                                    objectName: "removeSourceButton"
+                                    // A source a location still finds would
+                                    // come back with the next scan.
+                                    visible: runtimeSource.health !== "healthy"
+                                        && (runtimeSource.health === "missing"
+                                            || !runtimeSource.modelData.location_id)
+                                    text: qsTr("Remove source")
+                                    icon.name: "edit-delete-remove"
+                                    display: Controls.AbstractButton.IconOnly
+                                    WideToolTip {
+                                        text: qsTr("Stop reading this file. Recorded achievements and playtime stay.")
+                                        visible: removeSourceButton.hovered
+                                        preferredWidth: 240
+                                    }
+                                    onClicked: page.client.remove_achievement_source(
+                                        page.profileId, runtimeSource.modelData.state_path)
                                 }
                             }
                             Controls.Label {

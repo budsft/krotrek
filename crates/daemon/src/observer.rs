@@ -603,8 +603,10 @@ impl Observer {
         }
         // During onboarding, do not mark an incomplete multi-source profile
         // as baselined.  A subsequent reconciliation can then remain silent
-        // for all achievements found in the complete first snapshot.
-        if observations.is_empty() || (!stored.initial_scan_done && failures > 0) {
+        // for all achievements found in the complete first snapshot.  An
+        // absent source is complete as it is: waiting for a file that may
+        // never come back would keep the other sources unread.
+        if observations.is_empty() || (!stored.initial_scan_done && failures > missing_sources) {
             return;
         }
         if let Err(error) = self
@@ -1000,6 +1002,54 @@ mod tests {
             Path::new("/games/481/achievements.json"),
             source
         ));
+    }
+
+    #[tokio::test]
+    async fn an_absent_source_does_not_hold_back_the_others() {
+        let fixture = crate::test_support::Fixture::new().await;
+        let observer = Observer::new(fixture.state.clone());
+        let path = |name: &str| fixture.root.path().join(name);
+        std::fs::write(
+            path("present.json"),
+            r#"{"WIN": {"earned": true, "earned_time": 1700000000}}"#,
+        )
+        .unwrap();
+        std::fs::write(path("broken.json"), "{").unwrap();
+        for (app_id, other, unlocked) in [("480", "gone/a.json", 1), ("570", "broken.json", 0)] {
+            let kind = krotrek_core::AchievementParserKind::GbeForkJson;
+            let mut profile =
+                krotrek_core::GameProfile::new(app_id, app_id, kind, path("present.json")).unwrap();
+            profile.sources = [path("present.json"), path(other)]
+                .map(|state_path| krotrek_core::AchievementSource {
+                    kind,
+                    state_path,
+                    definition_path: None,
+                })
+                .to_vec();
+            fixture
+                .state
+                .database()
+                .lock()
+                .unwrap()
+                .upsert_profile(&profile)
+                .unwrap();
+            let stored = fixture
+                .state
+                .profiles()
+                .unwrap()
+                .into_iter()
+                .find(|stored| stored.profile.id == profile.id)
+                .unwrap();
+            observer.reconcile_profile(&stored).await;
+            let keys = fixture
+                .state
+                .database()
+                .lock()
+                .unwrap()
+                .unlocked_achievement_keys(app_id)
+                .unwrap();
+            assert_eq!(keys.len(), unlocked, "{app_id}");
+        }
     }
 
     #[test]

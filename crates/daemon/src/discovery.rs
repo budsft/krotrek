@@ -305,12 +305,13 @@ impl DaemonState {
                 .discovery_locations
                 .iter()
                 .position(|entry| entry.id == location.id);
-            let should_scan = existing
-                .map(|index| {
-                    let old = &next.discovery_locations[index];
-                    old.path != location.path || old.mode != location.mode
-                })
-                .unwrap_or(true);
+            // A new path is scanned even for a manual location: the scan
+            // replaces what the old path found.
+            let auto = location.mode == DiscoveryMode::Auto;
+            let should_scan = existing.map_or(auto, |index| {
+                let old = &next.discovery_locations[index];
+                old.path != location.path || (auto && old.mode != location.mode)
+            });
             // Not editable: new locations add Steam games on activity,
             // existing ones keep what they had.
             location.steam_games_on_activity = existing
@@ -338,7 +339,7 @@ impl DaemonState {
             *config = next;
             should_scan
         };
-        if should_scan && location.mode == DiscoveryMode::Auto {
+        if should_scan {
             self.queue_discovery_scan(location.id)?;
         }
         Ok(serde_json::to_string(&location)?)
@@ -875,6 +876,9 @@ impl DaemonState {
         for location in locations {
             let started_at = Timestamp::now();
             let started = Instant::now();
+            // Unavailable folders, such as an unmounted drive, forget nothing.
+            let root = fs::canonicalize(&location.path).ok();
+            let mut forgotten = Vec::new();
             {
                 let Ok(config) = self.config.read() else {
                     continue;
@@ -898,6 +902,14 @@ impl DaemonState {
                         truncated: false,
                         error: None,
                     });
+                    if let Some(root) = &root {
+                        match database.forget_location_sources_outside(location.id, root) {
+                            Ok(sources) => forgotten = sources,
+                            Err(error) => {
+                                warn!(%error, location = %location.path.display(), "could not forget sources outside the location")
+                            }
+                        }
+                    }
                 }
             }
             let mut roots = self
@@ -1013,6 +1025,14 @@ impl DaemonState {
                     let _ = database.record_discovery_scan(&status);
                 }
             }
+            for (profile_id, old_prefix) in forgotten {
+                if let Err(error) = self
+                    .settle_forgotten_source(profile_id, old_prefix.as_deref())
+                    .await
+                {
+                    warn!(%error, %profile_id, "could not update a game after its location changed");
+                }
+            }
             if let Err(error) = self.bind_from_launcher_metadata(&seen_profile_ids).await {
                 warn!(error = %error, "could not check launcher executable mappings");
             }
@@ -1024,6 +1044,59 @@ impl DaemonState {
             }
             info!(location = %location.path.display(), imported, "discovery scan completed");
         }
+    }
+
+    /// After a scan replaced a source outside the location's folder: follow
+    /// the game to its new prefix, or drop a game that is no longer found and
+    /// has nothing recorded.
+    async fn settle_forgotten_source(
+        &self,
+        profile_id: Uuid,
+        old_prefix: Option<&Path>,
+    ) -> Result<()> {
+        let lock = || {
+            self.db
+                .lock()
+                .map_err(|_| anyhow!("database lock is poisoned"))
+        };
+        let Some(stored) = lock()?.profile(profile_id)? else {
+            return Ok(());
+        };
+        let app_id = stored.profile.app_id;
+        if let (Some(old), [new]) = (old_prefix, stored.profile.discovery_roots.as_slice())
+            && old != new
+        {
+            lock()?.move_profile_prefix(profile_id, old, new)?;
+        }
+        if !self.artwork_choices(&app_id).is_empty() || !lock()?.is_empty_game(profile_id)? {
+            return self.request_rescan(&app_id);
+        }
+        let gate = self.metadata_gate(&app_id)?;
+        let _metadata_guard = gate.lock().await;
+        // The game may have been started while a download held the gate.
+        let mut database = lock()?;
+        if database.is_empty_game(profile_id)? {
+            database.remove_game(profile_id, &self.paths.game_data_dir(&app_id))?;
+            info!(app_id, "removed a game its location no longer contains");
+        }
+        Ok(())
+    }
+
+    /// Detach a source the user no longer wants read.
+    pub fn remove_achievement_source(&self, profile_id: &str, state_path: &str) -> Result<bool> {
+        let profile_id = Uuid::parse_str(profile_id)?;
+        let (removed, stored) = {
+            let mut database = self
+                .db
+                .lock()
+                .map_err(|_| anyhow!("database lock is poisoned"))?;
+            let removed = database.remove_achievement_source(profile_id, Path::new(state_path))?;
+            (removed, database.profile(profile_id)?)
+        };
+        if let Some(stored) = stored.filter(|_| removed) {
+            self.request_rescan(&stored.profile.app_id)?;
+        }
+        Ok(removed)
     }
 
     fn record_scan_failure(
@@ -1896,6 +1969,165 @@ mod tests {
             .unwrap();
         assert_eq!(status.state, "complete");
         assert_eq!(status.results_found, 1);
+    }
+
+    /// A Wine prefix at `name` whose GSE saves have `key` unlocked for 480.
+    fn prefix_with_unlock(fixture: &Fixture, name: &str, app_ids: &[&str], key: &str) -> PathBuf {
+        let prefix = fixture.root.path().join(name);
+        for app_id in app_ids {
+            let saves = prefix
+                .join("drive_c/users/steamuser/AppData/Roaming/GSE Saves")
+                .join(app_id);
+            fs::create_dir_all(&saves).unwrap();
+            if *app_id == "480" {
+                fs::write(
+                    saves.join("achievements.json"),
+                    format!(r#"{{"{key}": {{"earned": true, "earned_time": 1700000000}}}}"#),
+                )
+                .unwrap();
+            }
+        }
+        fs::write(prefix.join("system.reg"), b"").unwrap();
+        fs::canonicalize(prefix).unwrap()
+    }
+
+    fn change_path(fixture: &Fixture, location_id: Uuid, path: &Path) {
+        let mut location = fixture
+            .memory_config()
+            .discovery_locations
+            .into_iter()
+            .find(|location| location.id == location_id)
+            .unwrap();
+        location.path = path.to_path_buf();
+        fixture
+            .state
+            .upsert_discovery_location_json(&serde_json::to_string(&location).unwrap())
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn changing_a_location_path_replaces_what_the_old_path_found() {
+        let fixture = Fixture::new().await;
+        let state = &fixture.state;
+        // 480 is in both prefixes, 570 and 620 only in the old one; 620 has
+        // a recorded session.
+        let old = prefix_with_unlock(&fixture, "old", &["480", "570", "620"], "OLD");
+        let new = prefix_with_unlock(&fixture, "new", &["480"], "NEW");
+        let location_id = fixture.add_location(old.clone(), DiscoveryMode::Manual, &[]);
+        state
+            .scan_locations(Some(HashSet::from([location_id])))
+            .await;
+        assert_eq!(fixture.library_app_ids(), ["480", "570", "620"]);
+        let profile = |app_id: &str| {
+            state
+                .profiles()
+                .unwrap()
+                .into_iter()
+                .find(|stored| stored.profile.app_id == app_id)
+                .unwrap()
+                .profile
+        };
+        let moved = profile("480").id;
+        {
+            let mut database = state.db.lock().unwrap();
+            let now = Timestamp::now();
+            let played = database
+                .list_profiles()
+                .unwrap()
+                .into_iter()
+                .find(|stored| stored.profile.app_id == "620")
+                .unwrap();
+            let session = database
+                .begin_session(played.profile.id, "620", now)
+                .unwrap();
+            database.close_session(session.session_id, 60, now).unwrap();
+            let mut matcher = krotrek_core::ProcessMatcher::new("game.exe");
+            matcher.wine_prefix = Some(old.clone());
+            matcher.path_prefix = Some(old.join("drive_c/Game"));
+            database
+                .replace_profile_matcher(
+                    moved,
+                    &matcher,
+                    krotrek_core::BindingMethod::ChosenProcess,
+                )
+                .unwrap();
+        }
+
+        // The old prefix still exists, and a manual location is scanned once
+        // for its new path without another request.
+        change_path(&fixture, location_id, &new);
+        let queued = state.take_discovery_scans().unwrap();
+        assert_eq!(queued, HashSet::from([location_id]));
+        state.scan_locations(Some(queued)).await;
+
+        // 570 had nothing recorded; 620 keeps its history without a source.
+        assert_eq!(fixture.library_app_ids(), ["480", "620"]);
+        assert!(profile("620").effective_sources().is_empty());
+        let profile = profile("480");
+        assert_eq!(profile.id, moved);
+        assert_eq!(profile.discovery_roots, std::slice::from_ref(&new));
+        let sources = profile.effective_sources();
+        assert_eq!(sources.len(), 1);
+        assert!(sources[0].state_path.starts_with(&new));
+        assert_eq!(profile.matchers[0].wine_prefix, Some(new.clone()));
+        assert_eq!(
+            profile.matchers[0].path_prefix,
+            Some(new.join("drive_c/Game"))
+        );
+        assert!(state.take_rescan_requests().contains("480"));
+
+        // Scanning again keeps the result.
+        state
+            .scan_locations(Some(HashSet::from([location_id])))
+            .await;
+        assert_eq!(fixture.library_app_ids(), ["480", "620"]);
+    }
+
+    #[tokio::test]
+    async fn a_source_another_location_still_finds_survives_a_path_change() {
+        let fixture = Fixture::new().await;
+        let old = prefix_with_unlock(&fixture, "old", &["480"], "OLD");
+        let new = prefix_with_unlock(&fixture, "new", &["570"], "NEW");
+        let changed = fixture.add_location(old.clone(), DiscoveryMode::Manual, &[]);
+        let kept = fixture.add_location(old.join("drive_c"), DiscoveryMode::Manual, &[]);
+        fixture
+            .state
+            .scan_locations(Some(HashSet::from([changed, kept])))
+            .await;
+        change_path(&fixture, changed, &new);
+        fixture
+            .state
+            .scan_locations(Some(HashSet::from([changed])))
+            .await;
+        assert_eq!(fixture.library_app_ids(), ["480", "570"]);
+        let profiles = fixture.state.profiles().unwrap();
+        let shared = profiles
+            .iter()
+            .find(|stored| stored.profile.app_id == "480")
+            .unwrap();
+        assert_eq!(shared.profile.effective_sources().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_location_forgets_nothing() {
+        let fixture = Fixture::new().await;
+        let old = prefix_with_unlock(&fixture, "old", &["480"], "OLD");
+        let location_id = fixture.add_location(old, DiscoveryMode::Manual, &[]);
+        let scan = || {
+            fixture
+                .state
+                .scan_locations(Some(HashSet::from([location_id])))
+        };
+        scan().await;
+        change_path(
+            &fixture,
+            location_id,
+            &fixture.root.path().join("unmounted"),
+        );
+        scan().await;
+        assert_eq!(fixture.library_app_ids(), ["480"]);
+        let profiles = fixture.state.profiles().unwrap();
+        assert_eq!(profiles[0].profile.effective_sources().len(), 1);
     }
 
     #[tokio::test]

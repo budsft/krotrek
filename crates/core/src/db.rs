@@ -1514,7 +1514,8 @@ impl Database {
         }
         let inserted = tx.execute(
             "INSERT INTO achievement_sources (profile_id, kind, state_path, definition_path)
-             VALUES (?1, ?2, ?3, ?4)
+             VALUES (?1, ?2, ?3,
+                     COALESCE(?4, (SELECT definition_path FROM profiles WHERE id = ?1)))
              ON CONFLICT(profile_id, state_path) DO NOTHING",
             params![
                 profile_id,
@@ -1580,6 +1581,162 @@ impl Database {
         }
         tx.commit()?;
         Ok((parse_uuid(&profile_id)?, created))
+    }
+
+    /// Forget what a location found outside `root`, the folder it points at
+    /// now.  Sources another location also found stay.  Returns each affected
+    /// game with the prefix its forgotten source was in.
+    pub fn forget_location_sources_outside(
+        &mut self,
+        location_id: Uuid,
+        root: &Path,
+    ) -> Result<Vec<(Uuid, Option<PathBuf>)>, DatabaseError> {
+        let location = location_id.to_string();
+        let tx = self.conn.transaction()?;
+        let outside = |path: &String| !Path::new(path).starts_with(root);
+        let stale = tx
+            .prepare(
+                "SELECT profile_id, source_path, prefix_path FROM discovery_source_state
+                  WHERE location_id = ?1",
+            )?
+            .query_map([&location], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|(_, source_path, _)| outside(source_path))
+            .collect::<Vec<_>>();
+        let mut affected = Vec::new();
+        for (profile_id, source_path, prefix_path) in stale {
+            tx.execute(
+                "DELETE FROM discovery_source_state
+                  WHERE profile_id = ?1 AND source_path = ?2 AND location_id = ?3",
+                params![profile_id, source_path, location],
+            )?;
+            let found_elsewhere: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM discovery_source_state
+                                WHERE profile_id = ?1 AND source_path = ?2)",
+                params![profile_id, source_path],
+                |row| row.get(0),
+            )?;
+            if !found_elsewhere {
+                delete_source(&tx, &profile_id, &source_path, prefix_path.as_slice())?;
+                affected.push((parse_uuid(&profile_id)?, prefix_path.map(PathBuf::from)));
+            }
+        }
+        let available = tx
+            .prepare("SELECT app_id, stats_path FROM available_games WHERE location_id = ?1")?
+            .query_map([&location], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        for (app_id, _) in available.iter().filter(|(_, path)| outside(path)) {
+            tx.execute(
+                "DELETE FROM available_games WHERE location_id = ?1 AND app_id = ?2",
+                params![location, app_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(affected)
+    }
+
+    /// Detach one achievement source from a game.  Recorded unlocks stay.
+    pub fn remove_achievement_source(
+        &mut self,
+        profile_id: Uuid,
+        source_path: &Path,
+    ) -> Result<bool, DatabaseError> {
+        let profile_id = profile_id.to_string();
+        let source_path = path_string(source_path);
+        let tx = self.conn.transaction()?;
+        let prefixes = tx
+            .prepare(
+                "SELECT DISTINCT prefix_path FROM discovery_source_state
+                  WHERE profile_id = ?1 AND source_path = ?2 AND prefix_path IS NOT NULL",
+            )?
+            .query_map(params![profile_id, source_path], |row| {
+                row.get::<_, String>(0)
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        tx.execute(
+            "DELETE FROM discovery_source_state WHERE profile_id = ?1 AND source_path = ?2",
+            params![profile_id, source_path],
+        )?;
+        let removed = delete_source(&tx, &profile_id, &source_path, &prefixes)?;
+        tx.commit()?;
+        Ok(removed)
+    }
+
+    /// Point a game's executable binding and install folder at `new` where
+    /// they were inside the prefix `old`.
+    pub fn move_profile_prefix(
+        &mut self,
+        profile_id: Uuid,
+        old: &Path,
+        new: &Path,
+    ) -> Result<(), DatabaseError> {
+        let Some(stored) = self.profile(profile_id)? else {
+            return Ok(());
+        };
+        let moved = |path: &Option<PathBuf>| {
+            let rest = path.as_ref()?.strip_prefix(old).ok()?;
+            // Joining an empty path would add a trailing slash.
+            Some(path_string(&if rest.as_os_str().is_empty() {
+                new.to_path_buf()
+            } else {
+                new.join(rest)
+            }))
+        };
+        let id = profile_id.to_string();
+        let tx = self.conn.transaction()?;
+        for matcher in &stored.profile.matchers {
+            for (column, path) in [
+                ("wine_prefix", &matcher.wine_prefix),
+                ("path_prefix", &matcher.path_prefix),
+            ] {
+                if let Some(moved) = moved(path) {
+                    tx.execute(
+                        &format!(
+                            "UPDATE process_matchers SET {column} = ?2
+                              WHERE profile_id = ?1 AND {column} = ?3"
+                        ),
+                        params![id, moved, path.as_deref().map(path_string)],
+                    )?;
+                }
+            }
+        }
+        if let Some(moved) = moved(&stored.profile.game_install_path) {
+            tx.execute(
+                "UPDATE profiles SET game_install_path = ?2 WHERE id = ?1",
+                params![id, moved],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Whether a game has no achievement source and nothing a user would
+    /// miss: no play time, unlock, executable, install folder, or changed
+    /// switch.
+    pub fn is_empty_game(&self, profile_id: Uuid) -> Result<bool, DatabaseError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(
+               SELECT 1 FROM profiles p
+                WHERE p.id = ?1 AND p.runtime_state_path = '' AND p.game_install_path IS NULL
+                  AND p.enabled = 1 AND p.notifications_enabled = 1
+                  AND NOT EXISTS(SELECT 1 FROM achievement_sources WHERE profile_id = p.id)
+                  AND NOT EXISTS(SELECT 1 FROM process_matchers WHERE profile_id = p.id)
+                  AND NOT EXISTS(SELECT 1 FROM active_sessions WHERE profile_id = p.id)
+                  AND NOT EXISTS(SELECT 1 FROM completed_sessions WHERE profile_id = p.id)
+                  AND NOT EXISTS(SELECT 1 FROM achievement_observations
+                                  WHERE profile_id = p.id AND unlocked = 1))",
+            [profile_id.to_string()],
+            |row| row.get(0),
+        )?)
     }
 
     pub fn mark_location_sources_missing(
@@ -3665,6 +3822,38 @@ fn path_string(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+/// Delete a game's source, and the `prefixes` it was found in from the game's
+/// roots once no other source of the game was found there.
+fn delete_source(
+    tx: &Transaction<'_>,
+    profile_id: &str,
+    source_path: &str,
+    prefixes: &[String],
+) -> Result<bool, DatabaseError> {
+    let removed = tx.execute(
+        "DELETE FROM achievement_sources WHERE profile_id = ?1 AND state_path = ?2",
+        params![profile_id, source_path],
+    )? > 0;
+    tx.execute(
+        "DELETE FROM source_fingerprints WHERE profile_id = ?1 AND source_path = ?2",
+        params![profile_id, source_path],
+    )?;
+    // The profile's own path stands in for its sources when it has none.
+    tx.execute(
+        "UPDATE profiles SET runtime_state_path = '' WHERE id = ?1 AND runtime_state_path = ?2",
+        params![profile_id, source_path],
+    )?;
+    for prefix in prefixes {
+        tx.execute(
+            "DELETE FROM discovery_roots WHERE profile_id = ?1 AND path = ?2
+                AND NOT EXISTS(SELECT 1 FROM discovery_source_state
+                                WHERE profile_id = ?1 AND prefix_path = ?2)",
+            params![profile_id, prefix],
+        )?;
+    }
+    Ok(removed)
+}
+
 fn enqueue_cleanup(tx: &Transaction<'_>, path: &Path, kind: &str) -> Result<(), DatabaseError> {
     tx.execute(
         "INSERT INTO cleanup_queue (id, path, kind, created_at, last_error)
@@ -4531,6 +4720,50 @@ mod tests {
                 PathBuf::from("/prefix/480/achievements.ini"),
             ])
         );
+    }
+
+    #[test]
+    fn removing_a_source_keeps_the_game_its_history_and_its_other_sources() {
+        let mut db = Database::open_in_memory().unwrap();
+        let paths = ["/old/480/achievements.json", "/new/480/achievements.json"];
+        let mut profile_id = Uuid::nil();
+        for (path, prefix) in paths.iter().zip(["/old", "/new"]) {
+            (profile_id, _) = db
+                .merge_discovered_source(
+                    "480",
+                    AchievementParserKind::GbeForkJson,
+                    Path::new(path),
+                    None,
+                    Uuid::new_v4(),
+                    Some(Path::new(prefix)),
+                    "GSE Saves",
+                    true,
+                )
+                .unwrap();
+        }
+        db.record_achievement_snapshot(profile_id, &[unlocked("WIN", "2026-09-01T00:00:00Z")])
+            .unwrap();
+        // A source of a removed location has no discovery state left.
+        db.retain_discovery_locations(&[]).unwrap();
+
+        assert!(
+            db.remove_achievement_source(profile_id, Path::new(paths[0]))
+                .unwrap()
+        );
+        assert!(
+            !db.remove_achievement_source(profile_id, Path::new(paths[0]))
+                .unwrap()
+        );
+        let detail = db.library_detail(profile_id).unwrap().unwrap();
+        assert_eq!(detail.sources.len(), 1);
+        assert_eq!(detail.sources[0].state_path, Path::new(paths[1]));
+
+        // Without any source the first path must not come back as a fallback.
+        db.remove_achievement_source(profile_id, Path::new(paths[1]))
+            .unwrap();
+        let stored = db.profile(profile_id).unwrap().unwrap();
+        assert!(stored.profile.effective_sources().is_empty());
+        assert_eq!(db.unlocked_achievement_keys("480").unwrap().len(), 1);
     }
 
     #[test]

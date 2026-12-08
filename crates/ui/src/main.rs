@@ -90,6 +90,12 @@ mod ffi {
             path: QString,
         );
         #[qinvokable]
+        fn remove_achievement_source(
+            self: Pin<&mut KrotrekClient>,
+            profile_id: QString,
+            state_path: QString,
+        );
+        #[qinvokable]
         fn upsert_discovery_location(self: Pin<&mut KrotrekClient>, location_json: QString)
         -> bool;
         #[qinvokable]
@@ -365,6 +371,25 @@ impl ffi::KrotrekClient {
             .as_mut()
             .rust_mut()
             .save_game_install_path(&string(&profile_id), &string(&path))
+        {
+            Ok(json) => {
+                self.as_mut().set_selected_game_json(qstring(&json));
+                self.as_mut().clear_error();
+                self.as_mut().refresh();
+            }
+            Err(message) => self.as_mut().set_error(message),
+        }
+    }
+
+    fn remove_achievement_source(
+        mut self: Pin<&mut Self>,
+        profile_id: QString,
+        state_path: QString,
+    ) {
+        match self
+            .as_mut()
+            .rust_mut()
+            .remove_achievement_source(&string(&profile_id), &string(&state_path))
         {
             Ok(json) => {
                 self.as_mut().set_selected_game_json(qstring(&json));

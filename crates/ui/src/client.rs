@@ -472,6 +472,16 @@ impl ClientRust {
         self.load_library_game(profile_id)
     }
 
+    pub fn remove_achievement_source(
+        &mut self,
+        profile_id: &str,
+        state_path: &str,
+    ) -> Result<String, String> {
+        self.bool_method_two_strings("RemoveAchievementSource", profile_id, state_path)
+            .map_err(|error| redact_error(&user_error(&error)))?;
+        self.load_library_game(profile_id)
+    }
+
     pub fn upsert_discovery_location(&mut self, json: &str) -> Result<String, String> {
         self.json_method_arg("UpsertDiscoveryLocation", json)
             .map_err(|error| redact_error(&user_error(&error)))
