@@ -252,6 +252,20 @@ impl DbusApi {
         Ok(removed)
     }
 
+    async fn remove_achievement_source(
+        &self,
+        profile_id: String,
+        state_path: String,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> zbus::fdo::Result<bool> {
+        let removed = self
+            .state
+            .remove_achievement_source(&profile_id, &state_path)
+            .map_err(fdo_error)?;
+        self.signal_profiles(&emitter).await.map_err(fdo_error)?;
+        Ok(removed)
+    }
+
     async fn remove_and_ignore(
         &self,
         profile_id: String,

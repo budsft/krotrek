@@ -39,6 +39,15 @@ directory symlinks, and stop descending after recognizing a prefix. Discovered
 prefix AppIDs are merged into the durable Library even
 before a runtime achievement file exists.
 
+Changing a location's folder scans the new one at once, also for a manual
+location. Achievement sources outside the new folder are then forgotten. A game
+found in both places keeps its history, and its executable binding follows it
+to the new prefix. A game that is no longer found stays in the Library without
+a source if it has playtime, unlocks, or settings of its own, and is removed
+otherwise. Nothing is forgotten while the new folder is unavailable. A missing
+source, or a broken one left by a removed location, can also be removed on the
+game's page.
+
 Games played through the official Steam client are tracked by adding Steam's
 `appcache/stats` folder as a discovery location:
 `~/.local/share/Steam/appcache/stats`, or
@@ -122,6 +131,7 @@ service `io.github.budsft.Krotrek1` at
 | `BindProfileExecutable` | profile UUID, selected .exe path | — |
 | `RemoveProfile` | profile UUID | boolean |
 | `RemoveAndIgnore` | profile UUID | boolean |
+| `RemoveAchievementSource` | profile UUID, achievement file path | boolean |
 | `RefreshGameMetadata` | AppID | — |
 | `ListArtwork` | AppID, `poster`/`icon`/`hero` | SteamGridDB images and current choice JSON |
 | `SetArtwork` | AppID, `poster`/`icon`/`hero`, image URL or empty for automatic | — |
