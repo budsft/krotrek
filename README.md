@@ -101,7 +101,9 @@ Krollect is optional. Until a server is saved on the Connection page, the
 window shows nothing about sync. Once one is, sessions and unlocks are sent as
 they are recorded, starting with everything recorded before, while **Auto
 Sync** is on (the default). With it off they stay local until **Sync now**, and
-only the Connection and Status pages show how many there are. **Pause daemon** on the Status page stops all
+only the Connection and Status pages show how many there are. **Disconnect**
+stops syncing and forgets the server and its token, but no history. Connecting
+to another server sends it the full history. **Pause daemon** on the Status page stops all
 automatic work until resumed: process, folder, and achievement scans, artwork
 and catalog fetches, and automatic sync. Running sessions end, and explicit
 requests such as Sync now, Scan now, and Rescan still run. Resuming runs any
@@ -144,7 +146,7 @@ service `io.github.budsft.Krotrek1` at
 | `Pause` / `Resume` | — | — |
 | `SyncNow` | — | — |
 | `SetAutoSync` | enabled boolean | — |
-| `SetEndpoint` | URL, allow-loopback-HTTP boolean | — |
+| `SetEndpoint` | URL or empty to disconnect, allow-loopback-HTTP boolean | — |
 | `SetNotifications` | enabled boolean | — |
 | `ListSessions` | — | completed-session JSON array |
 | `ExportSessions` | export request JSON | session export document JSON |

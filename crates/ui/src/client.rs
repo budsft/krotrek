@@ -633,6 +633,27 @@ impl ClientRust {
             .map_err(|error| redact_error(&error.to_string()))
     }
 
+    /// Forget the server, then its token.
+    pub fn disconnect(&mut self) -> Result<(), String> {
+        let origin = self
+            .config
+            .validate_api_url()
+            .ok()
+            .map(|url| credentials::token_origin(&url));
+        self.daemon_set_endpoint("", false)
+            .map_err(|error| redact_error(&user_error(&error)))?;
+        self.config.server_url.clear();
+        self.config.allow_insecure_http = false;
+        match origin {
+            Some(origin) => credentials::remove_token(&self.store(), &origin).map_err(|error| {
+                redact_error(&format!(
+                    "Krollect is disconnected, but its saved token could not be removed: {error}"
+                ))
+            }),
+            None => Ok(()),
+        }
+    }
+
     pub fn save_auto_sync(&mut self, enabled: bool) -> Result<(), String> {
         self.daemon_set_auto_sync(enabled)
             .map_err(|error| redact_error(&user_error(&error)))

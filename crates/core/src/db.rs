@@ -3100,6 +3100,23 @@ impl Database {
         Ok(())
     }
 
+    /// Forget what was uploaded, because it went to a server that is no longer
+    /// the configured one.  Uploads can be repeated safely, so reconnecting to
+    /// the same server only sends known data again.
+    pub fn forget_uploads(&mut self) -> Result<(), DatabaseError> {
+        let tx = self.conn.transaction()?;
+        tx.execute_batch(
+            "UPDATE completed_sessions SET synced = 0 WHERE synced = 1;
+             UPDATE achievement_observations SET synced = 0 WHERE synced = 1;
+             UPDATE krollect_catalog_sync SET state = 'pending', attempts = 0,
+                    next_attempt_at = NULL, last_error = NULL;
+             DELETE FROM sync_state;
+             DELETE FROM krollect_contact;",
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn sync_status(&self, now: Timestamp) -> Result<SyncStatus, DatabaseError> {
         let pending_sessions: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM completed_sessions WHERE synced = 0",

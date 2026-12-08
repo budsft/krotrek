@@ -77,6 +77,8 @@ pub struct DaemonState {
     pending_rescans: Mutex<HashSet<String>>,
     sync_gate: AsyncMutex<()>,
     sync_wakeup: Notify,
+    /// Stops a running sync when its server is no longer the configured one.
+    sync_cancel: Notify,
     pub(crate) pending_discovery_scans: Mutex<HashSet<Uuid>>,
     pub(crate) discovery_wakeup: Notify,
     pub(crate) binding_wakeup: Notify,
@@ -125,6 +127,7 @@ impl DaemonState {
             pending_rescans: Mutex::new(HashSet::new()),
             sync_gate: AsyncMutex::new(()),
             sync_wakeup: Notify::new(),
+            sync_cancel: Notify::new(),
             discovery_gate: AsyncMutex::new(()),
             pending_discovery_scans: Mutex::new(HashSet::new()),
             discovery_wakeup: Notify::new(),
@@ -466,6 +469,8 @@ impl DaemonState {
         Ok(())
     }
 
+    /// Change the Krollect server; an empty endpoint disconnects.  Another
+    /// server starts with nothing uploaded, so it receives the full history.
     pub fn set_endpoint(&self, endpoint: &str, allow_insecure_http: bool) -> Result<()> {
         let mut config = self
             .config
@@ -476,15 +481,25 @@ impl DaemonState {
         let mut next = config.clone();
         next.server_url = endpoint.to_owned();
         next.allow_insecure_http = allow_insecure_http;
-        next.validate_api_url()
-            .map_err(|error| anyhow!(error.to_string()))?;
+        if !endpoint.is_empty() {
+            next.validate_api_url()
+                .map_err(|error| anyhow!(error.to_string()))?;
+        }
         self.config_store.save(&next)?;
         let client = make_sync_client(&self.config_store, &next);
+        let server_changed = config.validate_api_url().ok() != next.validate_api_url().ok();
         *config = next;
         *self
             .sync_client
             .write()
             .map_err(|_| anyhow!("sync lock is poisoned"))? = client;
+        if server_changed {
+            self.sync_cancel.notify_waiters();
+            self.db
+                .lock()
+                .map_err(|_| anyhow!("database lock is poisoned"))?
+                .forget_uploads()?;
+        }
         self.resume_sync(None)?;
         Ok(())
     }
@@ -732,7 +747,17 @@ impl DaemonState {
             .map_err(|_| anyhow!("sync lock is poisoned"))?
             .clone();
         let Some(client) = client else { return Ok(()) };
-        match client.sync_pending(&self.db).await {
+        let result = tokio::select! {
+            // First, so that a response arriving together with the change
+            // cannot mark rows as uploaded to the new server.
+            biased;
+            _ = self.sync_cancel.notified() => {
+                debug!("Krollect sync stopped because the server changed");
+                return Ok(());
+            }
+            result = client.sync_pending(&self.db) => result,
+        };
+        match result {
             Ok(outcome) => {
                 debug!(
                     batches = outcome.batches,
@@ -1134,6 +1159,80 @@ mod tests {
         assert_eq!(fixture.memory_config().server_url, "");
         assert_eq!(fixture.saved_config().server_url, "");
         assert!(!state.status().unwrap().configured);
+    }
+
+    /// Save a token for a local server and make it the configured one.
+    fn connect(fixture: &Fixture, address: std::net::SocketAddr) -> String {
+        let endpoint = format!("http://{address}");
+        fixture
+            .state
+            .config_store
+            .save_fallback_token(&endpoint, &"t".repeat(32))
+            .unwrap();
+        fixture.state.set_endpoint(&endpoint, true).unwrap();
+        assert!(fixture.state.status().unwrap().configured);
+        endpoint
+    }
+
+    #[tokio::test]
+    async fn another_server_receives_the_full_history_again() {
+        let fixture = Fixture::new().await;
+        let state = &fixture.state;
+        let profile_id = add_profile(&fixture, "480").id;
+        let endpoint = connect(&fixture, ([127, 0, 0, 1], 1).into());
+        let pending = || state.status().unwrap().sync.pending_sessions;
+        {
+            let mut database = state.db.lock().unwrap();
+            let now = Timestamp::now();
+            let session = database.begin_session(profile_id, "480", now).unwrap();
+            database.close_session(session.session_id, 60, now).unwrap();
+            database
+                .mark_sync_succeeded("480", &[session.session_id], &[])
+                .unwrap();
+            database.record_krollect_contact(&endpoint, now).unwrap();
+        }
+        // Saving the same server, for example with a new token, keeps it.
+        state.set_endpoint(&endpoint, true).unwrap();
+        assert_eq!(pending(), 0);
+
+        state.set_endpoint("", false).unwrap();
+        assert_eq!(pending(), 1);
+        assert!(!state.status().unwrap().configured);
+        assert_eq!(fixture.saved_config().server_url, "");
+        assert_eq!(state.profiles().unwrap().len(), 1);
+        // Nothing is sent anywhere while disconnected.
+        state.sync_now().await.unwrap();
+        assert_eq!(pending(), 1);
+    }
+
+    #[tokio::test]
+    async fn disconnecting_stops_a_running_sync() {
+        let fixture = Fixture::new().await;
+        let state = &fixture.state;
+        let profile_id = add_profile(&fixture, "480").id;
+        let now = Timestamp::now();
+        {
+            let mut database = state.db.lock().unwrap();
+            let session = database.begin_session(profile_id, "480", now).unwrap();
+            database.close_session(session.session_id, 60, now).unwrap();
+        }
+        // A server that accepts the upload and never answers.
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        connect(&fixture, server.local_addr().unwrap());
+        let sync = tokio::spawn({
+            let state = state.clone();
+            async move { state.sync_now().await }
+        });
+        let _connection = server.accept().await.unwrap();
+        state.set_endpoint("", false).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), sync)
+            .await
+            .expect("the sync must stop at once")
+            .unwrap()
+            .unwrap();
+        let status = state.status().unwrap();
+        assert_eq!(status.sync.pending_sessions, 1);
+        assert_eq!(status.last_error, None);
     }
 
     #[tokio::test]

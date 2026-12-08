@@ -401,6 +401,11 @@ impl SyncClient {
                 })?;
             return Ok(result.missing_asset_hashes);
         }
+        if status == StatusCode::CONFLICT {
+            // Krollect already has this catalog or a newer one, for example
+            // after reconnecting to a server or from another computer.
+            return Ok(Vec::new());
+        }
         self.classify_response(status, response)
             .await
             .map(|_| Vec::new())
@@ -872,6 +877,7 @@ mod tests {
     async fn only_acknowledged_catalog_uploads_record_contact() {
         for (status, body, succeeded) in [
             ("401 Unauthorized", "", false),
+            ("409 Conflict", r#"{"code":"stale_catalog"}"#, true),
             ("200 OK", r#"{"missingAssetHashes":[]}"#, true),
         ] {
             let (endpoint, server) = probe_server(status, body, "").await;
