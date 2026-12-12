@@ -244,6 +244,35 @@ Kirigami.ScrollablePage {
                     font.pixelSize: 11
                     color: Kirigami.Theme.disabledTextColor
                 }
+                RowLayout {
+                    Layout.fillWidth: true
+                    enabled: notificationsSwitch.checked
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        Controls.Label {
+                            text: qsTr("When a game stops")
+                            font.weight: Font.DemiBold
+                        }
+                        Controls.Label {
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            text: qsTr("Notify when a tracked game ends, with how long it was played.")
+                            font.pixelSize: 12
+                            color: Kirigami.Theme.disabledTextColor
+                        }
+                    }
+                    Controls.Switch {
+                        objectName: "notifyGameStoppedSwitch"
+                        checked: page.client ? page.client.notify_game_stopped : true
+                        Accessible.name: qsTr("Notify when a game stops")
+                        onToggled: {
+                            if (!page.client.save_notification_options(
+                                    JSON.stringify({notify_game_stopped: checked})))
+                                checked = !checked
+                        }
+                    }
+                }
             }
 
             SectionCard {

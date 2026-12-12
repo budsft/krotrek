@@ -223,6 +223,8 @@ pub struct AppConfig {
     /// achievement scans, metadata fetches, and automatic sync.
     pub paused: bool,
     pub notifications_enabled: bool,
+    /// Also notify when a tracked game stops, with how long it was played.
+    pub notify_game_stopped: bool,
     /// Send queued sessions and unlocks to Krollect as they are recorded.
     /// Off leaves them queued until a manual sync.
     pub auto_sync_enabled: bool,
@@ -249,6 +251,7 @@ impl Default for AppConfig {
             onboarding_complete: false,
             paused: false,
             notifications_enabled: true,
+            notify_game_stopped: true,
             auto_sync_enabled: true,
             discovery_locations: Vec::new(),
             auto_scan_interval_seconds: 60,

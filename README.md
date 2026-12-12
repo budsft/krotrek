@@ -148,6 +148,7 @@ service `io.github.budsft.Krotrek1` at
 | `SetAutoSync` | enabled boolean | — |
 | `SetEndpoint` | URL or empty to disconnect, allow-loopback-HTTP boolean | — |
 | `SetNotifications` | enabled boolean | — |
+| `SetNotificationOptions` | options JSON (`notify_game_stopped`) | — |
 | `ListSessions` | — | completed-session JSON array |
 | `ExportSessions` | export request JSON | session export document JSON |
 | `MarkSessionsExported` | session UUID JSON array | — |
@@ -165,6 +166,14 @@ Secret Service provider is available; a later successful keyring save removes
 that file. Tokens saved by earlier releases are bound to the configured server
 when the daemon starts. Configuration and SQLite state follow the normal XDG
 locations.
+
+## Notifications
+
+The daemon sends native Plasma notifications when a tracked game starts,
+when it stops (with how long it was played), and when it unlocks an
+achievement. Settings › **Notifications** turns them all off, or only the one
+for stopped games; a game's own page can silence that game. Unlocks found on
+a first scan or imported from another Krotrek are recorded silently.
 
 ## Transferring play history
 

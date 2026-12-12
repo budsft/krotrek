@@ -24,6 +24,12 @@ use tracing::{debug, info, warn};
 use uuid::Uuid;
 use zbus::Connection;
 
+/// Notification choices the window saves together.
+#[derive(Debug, Clone, Deserialize)]
+struct NotificationOptions {
+    notify_game_stopped: bool,
+}
+
 /// One game on the Transfer page's Steam import list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SteamPlaytimeView {
@@ -651,6 +657,12 @@ impl DaemonState {
         self.update_config(|config| config.notifications_enabled = enabled)
     }
 
+    /// The notification choices beyond the main switch, as JSON.
+    pub fn set_notification_options_json(&self, options_json: &str) -> Result<()> {
+        let options: NotificationOptions = serde_json::from_str(options_json)?;
+        self.update_config(|config| config.notify_game_stopped = options.notify_game_stopped)
+    }
+
     pub fn mark_onboarding_complete(&self) -> Result<()> {
         self.update_config(|config| config.onboarding_complete = true)
     }
@@ -750,6 +762,39 @@ impl DaemonState {
         if completed.is_some() {
             self.sync_wakeup.notify_one();
             self.sync_automatically().await?;
+        }
+        Ok(())
+    }
+
+    /// Notify that a tracked game stopped, when notifications are on for it
+    /// and for stopped games.  Called once its completed session is stored.
+    pub async fn game_stopped(
+        &self,
+        app_id: &str,
+        game_name: &str,
+        profile_notifications_enabled: bool,
+        duration_seconds: u64,
+    ) -> Result<()> {
+        let enabled = {
+            let config = self
+                .config
+                .read()
+                .map_err(|_| anyhow!("configuration lock is poisoned"))?;
+            config.notifications_enabled && config.notify_game_stopped
+        };
+        if !enabled || !profile_notifications_enabled || duration_seconds == 0 {
+            return Ok(());
+        }
+        let icon = self.game_icon_path(app_id);
+        match self
+            .notifier
+            .game_stopped(game_name, icon.as_deref(), duration_seconds)
+            .await
+        {
+            Ok(notification_id) => {
+                info!(app_id, notification_id, "game-stop notification delivered")
+            }
+            Err(error) => warn!(error = %error, app_id, "game-stop notification failed"),
         }
         Ok(())
     }
@@ -1524,5 +1569,28 @@ mod tests {
         let app_ids: HashSet<_> = library.iter().map(|game| game.app_id.as_str()).collect();
         assert_eq!(app_ids, HashSet::from(["480", "570"]));
         assert!(library.iter().any(|game| game.profile_id == profile.id));
+    }
+
+    #[tokio::test]
+    async fn stopped_game_notification_follows_its_setting() {
+        let fixture = Fixture::new().await;
+        let state = &fixture.state;
+        assert!(state.config.read().unwrap().notify_game_stopped);
+        state
+            .set_notification_options_json(r#"{"notify_game_stopped": false}"#)
+            .unwrap();
+        assert!(!state.config.read().unwrap().notify_game_stopped);
+        assert!(
+            !ConfigStore::new(fixture.state.paths.clone())
+                .load()
+                .unwrap()
+                .notify_game_stopped
+        );
+        // Off, nothing is sent; the test peer would fail a real notification.
+        state
+            .game_stopped("480", "Spacewar", true, 600)
+            .await
+            .unwrap();
+        assert!(state.set_notification_options_json("{}").is_err());
     }
 }

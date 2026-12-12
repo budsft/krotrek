@@ -128,6 +128,60 @@ impl Notifier {
     }
 }
 
+impl Notifier {
+    /// Notify once when a tracked game's session ends, with its length.
+    pub async fn game_stopped(
+        &self,
+        game_name: &str,
+        icon: Option<&Path>,
+        duration_seconds: u64,
+    ) -> Result<u32> {
+        let proxy = Proxy::new(
+            &self.connection,
+            NOTIFICATIONS_DESTINATION,
+            NOTIFICATIONS_PATH,
+            NOTIFICATIONS_INTERFACE,
+        )
+        .await?;
+        let notification_id: u32 = proxy
+            .call(
+                "Notify",
+                &(
+                    "Krotrek",
+                    0u32,
+                    icon.and_then(Path::to_str)
+                        .unwrap_or("io.github.budsft.krotrek"),
+                    format!("{game_name} stopped"),
+                    format!(
+                        "Played for {}. Krotrek recorded the session.",
+                        played_for(duration_seconds)
+                    ),
+                    Vec::<&str>::new(),
+                    notification_hints(),
+                    4000i32,
+                ),
+            )
+            .await?;
+        Ok(notification_id)
+    }
+}
+
+/// "45 seconds", "12 minutes", "1 hour", or "2 hours 5 minutes".
+fn played_for(seconds: u64) -> String {
+    let plural =
+        |count: u64, unit: &str| format!("{count} {unit}{}", if count == 1 { "" } else { "s" });
+    let minutes = seconds / 60;
+    if minutes == 0 {
+        return plural(seconds, "second");
+    }
+    let (hours, minutes) = (minutes / 60, minutes % 60);
+    match (hours, minutes) {
+        (0, minutes) => plural(minutes, "minute"),
+        (hours, 0) => plural(hours, "hour"),
+        (hours, minutes) => format!("{} {}", plural(hours, "hour"), plural(minutes, "minute")),
+    }
+}
+
 /// Notification servers that advertise `body-markup` (Plasma does) parse the
 /// body as a small HTML subset.  Achievement text and paths come from game
 /// files and remote metadata, so they are always shown literally.
@@ -153,7 +207,17 @@ fn notification_hints() -> HashMap<&'static str, OwnedVariant> {
 
 #[cfg(test)]
 mod tests {
-    use super::escape_body_markup;
+    use super::{escape_body_markup, played_for};
+
+    #[test]
+    fn session_lengths_read_naturally() {
+        assert_eq!(played_for(1), "1 second");
+        assert_eq!(played_for(45), "45 seconds");
+        assert_eq!(played_for(60), "1 minute");
+        assert_eq!(played_for(12 * 60 + 30), "12 minutes");
+        assert_eq!(played_for(3600), "1 hour");
+        assert_eq!(played_for(2 * 3600 + 5 * 60), "2 hours 5 minutes");
+    }
 
     #[test]
     fn body_markup_is_escaped() {

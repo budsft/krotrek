@@ -56,6 +56,7 @@ mod ffi {
         #[qproperty(bool, krollect_configured)]
         #[qproperty(bool, allow_insecure_http)]
         #[qproperty(bool, notifications_enabled)]
+        #[qproperty(bool, notify_game_stopped)]
         #[qproperty(bool, token_configured)]
         #[qproperty(bool, steamgriddb_key_configured)]
         #[qproperty(QString, artwork_json)]
@@ -167,6 +168,8 @@ mod ffi {
         fn disconnect_krollect(self: Pin<&mut KrotrekClient>) -> bool;
         #[qinvokable]
         fn save_notifications(self: Pin<&mut KrotrekClient>, enabled: bool) -> bool;
+        #[qinvokable]
+        fn save_notification_options(self: Pin<&mut KrotrekClient>, options_json: QString) -> bool;
         #[qinvokable]
         fn save_auto_sync(self: Pin<&mut KrotrekClient>, enabled: bool) -> bool;
         #[qinvokable]
@@ -802,6 +805,25 @@ impl ffi::KrotrekClient {
         match self.as_mut().rust_mut().save_notifications(enabled) {
             Ok(()) => {
                 self.as_mut().set_notifications_enabled(enabled);
+                self.as_mut().clear_error();
+                true
+            }
+            Err(message) => {
+                self.as_mut().set_error(message);
+                false
+            }
+        }
+    }
+
+    fn save_notification_options(mut self: Pin<&mut Self>, options_json: QString) -> bool {
+        match self
+            .as_mut()
+            .rust_mut()
+            .save_notification_options(&string(&options_json))
+        {
+            Ok(()) => {
+                let enabled = self.as_ref().rust().config.notify_game_stopped;
+                self.as_mut().set_notify_game_stopped(enabled);
                 self.as_mut().clear_error();
                 true
             }

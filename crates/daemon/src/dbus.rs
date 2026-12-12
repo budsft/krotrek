@@ -369,6 +369,12 @@ impl DbusApi {
             .map_err(fdo_error)
     }
 
+    async fn set_notification_options(&self, options_json: String) -> zbus::fdo::Result<()> {
+        self.state
+            .set_notification_options_json(&options_json)
+            .map_err(fdo_error)
+    }
+
     #[zbus(signal)]
     async fn status_changed(emitter: &SignalEmitter<'_>, status_json: String) -> zbus::Result<()>;
 
