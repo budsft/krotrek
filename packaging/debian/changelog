@@ -1,3 +1,13 @@
+krotrek (0.2.6) unstable; urgency=medium
+
+  * Keep showing the chosen notification sounds and Library sort in Settings
+    after the window is closed and opened again; they showed as None and
+    Name although the choice was saved.
+  * Show what kind each notification sound is (bells, futuristic or
+    cyberpunk) beside its name in the sound lists.
+
+ -- budsft <budsft@gmail.com>  Sat, 12 Dec 2026 05:27:16 -0700
+
 krotrek (0.2.5) unstable; urgency=medium
 
   * Import playtime the Steam client recorded, for the games you choose, from
