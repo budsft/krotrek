@@ -8,10 +8,11 @@ import io.github.budsft.krotrek 1.0
 Controls.ApplicationWindow {
     id: window
 
+    // The size is restored per layout once the window is created.
     width: 790
     height: 570
-    minimumWidth: 680
-    minimumHeight: 460
+    minimumWidth: windowLayout === "minimal" ? 360 : 640
+    minimumHeight: windowLayout === "minimal" ? 420 : 460
     visible: true
     flags: Qt.Window | Qt.FramelessWindowHint
     color: "transparent"
@@ -32,11 +33,41 @@ Controls.ApplicationWindow {
     palette.highlightedText: Kirigami.Theme.highlightedTextColor
     property int selectedNavigationIndex: 0
     property alias libraryViewMode: uiPreferences.libraryViewMode
+    property alias posterSize: uiPreferences.posterSize
+    property alias librarySort: uiPreferences.sortOrder
+    property alias windowLayout: windowPreferences.layout
+    // Classic is the original look. Modern has a sidebar in the style of
+    // Vaemur, and Minimal is a narrow window like Vaemur's Compact view, with
+    // an icon rail and one row per game. Each remembers its own size.
+    readonly property bool sidebarLayout: windowLayout !== "classic"
+    readonly property var defaultSizes: ({
+        classic: Qt.size(790, 570),
+        modern: Qt.size(1080, 720),
+        minimal: Qt.size(440, 660)
+    })
+    // Minimal always lists rows and Modern always shows posters; Classic
+    // offers posters or icons.
+    readonly property string effectiveLibraryView: windowLayout === "minimal" ? "minimal"
+        : (windowLayout === "modern" ? "poster" : libraryViewMode)
+    property bool sizeRestored: false
 
     Settings {
         id: uiPreferences
         category: "Library"
         property string libraryViewMode: "poster"
+        property string posterSize: "medium"
+        property string sortOrder: "title"
+    }
+    Settings {
+        id: windowPreferences
+        category: "Window"
+        property string layout: "classic"
+        property int classicWidth: 790
+        property int classicHeight: 570
+        property int modernWidth: 1080
+        property int modernHeight: 720
+        property int minimalWidth: 440
+        property int minimalHeight: 660
     }
 
     function showPage(index) {
@@ -55,6 +86,32 @@ Controls.ApplicationWindow {
         selectedNavigationIndex = 0
     }
 
+    function restoreSize() {
+        sizeRestored = false
+        width = Math.max(minimumWidth, windowPreferences[windowLayout + "Width"])
+        height = Math.max(minimumHeight, windowPreferences[windowLayout + "Height"])
+        sizeRestored = true
+    }
+    function rememberSize() {
+        if (!sizeRestored || visibility === Window.Maximized || visibility === Window.FullScreen) return
+        windowPreferences[windowLayout + "Width"] = Math.max(minimumWidth, width)
+        windowPreferences[windowLayout + "Height"] = Math.max(minimumHeight, height)
+    }
+    function setWindowLayout(layout) {
+        if (layout === windowLayout) return
+        sizeRestored = false
+        windowLayout = layout
+        restoreSize()
+    }
+    function resetWindowSize() {
+        let size = defaultSizes[windowLayout]
+        windowPreferences[windowLayout + "Width"] = size.width
+        windowPreferences[windowLayout + "Height"] = size.height
+        restoreSize()
+    }
+    onWidthChanged: rememberSize()
+    onHeightChanged: rememberSize()
+
     KrotrekClient {
         id: daemonClient
     }
@@ -67,6 +124,118 @@ Controls.ApplicationWindow {
         repeat: true
         running: window.visible
         onTriggered: daemonClient.refresh()
+    }
+
+    Controls.Menu {
+        id: serviceMenu
+        Controls.MenuItem {
+            text: qsTr("Start krotrekd service")
+            onTriggered: daemonClient.start_service()
+        }
+        Controls.MenuItem {
+            text: qsTr("Restart krotrekd service")
+            onTriggered: daemonClient.restart_service()
+        }
+        Controls.MenuSeparator {}
+        Controls.MenuItem {
+            text: qsTr("Stop krotrekd service")
+            Kirigami.Theme.inherit: false
+            Kirigami.Theme.textColor: window.Kirigami.Theme.negativeTextColor
+            palette.windowText: window.Kirigami.Theme.negativeTextColor
+            onTriggered: daemonClient.stop_service()
+        }
+        Controls.MenuItem {
+            text: qsTr("Quit Krotrek")
+            Kirigami.Theme.inherit: false
+            Kirigami.Theme.textColor: window.Kirigami.Theme.negativeTextColor
+            palette.windowText: window.Kirigami.Theme.negativeTextColor
+            onTriggered: {
+                if (daemonClient.stop_service()) Qt.quit()
+            }
+        }
+    }
+
+    component MinimizeButton: Controls.ToolButton {
+        id: minimizeButton
+        Layout.preferredWidth: 44
+        Accessible.name: qsTr("Minimize")
+        onClicked: window.showMinimized()
+        contentItem: Controls.Label {
+            text: "−"
+            font.pixelSize: 22
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            color: minimizeButton.hovered ? "#f2f2f3" : Kirigami.Theme.textColor
+        }
+        background: Rectangle {
+            radius: windowSurface.radius
+            color: minimizeButton.hovered ? "#55585e" : "transparent"
+        }
+    }
+    component CloseButton: Controls.ToolButton {
+        id: closeButton
+        Accessible.name: qsTr("Close")
+        Layout.preferredWidth: 44
+        onClicked: window.close()
+        contentItem: Controls.Label {
+            text: "×"
+            font.pixelSize: 22
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            color: closeButton.hovered ? "#ff6b76" : "#e55362"
+        }
+        background: Rectangle {
+            radius: windowSurface.radius
+            color: closeButton.hovered ? "#35e55362" : "transparent"
+        }
+    }
+
+    // Daemon state on the left, the Krollect queue on the right.
+    component StatusLine: RowLayout {
+        Controls.Label {
+            text: daemonClient.connected
+                ? (daemonClient.paused
+                    ? qsTr("Daemon paused")
+                    : qsTr("Daemon running"))
+                : qsTr("Daemon unavailable")
+            color: !daemonClient.connected
+                ? Kirigami.Theme.negativeTextColor
+                : (daemonClient.paused
+                    ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.textColor)
+        }
+        // While paused nothing runs automatically, so the
+        // individual switches are not shown.
+        Controls.Label {
+            objectName: "processScanningStatusLabel"
+            visible: daemonClient.connected && !daemonClient.paused
+            text: daemonClient.process_scanning
+                ? qsTr("· Process scanning on")
+                : qsTr("· Process scanning off")
+            color: daemonClient.process_scanning ? Kirigami.Theme.disabledTextColor : Kirigami.Theme.neutralTextColor
+        }
+        Controls.Label {
+            objectName: "autoSyncStatusLabel"
+            visible: daemonClient.connected && !daemonClient.paused
+                && daemonClient.krollect_configured
+            text: daemonClient.auto_sync
+                ? qsTr("· Auto sync on")
+                : qsTr("· Auto sync off")
+            color: Kirigami.Theme.disabledTextColor
+        }
+        Item { Layout.fillWidth: true }
+        // Krollect is optional, and with auto sync off waiting is
+        // what the user chose: the queue is shown only while it
+        // is meant to empty itself.
+        Controls.Label {
+            objectName: "syncQueueStatusLabel"
+            readonly property int waiting: daemonClient.pending_sessions
+                + daemonClient.pending_achievements + daemonClient.pending_catalogs
+            visible: daemonClient.connected && daemonClient.krollect_configured
+                && daemonClient.auto_sync
+            text: waiting > 0 ? qsTr("%1 item(s) waiting to sync").arg(waiting) : qsTr("Up to date")
+            color: waiting > 0
+                ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.positiveTextColor
+        }
     }
 
     Rectangle {
@@ -85,6 +254,7 @@ Controls.ApplicationWindow {
 
             Rectangle {
                 id: titleBar
+                visible: !window.sidebarLayout
                 Layout.fillWidth: true
                 Layout.preferredHeight: 44
                 radius: 12
@@ -133,35 +303,6 @@ Controls.ApplicationWindow {
                             acceptedButtons: Qt.RightButton
                             onClicked: serviceMenu.popup()
                         }
-                        Controls.Menu {
-                            id: serviceMenu
-                            y: appMenuButton.height
-                            Controls.MenuItem {
-                                text: qsTr("Start krotrekd service")
-                                onTriggered: daemonClient.start_service()
-                            }
-                            Controls.MenuItem {
-                                text: qsTr("Restart krotrekd service")
-                                onTriggered: daemonClient.restart_service()
-                            }
-                            Controls.MenuSeparator {}
-                            Controls.MenuItem {
-                                text: qsTr("Stop krotrekd service")
-                                Kirigami.Theme.inherit: false
-                                Kirigami.Theme.textColor: window.Kirigami.Theme.negativeTextColor
-                                palette.windowText: window.Kirigami.Theme.negativeTextColor
-                                onTriggered: daemonClient.stop_service()
-                            }
-                            Controls.MenuItem {
-                                text: qsTr("Quit Krotrek")
-                                Kirigami.Theme.inherit: false
-                                Kirigami.Theme.textColor: window.Kirigami.Theme.negativeTextColor
-                                palette.windowText: window.Kirigami.Theme.negativeTextColor
-                                onTriggered: {
-                                    if (daemonClient.stop_service()) Qt.quit()
-                                }
-                            }
-                        }
                     }
                     Controls.Label {
                         text: qsTr("Krotrek")
@@ -170,41 +311,11 @@ Controls.ApplicationWindow {
                         color: Kirigami.Theme.textColor
                     }
                     Item { Layout.fillWidth: true }
-                    Controls.ToolButton {
-                        id: minimizeButton
-                        Layout.preferredWidth: 44
+                    MinimizeButton {
                         Layout.preferredHeight: titleBar.height
-                        Accessible.name: qsTr("Minimize")
-                        onClicked: window.showMinimized()
-                        contentItem: Controls.Label {
-                            text: "−"
-                            font.pixelSize: 22
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                            color: minimizeButton.hovered ? "#f2f2f3" : Kirigami.Theme.textColor
-                        }
-                        background: Rectangle {
-                            radius: windowSurface.radius
-                            color: minimizeButton.hovered ? "#55585e" : "transparent"
-                        }
                     }
-                    Controls.ToolButton {
-                        id: closeButton
-                        Accessible.name: qsTr("Close")
-                        Layout.preferredWidth: 44
+                    CloseButton {
                         Layout.preferredHeight: titleBar.height
-                        onClicked: window.close()
-                        contentItem: Controls.Label {
-                            text: "×"
-                            font.pixelSize: 22
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                            color: closeButton.hovered ? "#ff6b76" : "#e55362"
-                        }
-                        background: Rectangle {
-                            radius: windowSurface.radius
-                            color: closeButton.hovered ? "#35e55362" : "transparent"
-                        }
                     }
                 }
             }
@@ -215,6 +326,7 @@ Controls.ApplicationWindow {
                 spacing: 0
 
                 Rectangle {
+                    visible: !window.sidebarLayout
                     Layout.preferredWidth: 106
                     Layout.fillHeight: true
                     color: Kirigami.Theme.alternateBackgroundColor
@@ -327,61 +439,105 @@ Controls.ApplicationWindow {
                 }
 
                 Rectangle {
+                    visible: !window.sidebarLayout
                     Layout.preferredWidth: 1
                     Layout.fillHeight: true
                     color: Kirigami.Theme.alternateBackgroundColor
                 }
 
-                StackLayout {
-                    id: contentStack
+                ModernSidebar {
+                    id: modernSidebar
+                    objectName: "modernSidebar"
+                    visible: window.sidebarLayout
+                    Layout.fillHeight: true
+                    Layout.preferredWidth: implicitWidth
+                    appWindow: window
+                    collapsed: window.windowLayout === "minimal" || window.width < 820
+                    selectedIndex: window.selectedNavigationIndex
+                    library: trackedGamesPage.library
+                    connected: daemonClient.connected
+                    paused: daemonClient.paused
+                    processScanning: daemonClient.process_scanning
+                    krollectConfigured: daemonClient.krollect_configured
+                    autoSync: daemonClient.auto_sync
+                    waitingToSync: daemonClient.pending_sessions + daemonClient.pending_achievements
+                        + daemonClient.pending_catalogs
+                    onPageRequested: function(index) { window.showPage(index) }
+                    onGameRequested: function(profileId) { window.openGame(profileId) }
+                    onServiceMenuRequested: serviceMenu.popup()
+                }
+
+                ColumnLayout {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    currentIndex: 0
+                    // Keeps square page corners inside the window's rounded ones.
+                    Layout.rightMargin: window.sidebarLayout ? 4 : 0
+                    Layout.bottomMargin: window.sidebarLayout ? 4 : 0
+                    spacing: 0
 
-                    LibraryPage {
-                        id: trackedGamesPage
-                        client: daemonClient
-                        appWindow: window
-                        viewMode: window.libraryViewMode
-                        onOpenGame: function(profileId) { window.openGame(profileId) }
+                    StackLayout {
+                        id: contentStack
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        // Room for the hidden drag pill and window buttons.
+                        Layout.topMargin: window.sidebarLayout ? 10 : 0
+                        currentIndex: 0
+
+                        LibraryPage {
+                            id: trackedGamesPage
+                            client: daemonClient
+                            appWindow: window
+                            viewMode: window.effectiveLibraryView
+                            posterSize: window.posterSize
+                            sortOrder: window.librarySort
+                            onOpenGame: function(profileId) { window.openGame(profileId) }
+                        }
+                        DiscoveryPage {
+                            id: discoveryPage
+                            client: daemonClient
+                            appWindow: window
+                        }
+                        ConnectionPage {
+                            id: connectionPage
+                            client: daemonClient
+                        }
+                        TransferPage {
+                            id: transferPage
+                            client: daemonClient
+                            appWindow: window
+                        }
+                        DiagnosticsPage {
+                            id: diagnosticsPage
+                            client: daemonClient
+                        }
+                        SettingsPage {
+                            id: settingsPage
+                            client: daemonClient
+                            libraryViewMode: window.libraryViewMode
+                            posterSize: window.posterSize
+                            windowLayout: window.windowLayout
+                            librarySort: window.librarySort
+                            onLibrarySortRequested: function(order) { window.librarySort = order }
+                            onLibraryViewModeRequested: function(mode) { window.libraryViewMode = mode }
+                            onPosterSizeRequested: function(size) { window.posterSize = size }
+                            onWindowLayoutRequested: function(layout) { window.setWindowLayout(layout) }
+                            onWindowSizeResetRequested: window.resetWindowSize()
+                        }
+                        LibraryGameDetailPage {
+                            id: libraryGameDetailPage
+                            client: daemonClient
+                            appWindow: window
+                            onBackToLibrary: window.showPage(0)
+                            onExportSessionsRequested: function(appId) { window.openTransfer(appId) }
+                        }
+                        DirectoryPage {}
                     }
-                    DiscoveryPage {
-                        id: discoveryPage
-                        client: daemonClient
-                        appWindow: window
-                    }
-                    ConnectionPage {
-                        id: connectionPage
-                        client: daemonClient
-                    }
-                    TransferPage {
-                        id: transferPage
-                        client: daemonClient
-                        appWindow: window
-                    }
-                    DiagnosticsPage {
-                        id: diagnosticsPage
-                        client: daemonClient
-                    }
-                    SettingsPage {
-                        id: settingsPage
-                        client: daemonClient
-                        libraryViewMode: window.libraryViewMode
-                        onLibraryViewModeRequested: function(mode) { window.libraryViewMode = mode }
-                    }
-                    LibraryGameDetailPage {
-                        id: libraryGameDetailPage
-                        client: daemonClient
-                        appWindow: window
-                        onBackToLibrary: window.showPage(0)
-                        onExportSessionsRequested: function(appId) { window.openTransfer(appId) }
-                    }
-                    DirectoryPage {}
                 }
             }
 
             Rectangle {
                 id: statusBar
+                visible: !window.sidebarLayout
                 Layout.fillWidth: true
                 Layout.preferredHeight: 34
                 radius: 12
@@ -394,59 +550,92 @@ Controls.ApplicationWindow {
                     color: statusBar.color
                 }
 
-                RowLayout {
+                StatusLine {
                     anchors.fill: parent
                     anchors.leftMargin: Kirigami.Units.largeSpacing
                     anchors.rightMargin: Kirigami.Units.largeSpacing
-
-                    Controls.Label {
-                        text: daemonClient.connected
-                            ? (daemonClient.paused
-                                ? qsTr("Daemon paused")
-                                : qsTr("Daemon running"))
-                            : qsTr("Daemon unavailable")
-                        color: !daemonClient.connected
-                            ? Kirigami.Theme.negativeTextColor
-                            : (daemonClient.paused
-                                ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.textColor)
-                    }
-                    // While paused nothing runs automatically, so the
-                    // individual switches are not shown.
-                    Controls.Label {
-                        objectName: "processScanningStatusLabel"
-                        visible: daemonClient.connected && !daemonClient.paused
-                        text: daemonClient.process_scanning
-                            ? qsTr("· Process scanning on")
-                            : qsTr("· Process scanning off")
-                        color: daemonClient.process_scanning ? Kirigami.Theme.disabledTextColor : Kirigami.Theme.neutralTextColor
-                    }
-                    Controls.Label {
-                        objectName: "autoSyncStatusLabel"
-                        visible: daemonClient.connected && !daemonClient.paused
-                            && daemonClient.krollect_configured
-                        text: daemonClient.auto_sync
-                            ? qsTr("· Auto sync on")
-                            : qsTr("· Auto sync off")
-                        color: Kirigami.Theme.disabledTextColor
-                    }
-                    Item { Layout.fillWidth: true }
-                    // Krollect is optional, and with auto sync off waiting is
-                    // what the user chose: the queue is shown only while it
-                    // is meant to empty itself.
-                    Controls.Label {
-                        objectName: "syncQueueStatusLabel"
-                        readonly property int waiting: daemonClient.pending_sessions
-                            + daemonClient.pending_achievements + daemonClient.pending_catalogs
-                        visible: daemonClient.connected && daemonClient.krollect_configured
-                            && daemonClient.auto_sync
-                        text: waiting > 0 ? qsTr("%1 item(s) waiting to sync").arg(waiting) : qsTr("Up to date")
-                        color: waiting > 0
-                            ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.positiveTextColor
-                    }
                 }
             }
         }
     }
 
-    Component.onCompleted: daemonClient.refresh()
+    HoverHandler {
+        id: windowHover
+        target: windowSurface
+    }
+    WindowChrome {
+        anchors.fill: parent
+        z: 50
+        visible: window.sidebarLayout
+        appWindow: window
+        hover: windowHover
+    }
+
+    // A frameless window has no border to drag, so thin strips along its
+    // edges and corners ask the compositor to resize it.
+    component ResizeEdge: MouseArea {
+        property int edges: 0
+        z: 100
+        hoverEnabled: true
+        acceptedButtons: Qt.LeftButton
+        onPressed: window.startSystemResize(edges)
+    }
+    readonly property int resizeEdge: 5
+    readonly property int resizeCorner: 14
+    ResizeEdge {
+        edges: Qt.LeftEdge
+        cursorShape: Qt.SizeHorCursor
+        x: 0; y: window.resizeCorner
+        width: window.resizeEdge; height: window.height - 2 * window.resizeCorner
+    }
+    ResizeEdge {
+        edges: Qt.RightEdge
+        cursorShape: Qt.SizeHorCursor
+        x: window.width - window.resizeEdge; y: window.resizeCorner
+        width: window.resizeEdge; height: window.height - 2 * window.resizeCorner
+    }
+    ResizeEdge {
+        edges: Qt.TopEdge
+        cursorShape: Qt.SizeVerCursor
+        x: window.resizeCorner; y: 0
+        width: window.width - 2 * window.resizeCorner; height: 3
+    }
+    ResizeEdge {
+        edges: Qt.BottomEdge
+        cursorShape: Qt.SizeVerCursor
+        x: window.resizeCorner; y: window.height - window.resizeEdge
+        width: window.width - 2 * window.resizeCorner; height: window.resizeEdge
+    }
+    ResizeEdge {
+        edges: Qt.TopEdge | Qt.LeftEdge
+        cursorShape: Qt.SizeFDiagCursor
+        x: 0; y: 0; width: window.resizeCorner; height: 6
+    }
+    ResizeEdge {
+        edges: Qt.TopEdge | Qt.RightEdge
+        cursorShape: Qt.SizeBDiagCursor
+        x: window.width - 6; y: 0; width: 6; height: 6
+    }
+    ResizeEdge {
+        edges: Qt.BottomEdge | Qt.LeftEdge
+        cursorShape: Qt.SizeBDiagCursor
+        x: 0; y: window.height - window.resizeCorner
+        width: window.resizeCorner; height: window.resizeCorner
+    }
+    ResizeEdge {
+        edges: Qt.BottomEdge | Qt.RightEdge
+        cursorShape: Qt.SizeFDiagCursor
+        x: window.width - window.resizeCorner; y: window.height - window.resizeCorner
+        width: window.resizeCorner; height: window.resizeCorner
+    }
+
+    Component.onCompleted: {
+        // Earlier versions also had a Detail list.
+        if (["poster", "icon"].indexOf(libraryViewMode) < 0) libraryViewMode = "poster"
+        if (["small", "medium", "large"].indexOf(posterSize) < 0) posterSize = "medium"
+        if (["classic", "modern", "minimal"].indexOf(windowLayout) < 0) windowLayout = "classic"
+        if (["title", "lastPlayed", "playtime", "achievements"].indexOf(librarySort) < 0) librarySort = "title"
+        restoreSize()
+        daemonClient.refresh()
+    }
 }

@@ -8,20 +8,27 @@ Kirigami.ScrollablePage {
     id: page
     property var client
     property string libraryViewMode: "poster"
+    property string posterSize: "medium"
+    property string windowLayout: "classic"
+    property string librarySort: "title"
+    signal librarySortRequested(string order)
     signal libraryViewModeRequested(string mode)
+    signal posterSizeRequested(string size)
+    signal windowLayoutRequested(string layout)
+    signal windowSizeResetRequested()
     title: qsTr("Settings")
     leftPadding: Kirigami.Units.gridUnit * 1.5
     rightPadding: Kirigami.Units.gridUnit * 1.5
     topPadding: Kirigami.Units.gridUnit * 1.5
     bottomPadding: Kirigami.Units.gridUnit * 1.5
 
-    // One selectable tile for the Library view picker.
+    // One selectable tile of a picker.
     component ViewChoice: Controls.AbstractButton {
         id: choice
         property string mode: ""
         property string symbol: ""
         property string caption: ""
-        readonly property bool selected: page.libraryViewMode === mode
+        property bool selected: page.libraryViewMode === mode
         Layout.fillWidth: true
         Layout.preferredWidth: 1
         hoverEnabled: true
@@ -30,7 +37,6 @@ Kirigami.ScrollablePage {
         Accessible.name: text
         Accessible.checkable: true
         Accessible.checked: selected
-        onClicked: page.libraryViewModeRequested(mode)
         padding: 14
         background: Rectangle {
             radius: 12
@@ -78,14 +84,63 @@ Kirigami.ScrollablePage {
         PageHeader {
             eyebrow: qsTr("Krotrek")
             title: qsTr("Settings")
-            description: qsTr("How the Library looks, what Krotrek tells you about, and where artwork comes from.")
+            description: qsTr("How the window and Library look, what Krotrek tells you about, and where artwork comes from.")
         }
 
         SectionCard {
-            heading: qsTr("Library view")
+            heading: qsTr("Window layout")
+            symbol: "window"
+            description: qsTr("Drag any edge of the window to resize it. Each layout remembers its own size.")
+            actions: [
+                Controls.Button {
+                    objectName: "resetWindowSizeButton"
+                    text: qsTr("Default size")
+                    icon.name: "view-restore"
+                    flat: true
+                    onClicked: page.windowSizeResetRequested()
+                }
+            ]
+            GridLayout {
+                Layout.fillWidth: true
+                columns: content.width >= 600 ? 3 : 1
+                columnSpacing: Kirigami.Units.largeSpacing
+                rowSpacing: Kirigami.Units.smallSpacing
+                ViewChoice {
+                    objectName: "classicLayoutChoice"
+                    text: qsTr("Classic")
+                    symbol: "view-split-left-right"
+                    caption: qsTr("The original window with tiles")
+                    selected: page.windowLayout === "classic"
+                    onClicked: page.windowLayoutRequested("classic")
+                }
+                ViewChoice {
+                    objectName: "modernLayoutChoice"
+                    text: qsTr("Modern")
+                    symbol: "sidebar-show-symbolic"
+                    caption: qsTr("A sidebar and posters")
+                    selected: page.windowLayout === "modern"
+                    onClicked: page.windowLayoutRequested("modern")
+                }
+                ViewChoice {
+                    objectName: "minimalLayoutChoice"
+                    text: qsTr("Minimal")
+                    symbol: "view-list-text"
+                    caption: qsTr("A narrow list of games")
+                    selected: page.windowLayout === "minimal"
+                    onClicked: page.windowLayoutRequested("minimal")
+                }
+            }
+        }
+
+        // Minimal always lists rows and Modern always shows posters, so only
+        // what the current layout offers is shown.
+        SectionCard {
+            objectName: "libraryViewSection"
+            heading: qsTr("Library")
             symbol: "view-grid"
-            description: qsTr("How games are laid out on the Library page.")
+            description: qsTr("How games are laid out and ordered on the Library page.")
             RowLayout {
+                visible: page.windowLayout === "classic"
                 Layout.fillWidth: true
                 spacing: Kirigami.Units.largeSpacing
                 ViewChoice {
@@ -94,13 +149,7 @@ Kirigami.ScrollablePage {
                     text: qsTr("Poster")
                     symbol: "view-preview"
                     caption: qsTr("Artwork grid with playtime and last played")
-                }
-                ViewChoice {
-                    objectName: "detailViewChoice"
-                    mode: "detail"
-                    text: qsTr("Detail")
-                    symbol: "view-list-details"
-                    caption: qsTr("A list with tracking information")
+                    onClicked: page.libraryViewModeRequested(mode)
                 }
                 ViewChoice {
                     objectName: "iconViewChoice"
@@ -108,6 +157,57 @@ Kirigami.ScrollablePage {
                     text: qsTr("Icon")
                     symbol: "view-list-icons"
                     caption: qsTr("Square icons when available")
+                    onClicked: page.libraryViewModeRequested(mode)
+                }
+            }
+            RowLayout {
+                visible: page.windowLayout === "modern"
+                    || (page.windowLayout === "classic" && page.libraryViewMode === "poster")
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.smallSpacing
+                Controls.Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Poster size")
+                    color: Kirigami.Theme.disabledTextColor
+                }
+                Repeater {
+                    model: [
+                        {value: "small", label: qsTr("Small")},
+                        {value: "medium", label: qsTr("Medium")},
+                        {value: "large", label: qsTr("Large")}
+                    ]
+                    delegate: Controls.Button {
+                        required property var modelData
+                        text: modelData.label
+                        checkable: true
+                        autoExclusive: true
+                        checked: page.posterSize === modelData.value
+                        onClicked: page.posterSizeRequested(modelData.value)
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.smallSpacing
+                Controls.Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Sort by")
+                    color: Kirigami.Theme.disabledTextColor
+                }
+                Controls.ComboBox {
+                    objectName: "librarySortPicker"
+                    implicitContentWidthPolicy: Controls.ComboBox.WidestText
+                    textRole: "text"
+                    valueRole: "value"
+                    model: [
+                        {value: "title", text: qsTr("Name")},
+                        {value: "lastPlayed", text: qsTr("Last played")},
+                        {value: "playtime", text: qsTr("Playtime")},
+                        {value: "achievements", text: qsTr("Achievements")}
+                    ]
+                    currentIndex: Math.max(0, indexOfValue(page.librarySort))
+                    Accessible.name: qsTr("Sort the Library by")
+                    onActivated: page.librarySortRequested(currentValue)
                 }
             }
         }

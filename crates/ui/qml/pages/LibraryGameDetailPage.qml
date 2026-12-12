@@ -206,16 +206,17 @@ Kirigami.ScrollablePage {
         var locked = lockedAchievements()
         return previewLockedFallback && locked.length ? locked[0] : null
     }
-    function previewAchievements() {
+    // Up to `limit` (8 by default) achievements after the featured one:
+    // unlocked first, then locked ones when that is allowed.
+    function previewAchievements(limit) {
+        var count = limit || 8
         var unlocked = unlockedAchievements()
         var locked = lockedAchievements()
         if (!unlocked.length)
-            return previewLockedFallback ? locked.slice(1, 9) : []
-        var preview = unlocked.slice(1, 9)
-        if (previewLockedFallback && preview.length < 8) {
-            var remaining = 8 - preview.length
-            preview = preview.concat(locked.slice(0, remaining))
-        }
+            return previewLockedFallback ? locked.slice(1, 1 + count) : []
+        var preview = unlocked.slice(1, 1 + count)
+        if (previewLockedFallback && preview.length < count)
+            preview = preview.concat(locked.slice(0, count - preview.length))
         return preview
     }
     function achievementDate(item) {
@@ -737,10 +738,14 @@ Kirigami.ScrollablePage {
                     Layout.alignment: Qt.AlignBottom
                     spacing: 14
 
-                    RowLayout {
+                    // Rows here wrap rather than widen the page in a narrow window.
+                    Flow {
+                        Layout.fillWidth: true
                         spacing: 10
                         Controls.Label {
                             objectName: "gameAppIdValue"
+                            height: trackingSwitch.height
+                            verticalAlignment: Text.AlignVCenter
                             text: page.detail.summary ? qsTr("Steam · AppID %1").arg(page.detail.summary.app_id) : ""
                             font.pixelSize: 11
                             font.weight: Font.DemiBold
@@ -750,6 +755,7 @@ Kirigami.ScrollablePage {
                         }
                         RowLayout {
                             visible: !!page.detail.summary && page.detail.summary.running
+                            height: trackingSwitch.height
                             spacing: 5
                             Rectangle {
                                 Layout.preferredWidth: 7
@@ -769,7 +775,6 @@ Kirigami.ScrollablePage {
                             objectName: "trackingSwitch"
                             text: checked ? qsTr("Tracking") : qsTr("Not tracking")
                             Accessible.name: qsTr("Game tracking")
-                            Layout.leftMargin: 10
                             font.pixelSize: 12
                             WideToolTip {
                                 text: trackingSwitch.checked ? qsTr("Tracking enabled") : qsTr("Tracking disabled")
@@ -791,7 +796,7 @@ Kirigami.ScrollablePage {
                         Layout.minimumWidth: 0
                         textFormat: Text.PlainText
                         text: page.detail.summary ? page.detail.summary.title || qsTr("Game details") : qsTr("Loading game…")
-                        font.pixelSize: 34
+                        font.pixelSize: content.width < 480 ? 26 : 34
                         font.weight: Font.Bold
                         wrapMode: Text.Wrap
                         maximumLineCount: 2
@@ -799,8 +804,9 @@ Kirigami.ScrollablePage {
                         lineHeight: 1.05
                     }
 
-                    RowLayout {
+                    Flow {
                         objectName: "gameStats"
+                        Layout.fillWidth: true
                         Layout.topMargin: 4
                         spacing: Kirigami.Units.gridUnit * 2
                         StatBlock {
@@ -1007,22 +1013,25 @@ Kirigami.ScrollablePage {
                             }
                         }
 
-                        GridLayout {
+                        // Icons keep their size and spacing; a wider panel
+                        // shows more of them instead of spreading eight out.
+                        Row {
                             id: achievementPreviewGrid
+                            readonly property int iconSize: 44
+                            readonly property int capacity: Math.max(1, Math.floor(
+                                (achievementPanel.availableWidth + spacing) / (iconSize + spacing)))
                             Layout.fillWidth: true
-                            visible: page.previewAchievements().length > 0
-                            columns: 8
-                            rowSpacing: 4
-                            columnSpacing: 4
+                            visible: page.previewAchievements(capacity).length > 0
+                            spacing: 6
                             Repeater {
-                                model: page.previewAchievements()
+                                model: page.previewAchievements(achievementPreviewGrid.capacity)
                                 delegate: Controls.Button {
                                     id: previewIconDelegate
                                     required property var modelData
                                     required property int index
                                     objectName: "achievementPreviewIcon" + index
-                                    Layout.fillWidth: true
-                                    Layout.preferredHeight: 44
+                                    width: achievementPreviewGrid.iconSize
+                                    height: achievementPreviewGrid.iconSize
                                     padding: 0
                                     hoverEnabled: true
                                     Accessible.name: page.achievementTooltip(previewIconDelegate.modelData)
@@ -1409,7 +1418,7 @@ Kirigami.ScrollablePage {
                     Layout.columnSpan: content.wide ? 2 : 1
                     heading: qsTr("Manage game")
                     symbol: "configure"
-                    RowLayout {
+                    Flow {
                         objectName: "gameActions"
                         Layout.fillWidth: true
                         spacing: Kirigami.Units.smallSpacing
@@ -1439,7 +1448,6 @@ Kirigami.ScrollablePage {
                             }
                             onClicked: artworkDialog.open()
                         }
-                        Item { Layout.fillWidth: true }
                         Controls.Button {
                             id: removeGameButton
                             objectName: "removeGameButton"

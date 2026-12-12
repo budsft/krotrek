@@ -10,7 +10,13 @@ Kirigami.ScrollablePage {
     property var appWindow
     property var library: []
     property string viewMode: "poster"
-    readonly property real posterMinWidth: 130
+    property string posterSize: "medium"
+    // "title", "lastPlayed", "playtime" or "achievements".
+    property string sortOrder: "title"
+    readonly property var sortedLibrary: sortGames(library, sortOrder)
+    // The narrowest a poster may get; each row's posters stretch to fill it.
+    readonly property real posterMinWidth: posterSize === "small" ? 104
+        : (posterSize === "large" ? 190 : 140)
     readonly property real posterAspectRatio: 1.5
     signal openGame(string profileId)
     title: qsTr("Library")
@@ -18,6 +24,29 @@ Kirigami.ScrollablePage {
     function parse(value, fallback) {
         try { return value && value.length > 0 ? JSON.parse(value) : fallback }
         catch (error) { return fallback }
+    }
+    // A sorted copy. Ties, and games never played or without achievements,
+    // fall back to the title.
+    function sortGames(games, order) {
+        let byTitle = function(a, b) {
+            return gameTitle(a).localeCompare(gameTitle(b), undefined, {sensitivity: "base"})
+        }
+        let key = function(game) {
+            if (order === "lastPlayed") return Date.parse(game.last_played_at || "") || 0
+            if (order === "playtime") return Number(game.total_playtime_seconds) || 0
+            if (order === "achievements") {
+                let total = Number(game.total_achievements) || 0
+                return total > 0 ? (Number(game.unlocked_achievements) || 0) / total : -1
+            }
+            return 0
+        }
+        return games.slice().sort(function(a, b) {
+            if (order !== "title") {
+                let difference = key(b) - key(a)
+                if (difference !== 0) return difference
+            }
+            return byTitle(a, b)
+        })
     }
     function reloadLibrary() {
         if (client) library = parse(client.library_json, [])
@@ -63,9 +92,11 @@ Kirigami.ScrollablePage {
             : qsTr("Last played %1").arg(Qt.formatDate(played, "MMM d, yyyy"))
     }
 
-    // A poster card in the style of Kronoir's Progress page: a soft shade carries
-    // the title at the bottom; on hover the card lifts, the accent outline glows
-    // and the shade and title fade away so the artwork shows in full.
+    // A poster card in the style of Kronoir's Progress page. The 2:3 artwork
+    // shows in full, with only a faint shade at its foot, where the
+    // last-played badge hangs over the edge; a game without artwork shows its
+    // initial and title instead. On hover the card lifts and the accent
+    // outline glows.
     component PosterCard: Controls.AbstractButton {
         id: card
         required property var modelData
@@ -74,8 +105,13 @@ Kirigami.ScrollablePage {
         readonly property string health: modelData.source_health || "waiting"
         readonly property bool broken: health === "unreadable" || health === "parse_error"
         property real glow: lit ? 1 : 0
+        // Rounder corners would eat into small posters.
+        readonly property real corner: Math.round(Math.max(8, Math.min(12, width * 0.07)))
         Behavior on glow { NumberAnimation { duration: 350; easing.type: Easing.OutCubic } }
         height: Math.round(width * page.posterAspectRatio)
+        Controls.ToolTip.visible: hovered && hasPoster
+        Controls.ToolTip.delay: 700
+        Controls.ToolTip.text: page.gameTitle(modelData)
         hoverEnabled: true
         focusPolicy: Qt.StrongFocus
         Accessible.name: qsTr("Open %1").arg(page.gameTitle(modelData))
@@ -96,7 +132,7 @@ Kirigami.ScrollablePage {
 
             Kirigami.ShadowedRectangle {
                 anchors.fill: parent
-                radius: 14
+                radius: card.corner
                 color: Kirigami.Theme.alternateBackgroundColor
                 shadow.size: 10 + 16 * card.glow
                 shadow.yOffset: 4 + 6 * card.glow
@@ -115,22 +151,22 @@ Kirigami.ScrollablePage {
             }
             Kirigami.ShadowedTexture {
                 anchors.fill: parent
-                radius: 14
+                radius: card.corner
                 color: "transparent"
                 visible: card.hasPoster
-                opacity: 0.92 + 0.08 * card.glow
                 source: Image {
                     id: posterImage
                     source: page.artworkUrl(card.modelData.poster_path, card.modelData.artwork_version)
-                    sourceSize.width: 400
+                    // Posters are 600 × 900; a smaller decode is soft on HiDPI screens.
+                    sourceSize.width: 600
                     asynchronous: true
                     visible: false
                 }
             }
             Rectangle {
+                visible: !card.hasPoster
                 anchors.fill: parent
-                radius: 14
-                opacity: 1 - 0.55 * card.glow
+                radius: card.corner
                 gradient: Gradient {
                     GradientStop { position: 0.0; color: "transparent" }
                     GradientStop { position: 0.32; color: Qt.rgba(0.047, 0.051, 0.067, 0.06) }
@@ -139,8 +175,22 @@ Kirigami.ScrollablePage {
                     GradientStop { position: 1.0; color: Qt.rgba(0.047, 0.051, 0.067, 0.98) }
                 }
             }
+            // Over artwork, only the foot is shaded, behind the badge.
+            Rectangle {
+                visible: card.hasPoster
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: Math.round(parent.height * 0.2)
+                radius: card.corner
+                gradient: Gradient {
+                    GradientStop { position: 0.0; color: "transparent" }
+                    GradientStop { position: 1.0; color: Qt.rgba(0.047, 0.051, 0.067, 0.55) }
+                }
+            }
             Controls.Label {
                 objectName: "posterTitle"
+                visible: !card.hasPoster
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
@@ -156,7 +206,6 @@ Kirigami.ScrollablePage {
                 font.pixelSize: Math.max(13, Math.min(17, card.width / 11))
                 font.weight: Font.DemiBold
                 color: Qt.rgba(1, 1, 1, 0.95)
-                opacity: 1 - card.glow
             }
 
             // Top left: a green pulse while the game runs, otherwise a dot when
@@ -230,7 +279,7 @@ Kirigami.ScrollablePage {
             Rectangle {
                 anchors.fill: parent
                 anchors.margins: -1
-                radius: 15
+                radius: card.corner + 1
                 color: "transparent"
                 border.width: 2
                 border.color: Kirigami.Theme.highlightColor
@@ -241,6 +290,7 @@ Kirigami.ScrollablePage {
                 id: lastPlayedBadge
                 objectName: "posterLastPlayed"
                 anchors.horizontalCenter: parent.horizontalCenter
+                // Hangs half below the card, like a chin.
                 y: parent.height - height / 2
                 width: Math.min(parent.width - 24, lastPlayedRow.implicitWidth + 20)
                 height: 24
@@ -274,6 +324,161 @@ Kirigami.ScrollablePage {
                         color: card.modelData.last_played_at
                             ? Kirigami.Theme.textColor : Kirigami.Theme.disabledTextColor
                     }
+                }
+            }
+        }
+    }
+
+    // A small icon and a figure, as in the Minimal view's rows.
+    component Fact: RowLayout {
+        id: fact
+        property string iconName: ""
+        property string text: ""
+        property color tint: Kirigami.Theme.disabledTextColor
+        spacing: 4
+        Kirigami.Icon {
+            source: fact.iconName
+            Layout.preferredWidth: 13
+            Layout.preferredHeight: 13
+            isMask: true
+            color: fact.tint
+        }
+        Controls.Label {
+            text: fact.text
+            font.pixelSize: 11
+            color: fact.tint
+        }
+    }
+
+    // One game in the Minimal view, in the style of Vaemur's compact rows:
+    // its icon, title, achievements and last played, and the playtime.
+    component MinimalRow: Controls.AbstractButton {
+        id: row
+        required property var modelData
+        readonly property string health: modelData.source_health || "waiting"
+        readonly property bool broken: health === "unreadable" || health === "parse_error"
+        readonly property bool lit: hovered || visualFocus
+        implicitHeight: 66
+        hoverEnabled: true
+        focusPolicy: Qt.StrongFocus
+        Accessible.name: qsTr("Open %1").arg(page.gameTitle(modelData))
+        onClicked: page.openGame(modelData.profile_id)
+        TapHandler {
+            acceptedButtons: Qt.RightButton
+            onTapped: point => page.showGameMenu(row, point.position)
+        }
+        Keys.onMenuPressed: page.showGameMenu(row, Qt.point(row.width / 2, row.height / 2))
+        background: Rectangle {
+            radius: 14
+            color: row.lit ? Qt.lighter(Kirigami.Theme.alternateBackgroundColor, 1.12)
+                : Kirigami.Theme.alternateBackgroundColor
+            border.width: row.lit ? 1 : 0
+            border.color: Qt.alpha(Kirigami.Theme.highlightColor, 0.7)
+            Behavior on color { ColorAnimation { duration: 120 } }
+        }
+        contentItem: RowLayout {
+            spacing: 12
+            Item {
+                Layout.leftMargin: 10
+                Layout.preferredWidth: 46
+                Layout.preferredHeight: 46
+                Kirigami.ShadowedRectangle {
+                    anchors.fill: parent
+                    radius: 9
+                    color: Kirigami.Theme.backgroundColor
+                    Kirigami.ShadowedTexture {
+                        anchors.fill: parent
+                        radius: parent.radius
+                        color: "transparent"
+                        visible: rowIcon.status === Image.Ready
+                        source: Image {
+                            id: rowIcon
+                            source: page.artworkUrl(row.modelData.icon_path, row.modelData.artwork_version)
+                            sourceSize.width: 80
+                            asynchronous: true
+                            visible: false
+                        }
+                    }
+                    Kirigami.Icon {
+                        anchors.centerIn: parent
+                        width: 22
+                        height: 22
+                        source: "input-gaming"
+                        visible: rowIcon.status !== Image.Ready
+                        isMask: true
+                        color: Kirigami.Theme.disabledTextColor
+                    }
+                }
+                // Playing now (green), or a missing (orange) or broken (red) source.
+                Rectangle {
+                    visible: row.modelData.running || row.broken || row.health === "missing"
+                    x: parent.width - width / 2 - 2
+                    y: -width / 2 + 2
+                    width: 12
+                    height: 12
+                    radius: 6
+                    color: row.modelData.running ? Kirigami.Theme.positiveTextColor
+                        : (row.broken ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.neutralTextColor)
+                    border.width: 2
+                    border.color: Kirigami.Theme.alternateBackgroundColor
+                    HoverHandler { id: rowStatusHover }
+                    Controls.ToolTip.visible: rowStatusHover.hovered
+                    Controls.ToolTip.delay: 300
+                    Controls.ToolTip.text: row.modelData.running ? qsTr("Playing now")
+                        : (row.broken ? qsTr("Achievement file can't be read")
+                                      : qsTr("Achievement file is missing"))
+                }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                spacing: 3
+                Controls.Label {
+                    Layout.fillWidth: true
+                    text: page.gameTitle(row.modelData)
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    font.pixelSize: 14
+                    font.weight: Font.DemiBold
+                }
+                RowLayout {
+                    spacing: 14
+                    Fact {
+                        visible: (row.modelData.total_achievements || 0) > 0
+                            || (row.modelData.unlocked_achievements || 0) > 0
+                        iconName: "games-achievements"
+                        text: qsTr("%1/%2").arg(row.modelData.unlocked_achievements || 0)
+                            .arg(row.modelData.total_achievements || 0)
+                    }
+                    Fact {
+                        iconName: "view-calendar"
+                        text: page.lastPlayed(row.modelData.last_played_at)
+                    }
+                    Fact {
+                        visible: row.modelData.running
+                        iconName: "media-playback-start"
+                        text: qsTr("Playing now")
+                        tint: Kirigami.Theme.positiveTextColor
+                    }
+                }
+            }
+            RowLayout {
+                Layout.rightMargin: 16
+                spacing: 6
+                Kirigami.Icon {
+                    source: "chronometer"
+                    Layout.preferredWidth: 16
+                    Layout.preferredHeight: 16
+                    isMask: true
+                    color: Number(row.modelData.total_playtime_seconds) >= 60
+                        ? Kirigami.Theme.highlightColor : Kirigami.Theme.disabledTextColor
+                }
+                Controls.Label {
+                    text: page.playtime(row.modelData.total_playtime_seconds)
+                    font.pixelSize: 20
+                    font.weight: Font.DemiBold
+                    color: Number(row.modelData.total_playtime_seconds) >= 60
+                        ? Kirigami.Theme.textColor : Kirigami.Theme.disabledTextColor
                 }
             }
         }
@@ -347,66 +552,16 @@ Kirigami.ScrollablePage {
             color: Kirigami.Theme.disabledTextColor
         }
         ListView {
-            id: detailList
-            visible: page.viewMode === "detail" && page.library.length > 0
+            id: minimalList
+            objectName: "libraryMinimalList"
+            visible: page.viewMode === "minimal" && page.library.length > 0
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(contentHeight, Math.max(240, page.availableHeight - 8))
-            model: page.library
-            spacing: Kirigami.Units.smallSpacing
-            delegate: Controls.ItemDelegate {
-                id: detailRow
-                required property var modelData
-                width: detailList.width
-                padding: Kirigami.Units.smallSpacing
-                onClicked: page.openGame(detailRow.modelData.profile_id)
-                TapHandler {
-                    acceptedButtons: Qt.RightButton
-                    onTapped: point => page.showGameMenu(detailRow, point.position)
-                }
-                Keys.onMenuPressed: page.showGameMenu(detailRow, Qt.point(detailRow.width / 2, detailRow.height / 2))
-                background: Kirigami.AbstractCard {}
-                contentItem: RowLayout {
-                    spacing: Kirigami.Units.largeSpacing
-                    Image {
-                        Layout.preferredWidth: 110
-                        Layout.preferredHeight: 58
-                        fillMode: Image.PreserveAspectCrop
-                        source: detailRow.modelData.cover_path ? "file://" + detailRow.modelData.cover_path : ""
-                        visible: source.toString().length > 0
-                    }
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        Controls.Label {
-                            textFormat: Text.PlainText
-                            text: page.gameTitle(detailRow.modelData)
-                            font.bold: true
-                        }
-                        Controls.Label {
-                            text: qsTr("AppID %1 · %2/%3 achievements · %4")
-                                .arg(detailRow.modelData.app_id)
-                                .arg(detailRow.modelData.unlocked_achievements || 0)
-                                .arg(detailRow.modelData.total_achievements || 0)
-                                .arg(detailRow.modelData.source_health || qsTr("waiting"))
-                            color: detailRow.modelData.source_health === "unreadable"
-                                    || detailRow.modelData.source_health === "parse_error"
-                                ? Kirigami.Theme.negativeTextColor
-                                : (detailRow.modelData.source_health === "missing" ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.disabledTextColor)
-                        }
-                    }
-                    ColumnLayout {
-                        spacing: 0
-                        Controls.Label {
-                            Layout.alignment: Qt.AlignRight
-                            text: page.playtime(detailRow.modelData.total_playtime_seconds)
-                        }
-                        Controls.Label {
-                            Layout.alignment: Qt.AlignRight
-                            text: page.lastPlayed(detailRow.modelData.last_played_at)
-                            font.pixelSize: 11
-                            color: Kirigami.Theme.disabledTextColor
-                        }
-                    }
-                }
+            Layout.preferredHeight: contentHeight
+            interactive: false
+            model: page.sortedLibrary
+            spacing: 6
+            delegate: MinimalRow {
+                width: minimalList.width
             }
         }
         GridView {
@@ -422,9 +577,10 @@ Kirigami.ScrollablePage {
             Layout.preferredHeight: Math.ceil(count / columns) * cellHeight
             cellWidth: Math.floor(width / columns)
             // Room under each poster for the last-played badge that sits on its edge.
+            // Room under each poster for the last-played badge on its edge.
             cellHeight: Math.round(cardWidth * page.posterAspectRatio) + gap + 14
             interactive: false
-            model: page.library
+            model: page.sortedLibrary
             delegate: Item {
                 id: posterCell
                 required property var modelData
@@ -446,7 +602,7 @@ Kirigami.ScrollablePage {
             cellHeight: 136
             Layout.fillWidth: true
             Layout.preferredHeight: Math.max(cellHeight, Math.ceil(count / columns) * cellHeight)
-            model: page.library
+            model: page.sortedLibrary
             interactive: false
             delegate: Controls.ItemDelegate {
                 id: iconCard

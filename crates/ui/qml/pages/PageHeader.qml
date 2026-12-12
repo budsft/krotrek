@@ -4,16 +4,31 @@ import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 
 // The large heading each page opens with: a small uppercase caption, a bold
-// title and a short description, with optional actions on the right.
-RowLayout {
+// title and a short description, with optional actions on the right, or
+// below it when the page is too narrow for both side by side.
+GridLayout {
     id: header
     property string eyebrow: ""
     property string title: ""
     property string description: ""
     default property alias actions: actionRow.data
+    // The actions' width laid out in one row, from their own sizes only.
+    readonly property real actionsWidth: {
+        let total = 0
+        for (let i = 0; i < actionRow.children.length; ++i) {
+            let child = actionRow.children[i]
+            if (child.visible) total += child.implicitWidth + actionRow.spacing
+        }
+        return Math.max(0, total - actionRow.spacing)
+    }
+    // The header's width comes from its page and the actions' width from
+    // their own content, so this cannot feed back into itself.
+    readonly property bool stacked: width > 0 && width < actionsWidth + 320
     Layout.fillWidth: true
     Layout.bottomMargin: Kirigami.Units.smallSpacing
-    spacing: Kirigami.Units.gridUnit
+    columns: stacked ? 1 : 2
+    columnSpacing: Kirigami.Units.gridUnit
+    rowSpacing: Kirigami.Units.largeSpacing
 
     ColumnLayout {
         Layout.fillWidth: true
@@ -44,9 +59,14 @@ RowLayout {
             color: Kirigami.Theme.disabledTextColor
         }
     }
-    RowLayout {
+    // Stacked under the description, the actions wrap onto more lines when
+    // even the full width is too narrow for them.
+    Flow {
         id: actionRow
-        Layout.alignment: Qt.AlignBottom
+        visible: children.length > 0
+        Layout.preferredWidth: header.stacked ? header.width : header.actionsWidth
+        Layout.maximumWidth: Layout.preferredWidth
+        Layout.alignment: header.stacked ? Qt.AlignLeft : Qt.AlignBottom
         spacing: Kirigami.Units.smallSpacing
     }
 }

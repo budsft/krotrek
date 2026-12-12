@@ -250,19 +250,28 @@ from there. Machine-local paths remain client-only, and downloading an icon
 does not queue its catalog again. The SQLite queue discovers pending catalogs on
 daemon startup.
 
-## Adjusting the window and Library sizes
+## Window layout and Library views
 
-In `crates/ui/qml/Main.qml`, change the application's `width` and `height`
-(currently 790 × 570). In `crates/ui/qml/pages/LibraryPage.qml`, the properties
-near the top control `posterColumns` (4), `posterWidth` (137 px base maximum),
-`posterAspectRatio` (base height / width, 1.5), `posterRowHeight` (226 px,
-including the playtime pill and spacing), and `posterExtraWidth` (5 px).
-The base poster shrinks to fit its row; `posterExtraWidth` adds horizontal
-width without changing its height. For another horizontal-only increase,
-raise `posterExtraWidth` and increase the window width by approximately four
-times the added width. To increase poster height as well, raise the base
-`posterWidth` and `posterRowHeight`, then increase the window height by twice
-the added row height to retain a 4 × 2 view. Rebuild the UI after changing QML.
+Settings › **Window layout** offers three layouts. Each can be resized from
+any edge or corner and remembers its own size; **Default size** restores it.
+
+- **Classic** (790 × 570) is the original window, with page tiles on the left
+  and the daemon's state along the bottom. Its Library shows posters or
+  square icons.
+- **Modern** (1080 × 720) has a sidebar of named pages in two groups, the
+  three most recently played games, and the daemon's state beside Settings
+  at its foot. Its Library shows posters. Below 820 px wide the sidebar folds
+  into an icon rail.
+- **Minimal** (440 × 660) is a narrow window with the icon rail and one slim
+  row per game: its icon, achievements, last played, and playtime.
+
+Modern and Minimal have no title bar: a drag pill appears in the middle of
+the top edge, and minimize and close buttons near the top-right corner, when
+the pointer comes close. Posters are shown whole at 2:3 and come in small,
+medium, and large; each row's posters stretch to fill the width. The Library
+is sorted by name, last played, playtime, or achievement completion, chosen
+in Settings. These choices are kept in `$XDG_CONFIG_HOME/budsft/Krotrek.conf`.
+The Detail list of earlier versions opens as posters.
 
 ## Build from a checkout
 

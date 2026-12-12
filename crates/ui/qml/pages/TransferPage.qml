@@ -206,9 +206,9 @@ Kirigami.Page {
         onAccepted: page.previewImport(page.localPath(selectedFile))
     }
 
-    // The session list takes the first screen; the page heading and Import
-    // sit below it. The page scrolls only when the window is too short to
-    // show about four sessions.
+    // The page heading and Import come first, then the session list, which
+    // takes the rest of the screen. The page scrolls only when the window is
+    // too short to show about four sessions.
     Flickable {
         id: scroller
         anchors.fill: parent
@@ -239,13 +239,23 @@ Kirigami.Page {
                 onVisibleChanged: if (!visible && page.client) page.client.transfer_message = ""
             }
 
-            Controls.Label {
-                text: qsTr("History")
-                font.pixelSize: 11
-                font.weight: Font.DemiBold
-                font.letterSpacing: 1.4
-                font.capitalization: Font.AllUppercase
-                color: Kirigami.Theme.disabledTextColor
+            PageHeader {
+                eyebrow: qsTr("History")
+                title: qsTr("Transfer")
+                description: qsTr("Move play sessions and achievement unlocks to Krotrek on another system. Importing never duplicates a session, and games that are not installed there are still added to its Library. Playtime the Steam client recorded before Krotrek tracked a game can be imported too.")
+                Controls.Button {
+                    objectName: "steamImportButton"
+                    text: qsTr("Import from Steam…")
+                    icon.name: "input-gaming"
+                    enabled: !!page.client && page.client.connected
+                    onClicked: steamImportDialog.open()
+                }
+                Controls.Button {
+                    text: qsTr("Import file…")
+                    icon.name: "document-import-symbolic"
+                    enabled: !!page.client && page.client.connected
+                    onClicked: importFileDialog.open()
+                }
             }
 
             Rectangle {
@@ -278,7 +288,7 @@ Kirigami.Page {
                         }
                         Controls.ComboBox {
                             id: gamePicker
-                            width: Math.min(Math.max(implicitWidth, 160), 300)
+                            width: Math.min(Math.max(implicitWidth, 160), 300, cardColumn.width - 40)
                             implicitContentWidthPolicy: Controls.ComboBox.WidestText
                             model: page.gameOptions()
                             textRole: "text"
@@ -327,6 +337,7 @@ Kirigami.Page {
                         spacing: Kirigami.Units.largeSpacing
                         Controls.CheckBox {
                             text: qsTr("Include sessions imported from other machines")
+                            width: Math.min(implicitWidth, cardColumn.width)
                             checked: page.includeImported
                             onToggled: {
                                 page.includeImported = checked
@@ -335,6 +346,7 @@ Kirigami.Page {
                         }
                         Controls.CheckBox {
                             text: qsTr("Include achievement unlocks")
+                            width: Math.min(implicitWidth, cardColumn.width)
                             checked: page.includeUnlocks
                             onToggled: page.includeUnlocks = checked
                         }
@@ -444,16 +456,26 @@ Kirigami.Page {
                         color: Qt.alpha(Kirigami.Theme.textColor, 0.08)
                     }
 
-                    RowLayout {
+                    // On a narrow page the summary, the selection buttons and
+                    // Export each take a line.
+                    GridLayout {
+                        id: actionGrid
+                        readonly property bool narrow: cardColumn.width < 520
                         Layout.fillWidth: true
-                        spacing: Kirigami.Units.smallSpacing
+                        columns: narrow ? 2 : 5
+                        columnSpacing: Kirigami.Units.smallSpacing
+                        rowSpacing: Kirigami.Units.smallSpacing
                         StatBlock {
+                            Layout.columnSpan: actionGrid.narrow ? 2 : 1
                             small: true
                             label: qsTr("Selected")
                             value: qsTr("%n session(s)", "", page.selectedSessions().length)
                             suffix: page.duration(page.selectedSeconds())
                         }
-                        Item { Layout.fillWidth: true }
+                        Item {
+                            visible: !actionGrid.narrow
+                            Layout.fillWidth: true
+                        }
                         Controls.Button {
                             text: qsTr("Select all")
                             flat: true
@@ -467,6 +489,8 @@ Kirigami.Page {
                             onClicked: page.setAll(false)
                         }
                         Controls.Button {
+                            Layout.columnSpan: actionGrid.narrow ? 2 : 1
+                            Layout.alignment: Qt.AlignRight
                             text: qsTr("Export selected…")
                             icon.name: "document-export-symbolic"
                             highlighted: true
@@ -479,25 +503,6 @@ Kirigami.Page {
                             }
                         }
                     }
-                }
-            }
-
-            PageHeader {
-                Layout.topMargin: Kirigami.Units.smallSpacing
-                title: qsTr("Transfer")
-                description: qsTr("Move play sessions and achievement unlocks to Krotrek on another system. Importing never duplicates a session, and games that are not installed there are still added to its Library. Playtime the Steam client recorded before Krotrek tracked a game can be imported too.")
-                Controls.Button {
-                    objectName: "steamImportButton"
-                    text: qsTr("Import from Steam…")
-                    icon.name: "input-gaming"
-                    enabled: !!page.client && page.client.connected
-                    onClicked: steamImportDialog.open()
-                }
-                Controls.Button {
-                    text: qsTr("Import file…")
-                    icon.name: "document-import-symbolic"
-                    enabled: !!page.client && page.client.connected
-                    onClicked: importFileDialog.open()
                 }
             }
         }
