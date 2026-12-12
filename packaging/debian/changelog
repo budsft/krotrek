@@ -1,3 +1,24 @@
+krotrek (0.2.5) unstable; urgency=medium
+
+  * Import playtime the Steam client recorded, for the games you choose, from
+    the Transfer page. Each adds one session with the time Krotrek had not
+    counted yet; nothing is kept about games left unchecked.
+  * Make the window resizable, and add Modern and Minimal layouts beside the
+    original Classic one, chosen in Settings. Modern has a sidebar with recent
+    games and the daemon's state; Minimal is a narrow list of games.
+  * Show posters whole at their 2:3 shape, in small, medium or large, and sort
+    the Library by name, last played, playtime or achievements.
+  * Give the latest unlock half of the game page's achievement panel, beside
+    two rows of achievement icons.
+  * Notify when a tracked game stops, with how long it was played.
+  * Play a chosen sound with game start, game stop and achievement
+    notifications, from sixteen chimes made for Vaemur.
+  * List the Steam client first on the Directory page, and open the Transfer
+    page with its heading and import buttons.
+  * Fit every page in narrow windows.
+
+ -- budsft <budsft@gmail.com>  Sat, 12 Dec 2026 00:23:01 -0700
+
 krotrek (0.2.4) unstable; urgency=medium
 
   * Fix games getting stuck with a missing achievement source, and no longer
