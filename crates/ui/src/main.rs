@@ -57,6 +57,9 @@ mod ffi {
         #[qproperty(bool, allow_insecure_http)]
         #[qproperty(bool, notifications_enabled)]
         #[qproperty(bool, notify_game_stopped)]
+        #[qproperty(QString, sound_game_started)]
+        #[qproperty(QString, sound_game_stopped)]
+        #[qproperty(QString, sound_achievement)]
         #[qproperty(bool, token_configured)]
         #[qproperty(bool, steamgriddb_key_configured)]
         #[qproperty(QString, artwork_json)]
@@ -170,6 +173,8 @@ mod ffi {
         fn save_notifications(self: Pin<&mut KrotrekClient>, enabled: bool) -> bool;
         #[qinvokable]
         fn save_notification_options(self: Pin<&mut KrotrekClient>, options_json: QString) -> bool;
+        #[qinvokable]
+        fn preview_sound(self: Pin<&mut KrotrekClient>, key: QString);
         #[qinvokable]
         fn save_auto_sync(self: Pin<&mut KrotrekClient>, enabled: bool) -> bool;
         #[qinvokable]
@@ -822,8 +827,15 @@ impl ffi::KrotrekClient {
             .save_notification_options(&string(&options_json))
         {
             Ok(()) => {
-                let enabled = self.as_ref().rust().config.notify_game_stopped;
-                self.as_mut().set_notify_game_stopped(enabled);
+                let config = self.as_ref().rust().config.clone();
+                self.as_mut()
+                    .set_notify_game_stopped(config.notify_game_stopped);
+                self.as_mut()
+                    .set_sound_game_started(qstring(&config.sound_game_started));
+                self.as_mut()
+                    .set_sound_game_stopped(qstring(&config.sound_game_stopped));
+                self.as_mut()
+                    .set_sound_achievement(qstring(&config.sound_achievement));
                 self.as_mut().clear_error();
                 true
             }
@@ -831,6 +843,12 @@ impl ffi::KrotrekClient {
                 self.as_mut().set_error(message);
                 false
             }
+        }
+    }
+
+    fn preview_sound(mut self: Pin<&mut Self>, key: QString) {
+        if let Err(message) = self.as_mut().rust_mut().preview_sound(&string(&key)) {
+            self.as_mut().set_error(message);
         }
     }
 

@@ -24,10 +24,14 @@ use tracing::{debug, info, warn};
 use uuid::Uuid;
 use zbus::Connection;
 
-/// Notification choices the window saves together.
-#[derive(Debug, Clone, Deserialize)]
+/// Notification choices the window saves; absent ones are left as they are.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 struct NotificationOptions {
-    notify_game_stopped: bool,
+    notify_game_stopped: Option<bool>,
+    sound_game_started: Option<String>,
+    sound_game_stopped: Option<String>,
+    sound_achievement: Option<String>,
 }
 
 /// One game on the Transfer page's Steam import list.
@@ -657,10 +661,51 @@ impl DaemonState {
         self.update_config(|config| config.notifications_enabled = enabled)
     }
 
-    /// The notification choices beyond the main switch, as JSON.
+    /// The notification choices beyond the main switch, as JSON.  Only the
+    /// options present change.
     pub fn set_notification_options_json(&self, options_json: &str) -> Result<()> {
         let options: NotificationOptions = serde_json::from_str(options_json)?;
-        self.update_config(|config| config.notify_game_stopped = options.notify_game_stopped)
+        for sound in [
+            &options.sound_game_started,
+            &options.sound_game_stopped,
+            &options.sound_achievement,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !crate::sounds::is_valid_choice(sound) {
+                return Err(anyhow!("unknown sound {sound:?}"));
+            }
+        }
+        self.update_config(|config| {
+            if let Some(enabled) = options.notify_game_stopped {
+                config.notify_game_stopped = enabled;
+            }
+            if let Some(sound) = options.sound_game_started {
+                config.sound_game_started = sound;
+            }
+            if let Some(sound) = options.sound_game_stopped {
+                config.sound_game_stopped = sound;
+            }
+            if let Some(sound) = options.sound_achievement {
+                config.sound_achievement = sound;
+            }
+        })
+    }
+
+    /// Play a built-in sound now, for choosing one in Settings.
+    pub fn preview_sound(&self, key: &str) -> Result<()> {
+        crate::sounds::play(&self.paths.cache_dir, key)
+    }
+
+    /// Play the sound chosen for a notification; failures are only logged.
+    fn play_notification_sound(&self, choose: impl FnOnce(&AppConfig) -> String) {
+        let Ok(key) = self.config.read().map(|config| choose(&config)) else {
+            return;
+        };
+        if let Err(error) = crate::sounds::play(&self.paths.cache_dir, &key) {
+            warn!(error = %error, sound = %key, "could not play notification sound");
+        }
     }
 
     pub fn mark_onboarding_complete(&self) -> Result<()> {
@@ -719,6 +764,7 @@ impl DaemonState {
             .map_err(|_| anyhow!("configuration lock is poisoned"))?
             .notifications_enabled;
         if global_notifications_enabled && profile_notifications_enabled {
+            self.play_notification_sound(|config| config.sound_game_started.clone());
             let icon = self.game_icon_path(app_id);
             match self.notifier.game_started(game_name, icon.as_deref()).await {
                 Ok(notification_id) => {
@@ -785,6 +831,7 @@ impl DaemonState {
         if !enabled || !profile_notifications_enabled || duration_seconds == 0 {
             return Ok(());
         }
+        self.play_notification_sound(|config| config.sound_game_stopped.clone());
         let icon = self.game_icon_path(app_id);
         match self
             .notifier
@@ -822,6 +869,10 @@ impl DaemonState {
             .read()
             .map_err(|_| anyhow!("configuration lock is poisoned"))?
             .notifications_enabled;
+        // One sound for a snapshot, however many unlocks it brings.
+        if global_notifications_enabled && profile_notifications_enabled && !unlocks.is_empty() {
+            self.play_notification_sound(|config| config.sound_achievement.clone());
+        }
         for unlock in unlocks
             .iter()
             .filter(|_| global_notifications_enabled && profile_notifications_enabled)
@@ -1591,6 +1642,36 @@ mod tests {
             .game_stopped("480", "Spacewar", true, 600)
             .await
             .unwrap();
-        assert!(state.set_notification_options_json("{}").is_err());
+        assert!(
+            state
+                .set_notification_options_json(r#"{"volume": 3}"#)
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn notification_sounds_are_saved_one_at_a_time() {
+        let fixture = Fixture::new().await;
+        let state = &fixture.state;
+        state
+            .set_notification_options_json(r#"{"sound_achievement": "bowl"}"#)
+            .unwrap();
+        state
+            .set_notification_options_json(r#"{"sound_game_started": "neon"}"#)
+            .unwrap();
+        let config = state.config.read().unwrap().clone();
+        assert_eq!(config.sound_achievement, "bowl");
+        assert_eq!(config.sound_game_started, "neon");
+        assert_eq!(config.sound_game_stopped, "");
+        assert!(config.notify_game_stopped);
+        assert!(
+            state
+                .set_notification_options_json(r#"{"sound_game_stopped": "../../x"}"#)
+                .is_err()
+        );
+        state
+            .set_notification_options_json(r#"{"sound_achievement": ""}"#)
+            .unwrap();
+        assert_eq!(state.config.read().unwrap().sound_achievement, "");
     }
 }

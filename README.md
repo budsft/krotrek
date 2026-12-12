@@ -148,7 +148,8 @@ service `io.github.budsft.Krotrek1` at
 | `SetAutoSync` | enabled boolean | — |
 | `SetEndpoint` | URL or empty to disconnect, allow-loopback-HTTP boolean | — |
 | `SetNotifications` | enabled boolean | — |
-| `SetNotificationOptions` | options JSON (`notify_game_stopped`) | — |
+| `SetNotificationOptions` | options JSON (`notify_game_stopped`, `sound_game_started`, `sound_game_stopped`, `sound_achievement`); absent options are kept | — |
+| `PreviewSound` | sound key | — |
 | `ListSessions` | — | completed-session JSON array |
 | `ExportSessions` | export request JSON | session export document JSON |
 | `MarkSessionsExported` | session UUID JSON array | — |
@@ -174,6 +175,14 @@ when it stops (with how long it was played), and when it unlocks an
 achievement. Settings › **Notifications** turns them all off, or only the one
 for stopped games; a game's own page can silence that game. Unlocks found on
 a first scan or imported from another Krotrek are recorded silently.
+
+Each of the three can also play a sound, chosen under **Sounds** from the 16
+chimes made for [Vaemur](https://github.com/budsft/vaemur) (bells, futuristic
+and cyberpunk styles), or none, the default. The sounds are built into
+`krotrekd`, written to `$XDG_CACHE_HOME/krotrek/sounds` the first time they
+play, and played with the system's `pw-play` or `paplay` (`aplay` plays only
+the Classic chime), so the daemon loads no audio library. An achievement
+snapshot with several new unlocks plays its sound once.
 
 ## Transferring play history
 

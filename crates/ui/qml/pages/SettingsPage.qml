@@ -22,6 +22,68 @@ Kirigami.ScrollablePage {
     topPadding: Kirigami.Units.gridUnit * 1.5
     bottomPadding: Kirigami.Units.gridUnit * 1.5
 
+    // Keep in step with SOUNDS in crates/daemon/src/sounds.rs.
+    readonly property var sounds: [
+        {value: "", text: qsTr("None")},
+        {value: "classic", text: qsTr("Classic")},
+        {value: "softbell", text: qsTr("Soft bell")},
+        {value: "crystal", text: qsTr("Crystal")},
+        {value: "marimba", text: qsTr("Marimba")},
+        {value: "bowl", text: qsTr("Singing bowl")},
+        {value: "musicbox", text: qsTr("Music box")},
+        {value: "windchime", text: qsTr("Wind chimes")},
+        {value: "pulse", text: qsTr("Pulse")},
+        {value: "holo", text: qsTr("Hologram")},
+        {value: "starship", text: qsTr("Starship")},
+        {value: "quantum", text: qsTr("Quantum")},
+        {value: "neon", text: qsTr("Neon")},
+        {value: "netrunner", text: qsTr("Netrunner")},
+        {value: "overdrive", text: qsTr("Overdrive")},
+        {value: "chrome", text: qsTr("Chrome")},
+        {value: "glitch", text: qsTr("Glitch")}
+    ]
+
+    // A notification's sound: picking one saves it and plays it once.
+    component SoundChoice: RowLayout {
+        id: soundChoice
+        property string label: ""
+        property string option: ""
+        property string current: ""
+        Layout.fillWidth: true
+        spacing: Kirigami.Units.smallSpacing
+        Controls.Label {
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            text: soundChoice.label
+            elide: Text.ElideRight
+        }
+        Controls.ComboBox {
+            objectName: soundChoice.option + "Picker"
+            implicitContentWidthPolicy: Controls.ComboBox.WidestText
+            textRole: "text"
+            valueRole: "value"
+            model: page.sounds
+            currentIndex: Math.max(0, indexOfValue(soundChoice.current))
+            Accessible.name: qsTr("%1 sound").arg(soundChoice.label)
+            onActivated: {
+                let options = {}
+                options[soundChoice.option] = currentValue
+                if (page.client.save_notification_options(JSON.stringify(options)))
+                    page.client.preview_sound(currentValue)
+            }
+        }
+        Controls.ToolButton {
+            icon.name: "media-playback-start"
+            text: qsTr("Play")
+            display: Controls.AbstractButton.IconOnly
+            enabled: soundChoice.current.length > 0
+            Accessible.name: qsTr("Play the %1 sound").arg(soundChoice.label)
+            Controls.ToolTip.visible: hovered
+            Controls.ToolTip.text: qsTr("Play")
+            onClicked: page.client.preview_sound(soundChoice.current)
+        }
+    }
+
     // One selectable tile of a picker.
     component ViewChoice: Controls.AbstractButton {
         id: choice
@@ -271,6 +333,31 @@ Kirigami.ScrollablePage {
                                     JSON.stringify({notify_game_stopped: checked})))
                                 checked = !checked
                         }
+                    }
+                }
+                ColumnLayout {
+                    objectName: "notificationSounds"
+                    Layout.fillWidth: true
+                    enabled: notificationsSwitch.checked
+                    spacing: Kirigami.Units.smallSpacing
+                    Controls.Label {
+                        text: qsTr("Sounds")
+                        font.weight: Font.DemiBold
+                    }
+                    SoundChoice {
+                        label: qsTr("Game starts")
+                        option: "sound_game_started"
+                        current: page.client ? page.client.sound_game_started : ""
+                    }
+                    SoundChoice {
+                        label: qsTr("Game stops")
+                        option: "sound_game_stopped"
+                        current: page.client ? page.client.sound_game_stopped : ""
+                    }
+                    SoundChoice {
+                        label: qsTr("Achievement unlocked")
+                        option: "sound_achievement"
+                        current: page.client ? page.client.sound_achievement : ""
                     }
                 }
             }

@@ -375,6 +375,10 @@ impl DbusApi {
             .map_err(fdo_error)
     }
 
+    async fn preview_sound(&self, key: String) -> zbus::fdo::Result<()> {
+        self.state.preview_sound(&key).map_err(fdo_error)
+    }
+
     #[zbus(signal)]
     async fn status_changed(emitter: &SignalEmitter<'_>, status_json: String) -> zbus::Result<()>;
 
