@@ -293,7 +293,10 @@ Kirigami.Page {
                             model: page.gameOptions()
                             textRole: "text"
                             valueRole: "value"
-                            currentIndex: Math.max(0, indexOfValue(page.gameFilter))
+                            // The binding cannot see inside indexOfValue(): naming count makes it
+                            // run again when the game list's rows change, else the chosen game
+                            // can show as the first row.
+                            currentIndex: count > 0 ? Math.max(0, indexOfValue(page.gameFilter)) : -1
                             Accessible.name: qsTr("Game")
                             onActivated: {
                                 page.gameFilter = currentValue
