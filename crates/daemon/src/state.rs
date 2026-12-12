@@ -4,7 +4,10 @@ use krotrek_core::Timestamp;
 use krotrek_core::catalog::{CatalogFetcher, is_valid_persisted_asset, persist_asset};
 use krotrek_core::credentials;
 use krotrek_core::tracking::AchievementDefinition;
-use krotrek_core::transfer::{ExportRequest, SessionExport};
+use krotrek_core::transfer::{
+    ExportGame, ExportOrigin, ExportRequest, ExportSession, STEAM_ORIGIN_ID, STEAM_ORIGIN_LABEL,
+    SessionExport,
+};
 use krotrek_core::{
     AchievementObservation, AchievementUnlock, AppConfig, AppPaths, BindingMethod, ConfigStore,
     Database, GameProfile, ProcessMatcher, SyncClient, SyncError, SyncState, SyncStatus,
@@ -20,6 +23,59 @@ use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 use zbus::Connection;
+
+/// One game on the Transfer page's Steam import list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SteamPlaytimeView {
+    pub app_id: String,
+    pub title: String,
+    pub in_library: bool,
+    pub steam_seconds: u64,
+    pub last_played_at: Option<Timestamp>,
+    /// Playtime Krotrek already has for the game, from any source.
+    pub tracked_seconds: u64,
+    /// What importing adds: Steam's figure less what Krotrek has, or 0 when
+    /// that is under a minute.
+    pub import_seconds: u64,
+}
+
+/// Steam playtime beside the Library's, most played first.  `library` maps
+/// an AppID to its title and recorded playtime; `title` reads a game's name
+/// from the Steam client for games outside the Library.
+fn steam_playtime_views(
+    steam: Vec<krotrek_core::tracking::SteamPlaytime>,
+    library: &HashMap<String, (String, u64)>,
+    title: impl Fn(&Path, &str) -> Option<String>,
+) -> Vec<SteamPlaytimeView> {
+    let mut views: Vec<_> = steam
+        .into_iter()
+        .map(|game| {
+            let known = library.get(&game.app_id);
+            let steam_seconds = game.minutes.saturating_mul(60);
+            let tracked_seconds = known.map_or(0, |(_, seconds)| *seconds);
+            let missing = steam_seconds.saturating_sub(tracked_seconds);
+            SteamPlaytimeView {
+                title: known
+                    .map(|(title, _)| title.clone())
+                    .or_else(|| title(&game.steam_root, &game.app_id))
+                    .unwrap_or_else(|| format!("Steam {}", game.app_id)),
+                in_library: known.is_some(),
+                steam_seconds,
+                last_played_at: game.last_played.and_then(Timestamp::from_unix),
+                tracked_seconds,
+                import_seconds: if missing >= 60 { missing } else { 0 },
+                app_id: game.app_id,
+            }
+        })
+        .collect();
+    views.sort_by(|left, right| {
+        right
+            .steam_seconds
+            .cmp(&left.steam_seconds)
+            .then_with(|| left.title.cmp(&right.title))
+    });
+    views
+}
 
 const NO_PROGRESS_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -317,6 +373,93 @@ impl DaemonState {
         self.sync_wakeup.notify_one();
         self.discovery_wakeup.notify_one();
         Ok(serde_json::to_string(&report)?)
+    }
+
+    /// The playtime the local Steam client records for each game, beside
+    /// what Krotrek already has, for the Transfer page to choose from.
+    /// Reading it stores nothing.
+    pub fn steam_playtime_json(&self) -> Result<String> {
+        Ok(serde_json::to_string(&self.steam_playtime()?)?)
+    }
+
+    fn steam_playtime(&self) -> Result<Vec<SteamPlaytimeView>> {
+        let Some(home) = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .filter(|home| home.is_absolute())
+        else {
+            return Ok(Vec::new());
+        };
+        let data_home = std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from);
+        let steam = krotrek_core::tracking::local_steam_playtime(&home, data_home.as_deref());
+        let library = self
+            .db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?
+            .library_summaries()?
+            .into_iter()
+            .map(|game| (game.app_id, (game.title, game.total_playtime_seconds)))
+            .collect::<HashMap<_, _>>();
+        Ok(steam_playtime_views(steam, &library, |root, app_id| {
+            krotrek_core::tracking::local_steam_title(root, app_id)
+        }))
+    }
+
+    /// Add the Steam playtime Krotrek has not counted yet for the chosen
+    /// games, one session each, ending when Steam last launched the game.
+    /// Games that are not chosen are not read into the database at all.
+    pub fn import_steam_playtime_json(&self, app_ids_json: &str) -> Result<String> {
+        let chosen: HashSet<String> = serde_json::from_str::<Vec<String>>(app_ids_json)?
+            .into_iter()
+            .collect();
+        let report = self.import_steam_playtime(self.steam_playtime()?, &chosen)?;
+        Ok(serde_json::to_string(&report)?)
+    }
+
+    fn import_steam_playtime(
+        &self,
+        games: Vec<SteamPlaytimeView>,
+        chosen: &HashSet<String>,
+    ) -> Result<krotrek_core::transfer::ImportReport> {
+        let origin = ExportOrigin {
+            instance_id: STEAM_ORIGIN_ID,
+            label: STEAM_ORIGIN_LABEL.to_owned(),
+        };
+        let now = Timestamp::now();
+        let mut export = SessionExport::new(origin.clone());
+        for game in games {
+            if !chosen.contains(&game.app_id) || game.import_seconds == 0 {
+                continue;
+            }
+            export.games.push(ExportGame {
+                app_id: game.app_id,
+                title: game.title,
+                sessions: vec![ExportSession {
+                    session_id: Uuid::new_v4(),
+                    duration_seconds: game.import_seconds,
+                    ended_at: game
+                        .last_played_at
+                        .filter(|ended| *ended <= now)
+                        .unwrap_or(now),
+                    origin: origin.clone(),
+                }],
+                achievements: Vec::new(),
+            });
+        }
+        let report = self
+            .db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?
+            .import_sessions(&export, false)?;
+        info!(
+            games = report.games.len(),
+            games_created = report.games_created,
+            "imported Steam playtime"
+        );
+        if report.sessions_new > 0 {
+            self.sync_wakeup.notify_one();
+            self.discovery_wakeup.notify_one();
+        }
+        Ok(report)
     }
 
     pub async fn bind_profile_process_json(
@@ -1273,5 +1416,113 @@ mod tests {
             &sync_status(1),
             &sync_status(0)
         ));
+    }
+
+    #[test]
+    fn steam_playtime_adds_only_what_krotrek_has_not_counted() {
+        use krotrek_core::tracking::SteamPlaytime;
+        let steam = |app_id: &str, minutes, last_played| SteamPlaytime {
+            app_id: app_id.into(),
+            minutes,
+            last_played,
+            steam_root: "/steam".into(),
+        };
+        let library = HashMap::from([
+            ("480".to_owned(), ("Spacewar".to_owned(), 30 * 60)),
+            ("620".to_owned(), ("Portal 2".to_owned(), 600 * 60 + 30)),
+        ]);
+        let views = steam_playtime_views(
+            vec![
+                steam("480", 90, Some(1_796_556_451)),
+                steam("620", 600, None),
+                steam("570", 5, None),
+                steam("730", 1000, None),
+            ],
+            &library,
+            |_, app_id| (app_id == "570").then(|| "Dota 2".to_owned()),
+        );
+        let summary: Vec<_> = views
+            .iter()
+            .map(|view| {
+                (
+                    view.app_id.as_str(),
+                    view.title.as_str(),
+                    view.in_library,
+                    view.import_seconds,
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("730", "Steam 730", false, 1000 * 60),
+                ("620", "Portal 2", true, 0),
+                ("480", "Spacewar", true, 60 * 60),
+                ("570", "Dota 2", false, 5 * 60),
+            ]
+        );
+        assert_eq!(views[2].last_played_at, Timestamp::from_unix(1_796_556_451));
+    }
+
+    #[tokio::test]
+    async fn steam_playtime_import_touches_only_the_chosen_games() {
+        let fixture = Fixture::new().await;
+        let profile = add_profile(&fixture, "480");
+        let view = |app_id: &str, title: &str, import_seconds| SteamPlaytimeView {
+            app_id: app_id.into(),
+            title: title.into(),
+            in_library: app_id == "480",
+            steam_seconds: import_seconds,
+            last_played_at: Timestamp::from_unix(1_796_556_451),
+            tracked_seconds: 0,
+            import_seconds,
+        };
+        let games = vec![
+            view("480", "Spacewar", 3600),
+            view("620", "Portal 2", 7200),
+            view("570", "Dota 2", 600),
+        ];
+        let chosen = HashSet::from(["480".to_owned(), "570".to_owned()]);
+        let report = fixture.state.import_steam_playtime(games, &chosen).unwrap();
+        assert_eq!(report.sessions_new, 2);
+        assert_eq!(report.games_created, 1);
+
+        let sessions = fixture
+            .state
+            .db
+            .lock()
+            .unwrap()
+            .transfer_sessions()
+            .unwrap();
+        let mut imported: Vec<_> = sessions
+            .iter()
+            .map(|session| {
+                (
+                    session.app_id.as_str(),
+                    session.duration_seconds,
+                    session.origin_label.as_deref(),
+                )
+            })
+            .collect();
+        imported.sort();
+        assert_eq!(
+            imported,
+            vec![("480", 3600, Some("Steam")), ("570", 600, Some("Steam"))]
+        );
+        assert!(
+            sessions
+                .iter()
+                .all(|session| Some(session.ended_at) == Timestamp::from_unix(1_796_556_451))
+        );
+        let library = fixture
+            .state
+            .db
+            .lock()
+            .unwrap()
+            .library_summaries()
+            .unwrap();
+        let app_ids: HashSet<_> = library.iter().map(|game| game.app_id.as_str()).collect();
+        assert_eq!(app_ids, HashSet::from(["480", "570"]));
+        assert!(library.iter().any(|game| game.profile_id == profile.id));
     }
 }

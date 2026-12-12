@@ -122,6 +122,7 @@ pub struct ClientRust {
     pub(crate) sessions_json: QString,
     pub(crate) import_preview_json: QString,
     pub(crate) transfer_message: QString,
+    pub(crate) steam_playtime_json: QString,
 }
 
 #[derive(Debug, Default)]
@@ -195,6 +196,7 @@ impl Default for ClientRust {
             sessions_json: QString::from("[]"),
             import_preview_json: QString::from("{}"),
             transfer_message: QString::from(""),
+            steam_playtime_json: QString::from("[]"),
         }
     }
 }
@@ -595,6 +597,16 @@ impl ClientRust {
     pub fn import_sessions(&mut self, path: &str) -> Result<String, String> {
         let document = read_export_file(Path::new(path))?;
         self.json_method_arg("ImportSessions", &document)
+            .map_err(|error| redact_error(&user_error(&error)))
+    }
+
+    pub fn list_steam_playtime(&mut self) -> Result<String, String> {
+        self.json_method("ListSteamPlaytime")
+            .map_err(|error| redact_error(&user_error(&error)))
+    }
+
+    pub fn import_steam_playtime(&mut self, app_ids_json: &str) -> Result<String, String> {
+        self.json_method_arg("ImportSteamPlaytime", app_ids_json)
             .map_err(|error| redact_error(&user_error(&error)))
     }
 

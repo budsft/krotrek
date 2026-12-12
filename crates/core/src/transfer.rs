@@ -15,6 +15,10 @@ pub const EXPORT_FORMAT: &str = "krotrek-sessions";
 pub const EXPORT_VERSION: u32 = 1;
 /// Upper bound on the import file the UI reads into memory.
 pub const MAX_EXPORT_BYTES: u64 = 16 * 1024 * 1024;
+/// The origin of sessions imported from the Steam client's own playtime
+/// record, so they are listed apart from sessions recorded by Krotrek.
+pub const STEAM_ORIGIN_ID: Uuid = Uuid::from_u128(0x6b72_6f74_7265_6b5f_7374_6561_6d00_0001);
+pub const STEAM_ORIGIN_LABEL: &str = "Steam";
 const MAX_TITLE_CHARS: usize = 256;
 const MAX_LABEL_CHARS: usize = 256;
 const MAX_ACHIEVEMENT_KEY_BYTES: usize = 256;

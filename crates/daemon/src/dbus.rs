@@ -205,6 +205,23 @@ impl DbusApi {
         Ok(report)
     }
 
+    async fn list_steam_playtime(&self) -> zbus::fdo::Result<String> {
+        self.state.steam_playtime_json().map_err(fdo_error)
+    }
+
+    async fn import_steam_playtime(
+        &self,
+        app_ids_json: String,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> zbus::fdo::Result<String> {
+        let report = self
+            .state
+            .import_steam_playtime_json(&app_ids_json)
+            .map_err(fdo_error)?;
+        self.signal_profiles(&emitter).await.map_err(fdo_error)?;
+        Ok(report)
+    }
+
     async fn bind_profile_process(
         &self,
         profile_id: String,
