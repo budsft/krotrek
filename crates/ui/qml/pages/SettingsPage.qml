@@ -63,7 +63,10 @@ Kirigami.ScrollablePage {
             textRole: "text"
             valueRole: "value"
             model: page.sounds
-            currentIndex: Math.max(0, indexOfValue(soundChoice.current))
+            // The binding cannot see inside indexOfValue(): naming count makes it
+            // run again once the model's rows exist, else a saved value shows
+            // as the first row after a restart.
+            currentIndex: count > 0 ? Math.max(0, indexOfValue(soundChoice.current)) : -1
             Accessible.name: qsTr("%1 sound").arg(soundChoice.label)
             onActivated: {
                 let options = {}
@@ -267,7 +270,10 @@ Kirigami.ScrollablePage {
                         {value: "playtime", text: qsTr("Playtime")},
                         {value: "achievements", text: qsTr("Achievements")}
                     ]
-                    currentIndex: Math.max(0, indexOfValue(page.librarySort))
+                    // The binding cannot see inside indexOfValue(): naming count makes it
+                    // run again once the model's rows exist, else a saved value shows
+                    // as the first row after a restart.
+                    currentIndex: count > 0 ? Math.max(0, indexOfValue(page.librarySort)) : -1
                     Accessible.name: qsTr("Sort the Library by")
                     onActivated: page.librarySortRequested(currentValue)
                 }
