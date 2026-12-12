@@ -738,10 +738,14 @@ Kirigami.ScrollablePage {
                     Layout.alignment: Qt.AlignBottom
                     spacing: 14
 
-                    RowLayout {
+                    // Rows here wrap rather than widen the page in a narrow window.
+                    Flow {
+                        Layout.fillWidth: true
                         spacing: 10
                         Controls.Label {
                             objectName: "gameAppIdValue"
+                            height: trackingSwitch.height
+                            verticalAlignment: Text.AlignVCenter
                             text: page.detail.summary ? qsTr("Steam · AppID %1").arg(page.detail.summary.app_id) : ""
                             font.pixelSize: 11
                             font.weight: Font.DemiBold
@@ -751,6 +755,7 @@ Kirigami.ScrollablePage {
                         }
                         RowLayout {
                             visible: !!page.detail.summary && page.detail.summary.running
+                            height: trackingSwitch.height
                             spacing: 5
                             Rectangle {
                                 Layout.preferredWidth: 7
@@ -770,7 +775,6 @@ Kirigami.ScrollablePage {
                             objectName: "trackingSwitch"
                             text: checked ? qsTr("Tracking") : qsTr("Not tracking")
                             Accessible.name: qsTr("Game tracking")
-                            Layout.leftMargin: 10
                             font.pixelSize: 12
                             WideToolTip {
                                 text: trackingSwitch.checked ? qsTr("Tracking enabled") : qsTr("Tracking disabled")
@@ -792,7 +796,7 @@ Kirigami.ScrollablePage {
                         Layout.minimumWidth: 0
                         textFormat: Text.PlainText
                         text: page.detail.summary ? page.detail.summary.title || qsTr("Game details") : qsTr("Loading game…")
-                        font.pixelSize: 34
+                        font.pixelSize: content.width < 480 ? 26 : 34
                         font.weight: Font.Bold
                         wrapMode: Text.Wrap
                         maximumLineCount: 2
@@ -800,8 +804,9 @@ Kirigami.ScrollablePage {
                         lineHeight: 1.05
                     }
 
-                    RowLayout {
+                    Flow {
                         objectName: "gameStats"
+                        Layout.fillWidth: true
                         Layout.topMargin: 4
                         spacing: Kirigami.Units.gridUnit * 2
                         StatBlock {
@@ -1413,7 +1418,7 @@ Kirigami.ScrollablePage {
                     Layout.columnSpan: content.wide ? 2 : 1
                     heading: qsTr("Manage game")
                     symbol: "configure"
-                    RowLayout {
+                    Flow {
                         objectName: "gameActions"
                         Layout.fillWidth: true
                         spacing: Kirigami.Units.smallSpacing
@@ -1443,7 +1448,6 @@ Kirigami.ScrollablePage {
                             }
                             onClicked: artworkDialog.open()
                         }
-                        Item { Layout.fillWidth: true }
                         Controls.Button {
                             id: removeGameButton
                             objectName: "removeGameButton"

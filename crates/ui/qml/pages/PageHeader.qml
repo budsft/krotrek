@@ -12,9 +12,18 @@ GridLayout {
     property string title: ""
     property string description: ""
     default property alias actions: actionRow.data
-    // The header's width comes from its page, never from its content, so
-    // this cannot feed back into itself.
-    readonly property bool stacked: width > 0 && width < actionRow.implicitWidth + 320
+    // The actions' width laid out in one row, from their own sizes only.
+    readonly property real actionsWidth: {
+        let total = 0
+        for (let i = 0; i < actionRow.children.length; ++i) {
+            let child = actionRow.children[i]
+            if (child.visible) total += child.implicitWidth + actionRow.spacing
+        }
+        return Math.max(0, total - actionRow.spacing)
+    }
+    // The header's width comes from its page and the actions' width from
+    // their own content, so this cannot feed back into itself.
+    readonly property bool stacked: width > 0 && width < actionsWidth + 320
     Layout.fillWidth: true
     Layout.bottomMargin: Kirigami.Units.smallSpacing
     columns: stacked ? 1 : 2
@@ -50,9 +59,13 @@ GridLayout {
             color: Kirigami.Theme.disabledTextColor
         }
     }
-    RowLayout {
+    // Stacked under the description, the actions wrap onto more lines when
+    // even the full width is too narrow for them.
+    Flow {
         id: actionRow
         visible: children.length > 0
+        Layout.preferredWidth: header.stacked ? header.width : header.actionsWidth
+        Layout.maximumWidth: Layout.preferredWidth
         Layout.alignment: header.stacked ? Qt.AlignLeft : Qt.AlignBottom
         spacing: Kirigami.Units.smallSpacing
     }

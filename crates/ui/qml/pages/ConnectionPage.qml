@@ -149,7 +149,7 @@ Kirigami.ScrollablePage {
                 : qsTr("Krotrek works fully without a server. If you host Krollect, connect it here to keep a copy of your playtime and achievements there. Everything you have already recorded is sent too.")
         }
 
-        RowLayout {
+        Flow {
             objectName: "connectionStats"
             visible: content.configured
             Layout.fillWidth: true
@@ -175,7 +175,6 @@ Kirigami.ScrollablePage {
                 label: qsTr("Auto sync")
                 value: page.client && page.client.auto_sync ? qsTr("On") : qsTr("Off")
             }
-            Item { Layout.fillWidth: true }
         }
 
         GridLayout {
@@ -233,11 +232,13 @@ Kirigami.ScrollablePage {
                 Controls.CheckBox {
                     id: insecureField
                     text: qsTr("Allow HTTP for localhost only (development)")
+                    Layout.fillWidth: true
                     checked: page.client ? page.client.allow_insecure_http : false
                     onClicked: page.testResultStale = true
                 }
-                RowLayout {
+                Flow {
                     Layout.fillWidth: true
+                    spacing: Kirigami.Units.smallSpacing
                     Controls.Button {
                         text: qsTr("Test connection")
                         icon.name: "network-connect"
@@ -264,7 +265,6 @@ Kirigami.ScrollablePage {
                             }
                         }
                     }
-                    Item { Layout.fillWidth: true }
                     Controls.Button {
                         objectName: "disconnectButton"
                         visible: page.client && page.client.server_url.length > 0
