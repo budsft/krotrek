@@ -68,6 +68,7 @@ mod ffi {
         #[qproperty(QString, sessions_json)]
         #[qproperty(QString, import_preview_json)]
         #[qproperty(QString, transfer_message)]
+        #[qproperty(QString, steam_playtime_json)]
         type KrotrekClient = super::ClientRust;
 
         #[qinvokable]
@@ -199,6 +200,10 @@ mod ffi {
         fn preview_import(self: Pin<&mut KrotrekClient>, path: QString) -> bool;
         #[qinvokable]
         fn import_sessions(self: Pin<&mut KrotrekClient>, path: QString) -> bool;
+        #[qinvokable]
+        fn load_steam_playtime(self: Pin<&mut KrotrekClient>) -> bool;
+        #[qinvokable]
+        fn import_steam_playtime(self: Pin<&mut KrotrekClient>, app_ids_json: QString) -> bool;
     }
     impl cxx_qt::Threading for KrotrekClient {}
 }
@@ -240,6 +245,25 @@ fn import_summary(report_json: &str) -> String {
             " {conflicts} skipped because they differ from sessions already stored here."
         ));
     }
+    message
+}
+
+/// One sentence describing a finished Steam playtime import.
+fn steam_import_summary(report_json: &str) -> String {
+    let report: serde_json::Value = serde_json::from_str(report_json).unwrap_or_default();
+    let games = report["sessions_new"].as_u64().unwrap_or(0);
+    let created = report["games_created"].as_u64().unwrap_or(0);
+    let mut message = format!(
+        "Added Steam playtime to {games} {}",
+        if games == 1 { "game" } else { "games" }
+    );
+    if created > 0 {
+        message.push_str(&format!(
+            "; {created} of them {} new to the Library",
+            if created == 1 { "is" } else { "are" }
+        ));
+    }
+    message.push('.');
     message
 }
 
@@ -714,6 +738,41 @@ impl ffi::KrotrekClient {
                 self.as_mut()
                     .set_transfer_message(qstring(&import_summary(&json)));
                 self.as_mut().set_import_preview_json(qstring("{}"));
+                self.as_mut().refresh();
+                self.as_mut().load_sessions();
+                true
+            }
+            Err(message) => {
+                self.as_mut().set_error(message);
+                false
+            }
+        }
+    }
+
+    fn load_steam_playtime(mut self: Pin<&mut Self>) -> bool {
+        match self.as_mut().rust_mut().list_steam_playtime() {
+            Ok(json) => {
+                self.as_mut().set_steam_playtime_json(qstring(&json));
+                self.as_mut().clear_error();
+                true
+            }
+            Err(message) => {
+                self.as_mut().set_steam_playtime_json(qstring("[]"));
+                self.as_mut().set_error(message);
+                false
+            }
+        }
+    }
+
+    fn import_steam_playtime(mut self: Pin<&mut Self>, app_ids_json: QString) -> bool {
+        match self
+            .as_mut()
+            .rust_mut()
+            .import_steam_playtime(&string(&app_ids_json))
+        {
+            Ok(json) => {
+                self.as_mut()
+                    .set_transfer_message(qstring(&steam_import_summary(&json)));
                 self.as_mut().refresh();
                 self.as_mut().load_sessions();
                 true

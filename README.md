@@ -153,6 +153,8 @@ service `io.github.budsft.Krotrek1` at
 | `MarkSessionsExported` | session UUID JSON array | — |
 | `PreviewSessionImport` | session export document JSON | import report JSON |
 | `ImportSessions` | session export document JSON | import report JSON |
+| `ListSteamPlaytime` | — | Steam playtime per game JSON array |
+| `ImportSteamPlaytime` | JSON array of AppIDs | import report JSON |
 
 Tokens are never D-Bus arguments. Each token is stored for the server origin
 (scheme, host, and port) it was entered for, so changing the endpoint never
@@ -182,6 +184,21 @@ earliest known time, never relock, and never notify. A game that is not
 installed is added to the Library without achievement sources. Discovery
 attaches to that entry later. Imported history is queued for Krollect like
 local history.
+
+**Import from Steam…** on the same page adds playtime the Steam client
+recorded before Krotrek tracked a game. Steam keeps each game's total minutes
+and last launch in `userdata/<account>/config/localconfig.vdf`; Krotrek reads
+the file of the account marked most recent in `config/loginusers.vdf`, from
+every Steam client installed at a standard place, without a network request.
+The dialog lists every game with Steam playtime beside what Krotrek already
+has, and nothing about a game is stored until it is checked and imported. For
+each checked game, Krotrek adds Steam's total less the playtime it already
+has for that game as one session, ending when Steam last launched it and
+listed as coming from Steam. Importing again adds only what Steam has counted
+since. Games that are not in the Library yet are added without achievement
+sources, like games from a transfer file. Playtime Krotrek recorded for the
+same AppID outside Steam, such as from an emulator prefix, also counts as
+already tracked.
 
 ## Automatic achievement metadata and emulator inspection
 

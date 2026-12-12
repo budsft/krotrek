@@ -498,16 +498,136 @@ pub fn local_steam_game(steam_root: &Path, app_id: &str) -> LocalSteamGame {
     if decimal(app_id).is_none_or(|id| id == 0) {
         return LocalSteamGame::default();
     }
-    let title = steam_libraries(steam_root).iter().find_map(|library| {
-        let manifest = library
-            .join("steamapps")
-            .join(format!("appmanifest_{app_id}.acf"));
-        manifest_name(&read_vdf_text(&manifest)?)
-    });
     LocalSteamGame {
-        title,
+        title: local_steam_title(steam_root, app_id),
         icon: steam_icon(steam_root, app_id),
     }
+}
+
+/// A game's name from its `appmanifest` in any Steam library, or failing
+/// that from the achievement schema the client wrote when it last ran.
+pub fn local_steam_title(steam_root: &Path, app_id: &str) -> Option<String> {
+    if decimal(app_id).is_none_or(|id| id == 0) {
+        return None;
+    }
+    steam_libraries(steam_root)
+        .iter()
+        .find_map(|library| {
+            let manifest = library
+                .join("steamapps")
+                .join(format!("appmanifest_{app_id}.acf"));
+            manifest_name(&read_vdf_text(&manifest)?)
+        })
+        .or_else(|| {
+            let schema = steam_root
+                .join("appcache/stats")
+                .join(format!("UserGameStatsSchema_{app_id}{STATS_SUFFIX}"));
+            read_steam_schema(&schema, "english").ok()?.game_name
+        })
+}
+
+/// The playtime the Steam client records for one game.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SteamPlaytime {
+    pub app_id: String,
+    pub minutes: u64,
+    /// Unix seconds of the last launch, when Steam recorded one.
+    pub last_played: Option<i64>,
+    /// The client install the figures were read from.
+    pub steam_root: PathBuf,
+}
+
+/// Playtime per game from the `localconfig.vdf` of the most recent account
+/// of every installed Steam client, read without a network request.  A game
+/// found in several clients keeps the largest figure.  Games Steam records
+/// no playtime for are left out.
+pub fn local_steam_playtime(home: &Path, data_home: Option<&Path>) -> Vec<SteamPlaytime> {
+    let mut games = BTreeMap::<String, SteamPlaytime>::new();
+    for install in installed_steam_clients(home, data_home) {
+        let Some(steam_root) = install.stats_path.parent().and_then(Path::parent) else {
+            continue;
+        };
+        let Some(text) = local_config_path(steam_root).and_then(|path| read_vdf_text(&path)) else {
+            continue;
+        };
+        for (app_id, minutes, last_played) in parse_local_playtime(&text) {
+            let entry = SteamPlaytime {
+                app_id: app_id.clone(),
+                minutes,
+                last_played,
+                steam_root: steam_root.to_path_buf(),
+            };
+            match games.get(&app_id) {
+                Some(seen) if seen.minutes >= minutes => {}
+                _ => {
+                    games.insert(app_id, entry);
+                }
+            }
+        }
+    }
+    games.into_values().collect()
+}
+
+/// `userdata/<account>/config/localconfig.vdf` of the account marked most
+/// recent in `loginusers.vdf`, otherwise the most recently written one.
+fn local_config_path(steam_root: &Path) -> Option<PathBuf> {
+    let userdata = steam_root.join("userdata");
+    let config = |account: &str| userdata.join(account).join("config/localconfig.vdf");
+    if let Some(account) = read_vdf_text(&steam_root.join("config/loginusers.vdf"))
+        .and_then(|text| most_recent_account_id(&text))
+    {
+        let path = config(&account.to_string());
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    std::fs::read_dir(&userdata)
+        .ok()?
+        .filter_map(|entry| entry.ok())
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            decimal(&name).filter(|id| *id != 0)?;
+            let path = config(&name);
+            let modified = path.metadata().ok()?.modified().ok()?;
+            Some((modified, path))
+        })
+        .max()
+        .map(|(_, path)| path)
+}
+
+/// `(app id, minutes, last played)` for each game under
+/// `UserLocalConfigStore/Software/Valve/Steam/apps` with a playtime.
+fn parse_local_playtime(local_config: &str) -> Vec<(String, u64, Option<i64>)> {
+    let Some(root) = vdf_tokens(local_config).and_then(|tokens| {
+        let mut tokens = tokens.into_iter();
+        vdf_entries(&mut tokens, 0)
+    }) else {
+        return Vec::new();
+    };
+    let mut node = &root;
+    for key in ["UserLocalConfigStore", "Software", "Valve", "Steam", "apps"] {
+        match vdf_child(node, key) {
+            Some(VdfValue::Section(children)) => node = children,
+            _ => return Vec::new(),
+        }
+    }
+    let number = |fields: &[(String, VdfValue)], key: &str| match vdf_child(fields, key) {
+        Some(VdfValue::Text(text)) => decimal(text.trim()),
+        _ => None,
+    };
+    node.iter()
+        .filter_map(|(app_id, value)| {
+            let VdfValue::Section(fields) = value else {
+                return None;
+            };
+            decimal(app_id).filter(|id| *id != 0)?;
+            let minutes = number(fields, "Playtime").filter(|minutes| *minutes > 0)?;
+            let last_played = number(fields, "LastPlayed")
+                .filter(|seconds| *seconds > 0)
+                .and_then(|seconds| i64::try_from(seconds).ok());
+            Some((app_id.clone(), minutes, last_played))
+        })
+        .collect()
 }
 
 fn read_vdf_text(path: &Path) -> Option<String> {
@@ -1049,6 +1169,61 @@ mod tests {
         assert_eq!(
             steam_root_from_command_line(&["/usr/bin/game".into()]),
             None
+        );
+    }
+
+    #[test]
+    fn local_playtime_comes_from_the_most_recent_account() {
+        use std::fs;
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(".local/share/Steam");
+        fs::create_dir_all(root.join("appcache/stats")).unwrap();
+        fs::create_dir_all(root.join("config")).unwrap();
+        fs::write(
+            root.join("config/loginusers.vdf"),
+            format!(
+                "\"users\" {{ \"{}\" {{ \"MostRecent\" \"1\" }} }}",
+                STEAM_ID64_BASE + 22
+            ),
+        )
+        .unwrap();
+        let local_config = |account: &str, body: &str| {
+            let dir = root.join("userdata").join(account).join("config");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join("localconfig.vdf"),
+                format!(
+                    "\"UserLocalConfigStore\" {{ \"Software\" {{ \"Valve\" {{ \"Steam\" {{ \"apps\" {{ {body} }} }} }} }} }}"
+                ),
+            )
+            .unwrap();
+        };
+        local_config("11", "\"620\" { \"Playtime\" \"999\" }");
+        local_config(
+            "22",
+            "\"480\" { \"LastPlayed\" \"1796556451\" \"Playtime2wks\" \"12\" \"Playtime\" \"125\" }
+             \"570\" { \"LastPlayed\" \"1796551549\" }
+             \"0\" { \"Playtime\" \"5\" }
+             \"730\" { \"Playtime\" \"3\" \"LastPlayed\" \"0\" }",
+        );
+        let games = local_steam_playtime(home.path(), None);
+        let root = fs::canonicalize(&root).unwrap();
+        assert_eq!(
+            games,
+            vec![
+                SteamPlaytime {
+                    app_id: "480".into(),
+                    minutes: 125,
+                    last_played: Some(1_796_556_451),
+                    steam_root: root.clone(),
+                },
+                SteamPlaytime {
+                    app_id: "730".into(),
+                    minutes: 3,
+                    last_played: None,
+                    steam_root: root,
+                },
+            ]
         );
     }
 }
