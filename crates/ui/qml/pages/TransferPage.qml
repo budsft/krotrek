@@ -206,9 +206,9 @@ Kirigami.Page {
         onAccepted: page.previewImport(page.localPath(selectedFile))
     }
 
-    // The session list takes the first screen; the page heading and Import
-    // sit below it. The page scrolls only when the window is too short to
-    // show about four sessions.
+    // The page heading and Import come first, then the session list, which
+    // takes the rest of the screen. The page scrolls only when the window is
+    // too short to show about four sessions.
     Flickable {
         id: scroller
         anchors.fill: parent
@@ -239,13 +239,23 @@ Kirigami.Page {
                 onVisibleChanged: if (!visible && page.client) page.client.transfer_message = ""
             }
 
-            Controls.Label {
-                text: qsTr("History")
-                font.pixelSize: 11
-                font.weight: Font.DemiBold
-                font.letterSpacing: 1.4
-                font.capitalization: Font.AllUppercase
-                color: Kirigami.Theme.disabledTextColor
+            PageHeader {
+                eyebrow: qsTr("History")
+                title: qsTr("Transfer")
+                description: qsTr("Move play sessions and achievement unlocks to Krotrek on another system. Importing never duplicates a session, and games that are not installed there are still added to its Library. Playtime the Steam client recorded before Krotrek tracked a game can be imported too.")
+                Controls.Button {
+                    objectName: "steamImportButton"
+                    text: qsTr("Import from Steam…")
+                    icon.name: "input-gaming"
+                    enabled: !!page.client && page.client.connected
+                    onClicked: steamImportDialog.open()
+                }
+                Controls.Button {
+                    text: qsTr("Import file…")
+                    icon.name: "document-import-symbolic"
+                    enabled: !!page.client && page.client.connected
+                    onClicked: importFileDialog.open()
+                }
             }
 
             Rectangle {
@@ -493,25 +503,6 @@ Kirigami.Page {
                             }
                         }
                     }
-                }
-            }
-
-            PageHeader {
-                Layout.topMargin: Kirigami.Units.smallSpacing
-                title: qsTr("Transfer")
-                description: qsTr("Move play sessions and achievement unlocks to Krotrek on another system. Importing never duplicates a session, and games that are not installed there are still added to its Library. Playtime the Steam client recorded before Krotrek tracked a game can be imported too.")
-                Controls.Button {
-                    objectName: "steamImportButton"
-                    text: qsTr("Import from Steam…")
-                    icon.name: "input-gaming"
-                    enabled: !!page.client && page.client.connected
-                    onClicked: steamImportDialog.open()
-                }
-                Controls.Button {
-                    text: qsTr("Import file…")
-                    icon.name: "document-import-symbolic"
-                    enabled: !!page.client && page.client.connected
-                    onClicked: importFileDialog.open()
                 }
             }
         }
