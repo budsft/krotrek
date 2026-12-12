@@ -10,6 +10,7 @@ pub mod discovery;
 pub mod icons;
 pub mod notifications;
 pub mod observer;
+pub mod sounds;
 pub mod state;
 #[cfg(test)]
 mod test_support;

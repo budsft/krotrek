@@ -223,6 +223,14 @@ pub struct AppConfig {
     /// achievement scans, metadata fetches, and automatic sync.
     pub paused: bool,
     pub notifications_enabled: bool,
+    /// Also notify when a tracked game stops, with how long it was played.
+    pub notify_game_stopped: bool,
+    /// Sounds played with the game-started, game-stopped and achievement
+    /// notifications: a key from the daemon's built-in list, or empty for
+    /// none.
+    pub sound_game_started: String,
+    pub sound_game_stopped: String,
+    pub sound_achievement: String,
     /// Send queued sessions and unlocks to Krollect as they are recorded.
     /// Off leaves them queued until a manual sync.
     pub auto_sync_enabled: bool,
@@ -249,6 +257,10 @@ impl Default for AppConfig {
             onboarding_complete: false,
             paused: false,
             notifications_enabled: true,
+            notify_game_stopped: true,
+            sound_game_started: String::new(),
+            sound_game_stopped: String::new(),
+            sound_achievement: String::new(),
             auto_sync_enabled: true,
             discovery_locations: Vec::new(),
             auto_scan_interval_seconds: 60,

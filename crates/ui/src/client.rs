@@ -110,6 +110,10 @@ pub struct ClientRust {
     pub(crate) krollect_configured: bool,
     pub(crate) allow_insecure_http: bool,
     pub(crate) notifications_enabled: bool,
+    pub(crate) notify_game_stopped: bool,
+    pub(crate) sound_game_started: QString,
+    pub(crate) sound_game_stopped: QString,
+    pub(crate) sound_achievement: QString,
     pub(crate) token_configured: bool,
     pub(crate) steamgriddb_key_configured: bool,
     pub(crate) artwork_json: QString,
@@ -156,6 +160,10 @@ impl Default for ClientRust {
         let allow_insecure_http = config.allow_insecure_http;
         let server_url = QString::from(config.server_url.as_str());
         let notifications_enabled = config.notifications_enabled;
+        let notify_game_stopped = config.notify_game_stopped;
+        let sound_game_started = QString::from(config.sound_game_started.as_str());
+        let sound_game_stopped = QString::from(config.sound_game_stopped.as_str());
+        let sound_achievement = QString::from(config.sound_achievement.as_str());
         Self {
             paths,
             config,
@@ -184,6 +192,10 @@ impl Default for ClientRust {
             krollect_configured: false,
             allow_insecure_http,
             notifications_enabled,
+            notify_game_stopped,
+            sound_game_started,
+            sound_game_stopped,
+            sound_achievement,
             token_configured: false,
             steamgriddb_key_configured: store.load_steamgriddb_key().ok().flatten().is_some(),
             artwork_json: QString::from("{}"),
@@ -678,6 +690,35 @@ impl ClientRust {
             .map_err(|error| redact_error(&user_error(&error)))?;
         self.config = next;
         Ok(())
+    }
+
+    /// Save the notification choices beyond the main switch, given as the
+    /// JSON the daemon's `SetNotificationOptions` takes.
+    pub fn save_notification_options(&mut self, options_json: &str) -> Result<(), String> {
+        let options: serde_json::Value =
+            serde_json::from_str(options_json).map_err(|error| error.to_string())?;
+        self.unit_method_arg("SetNotificationOptions", options_json)
+            .map_err(|error| redact_error(&user_error(&error)))?;
+        let mut next = self.config.clone();
+        if let Some(enabled) = options["notify_game_stopped"].as_bool() {
+            next.notify_game_stopped = enabled;
+        }
+        for (key, field) in [
+            ("sound_game_started", &mut next.sound_game_started),
+            ("sound_game_stopped", &mut next.sound_game_stopped),
+            ("sound_achievement", &mut next.sound_achievement),
+        ] {
+            if let Some(sound) = options[key].as_str() {
+                *field = sound.to_owned();
+            }
+        }
+        self.config = next;
+        Ok(())
+    }
+
+    pub fn preview_sound(&mut self, key: &str) -> Result<(), String> {
+        self.unit_method_arg("PreviewSound", key)
+            .map_err(|error| redact_error(&user_error(&error)))
     }
 
     fn control_service(&self, action: &str) -> Result<(), String> {

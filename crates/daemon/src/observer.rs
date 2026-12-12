@@ -406,6 +406,17 @@ impl Observer {
                         .await
                     {
                         warn!(error = %error, app_id = %profile.app_id, "could not persist completed session");
+                    } else if let Err(error) = self
+                        .state
+                        .game_stopped(
+                            &profile.app_id,
+                            &profile.display_name,
+                            profile.notifications_enabled,
+                            completed.duration_seconds,
+                        )
+                        .await
+                    {
+                        warn!(error = %error, app_id = %profile.app_id, "could not notify that the game stopped");
                     }
                 }
             }
