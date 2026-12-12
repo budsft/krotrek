@@ -954,104 +954,175 @@ Kirigami.ScrollablePage {
                             }
                         }
 
-                        RowLayout {
+                        // A wide panel gives the latest unlock its left half and
+                        // fills the right half with two rows of four icons; a
+                        // narrow one stacks them, with as many icons a row as fit.
+                        GridLayout {
+                            id: achievementBody
+                            objectName: "achievementPanelBody"
+                            readonly property bool split: achievementPanel.availableWidth >= 520
+                            readonly property real half: (achievementPanel.availableWidth - columnSpacing) / 2
                             Layout.fillWidth: true
-                            spacing: 14
-                            AchievementIcon {
-                                objectName: "featuredAchievementIcon"
-                                Layout.preferredWidth: 56
-                                Layout.preferredHeight: 56
-                                achievement: page.featuredAchievement()
-                                HoverHandler { id: featuredAchievementHover }
-                                WideToolTip {
-                                    objectName: "featuredAchievementTooltip"
-                                    text: page.achievementTooltip(page.featuredAchievement())
-                                    visible: featuredAchievementHover.hovered && !!page.featuredAchievement()
-                                }
-                            }
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                spacing: 2
-                                Controls.Label {
-                                    Layout.fillWidth: true
-                                    visible: !!page.featuredAchievement()
-                                    text: page.featuredAchievement() && page.featuredAchievement().unlocked
-                                        ? qsTr("Latest unlock") : qsTr("Up next")
-                                    font.pixelSize: 10
-                                    color: Kirigami.Theme.disabledTextColor
-                                }
-                                Controls.Label {
-                                    Layout.fillWidth: true
-                                    textFormat: Text.PlainText
-                                    text: page.featuredAchievement()
-                                            ? page.featuredAchievement().display_name ||
-                                              page.featuredAchievement().achievement_key ||
-                                              qsTr("Achievement")
-                                            : (page.hasAchievementData()
-                                               ? qsTr("No achievements unlocked yet")
-                                               : qsTr("Achievement details unavailable"))
-                                    font.bold: true
-                                    elide: Text.ElideRight
-                                    maximumLineCount: 1
-                                }
-                                Controls.Label {
-                                    Layout.fillWidth: true
-                                    textFormat: Text.PlainText
-                                    text: page.featuredAchievement()
-                                            ? page.featuredAchievement().description || ""
-                                            : (page.hasAchievementData()
-                                               ? qsTr("Locked achievements appear below")
-                                               : qsTr("Restart the service after updating to load them"))
-                                    font.pixelSize: 11
-                                    color: page.featuredAchievement() || page.hasAchievementData()
-                                        ? Kirigami.Theme.disabledTextColor : Kirigami.Theme.neutralTextColor
-                                    wrapMode: Text.Wrap
-                                    elide: Text.ElideRight
-                                    maximumLineCount: 2
-                                }
-                            }
-                        }
+                            columns: split ? 2 : 1
+                            columnSpacing: 18
+                            rowSpacing: 14
 
-                        // Icons keep their size and spacing; a wider panel
-                        // shows more of them instead of spreading eight out.
-                        Row {
-                            id: achievementPreviewGrid
-                            readonly property int iconSize: 44
-                            readonly property int capacity: Math.max(1, Math.floor(
-                                (achievementPanel.availableWidth + spacing) / (iconSize + spacing)))
-                            Layout.fillWidth: true
-                            visible: page.previewAchievements(capacity).length > 0
-                            spacing: 6
-                            Repeater {
-                                model: page.previewAchievements(achievementPreviewGrid.capacity)
-                                delegate: Controls.Button {
-                                    id: previewIconDelegate
-                                    required property var modelData
-                                    required property int index
-                                    objectName: "achievementPreviewIcon" + index
-                                    width: achievementPreviewGrid.iconSize
-                                    height: achievementPreviewGrid.iconSize
-                                    padding: 0
-                                    hoverEnabled: true
-                                    Accessible.name: page.achievementTooltip(previewIconDelegate.modelData)
-                                    onClicked: achievementsDialog.open()
-                                    background: null
-                                    contentItem: Item {
-                                        AchievementIcon {
-                                            objectName: "previewAchievementIconImage"
-                                            anchors.centerIn: parent
-                                            width: Math.min(40, parent.width, parent.height)
-                                            height: width
-                                            achievement: previewIconDelegate.modelData
-                                            scale: previewIconDelegate.hovered ? 1.08 : 1
-                                            Behavior on scale { NumberAnimation { duration: 150 } }
+                            Rectangle {
+                                id: featuredTile
+                                objectName: "featuredAchievementTile"
+                                Layout.preferredWidth: achievementBody.split ? achievementBody.half : -1
+                                Layout.fillWidth: !achievementBody.split
+                                Layout.fillHeight: true
+                                Layout.minimumHeight: featuredRow.implicitHeight + 2 * featuredRow.anchors.margins
+                                radius: 12
+                                color: Qt.alpha(Kirigami.Theme.textColor, 0.04)
+                                border.color: Qt.alpha(Kirigami.Theme.textColor, 0.07)
+
+                                RowLayout {
+                                    id: featuredRow
+                                    anchors.fill: parent
+                                    anchors.margins: 12
+                                    spacing: 14
+                                    AchievementIcon {
+                                        objectName: "featuredAchievementIcon"
+                                        // As tall as the icon grid beside it, within reason,
+                                        // and leaving most of the tile to the text.
+                                        readonly property real side: achievementBody.split && achievementGrid.visible
+                                            ? Math.max(64, Math.min(96, achievementBody.half * 0.28,
+                                                                    achievementGrid.height - 2 * featuredRow.anchors.margins))
+                                            : 64
+                                        Layout.preferredWidth: side
+                                        Layout.preferredHeight: side
+                                        Layout.alignment: Qt.AlignVCenter
+                                        achievement: page.featuredAchievement()
+                                        HoverHandler { id: featuredAchievementHover }
+                                        WideToolTip {
+                                            objectName: "featuredAchievementTooltip"
+                                            text: page.achievementTooltip(page.featuredAchievement())
+                                            visible: featuredAchievementHover.hovered && !!page.featuredAchievement()
                                         }
                                     }
-                                    WideToolTip {
-                                        objectName: "previewAchievementTooltip"
-                                        text: page.achievementTooltip(previewIconDelegate.modelData)
-                                        visible: previewIconDelegate.hovered
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        Layout.alignment: Qt.AlignVCenter
+                                        spacing: 3
+                                        Controls.Label {
+                                            Layout.fillWidth: true
+                                            visible: !!page.featuredAchievement()
+                                            text: page.featuredAchievement() && page.featuredAchievement().unlocked
+                                                ? qsTr("Latest unlock") : qsTr("Up next")
+                                            font.pixelSize: 10
+                                            font.weight: Font.DemiBold
+                                            font.letterSpacing: 1.2
+                                            font.capitalization: Font.AllUppercase
+                                            color: Kirigami.Theme.highlightColor
+                                        }
+                                        Controls.Label {
+                                            Layout.fillWidth: true
+                                            textFormat: Text.PlainText
+                                            text: page.featuredAchievement()
+                                                    ? page.featuredAchievement().display_name ||
+                                                      page.featuredAchievement().achievement_key ||
+                                                      qsTr("Achievement")
+                                                    : (page.hasAchievementData()
+                                                       ? qsTr("No achievements unlocked yet")
+                                                       : qsTr("Achievement details unavailable"))
+                                            font.pixelSize: 15
+                                            font.bold: true
+                                            wrapMode: Text.Wrap
+                                            elide: Text.ElideRight
+                                            maximumLineCount: 2
+                                        }
+                                        Controls.Label {
+                                            Layout.fillWidth: true
+                                            textFormat: Text.PlainText
+                                            text: page.featuredAchievement()
+                                                    ? page.featuredAchievement().description || ""
+                                                    : (page.hasAchievementData()
+                                                       ? qsTr("Your first unlock will show here")
+                                                       : qsTr("Restart the service after updating to load them"))
+                                            visible: text.length > 0
+                                            font.pixelSize: 12
+                                            color: page.featuredAchievement() || page.hasAchievementData()
+                                                ? Kirigami.Theme.disabledTextColor : Kirigami.Theme.neutralTextColor
+                                            wrapMode: Text.Wrap
+                                            elide: Text.ElideRight
+                                            maximumLineCount: 3
+                                        }
+                                        // When it was unlocked and how many players have it.
+                                        Controls.Label {
+                                            objectName: "featuredAchievementMeta"
+                                            Layout.fillWidth: true
+                                            Layout.topMargin: 2
+                                            readonly property var item: page.featuredAchievement()
+                                            visible: !!item && !!item.unlocked
+                                            text: !item ? "" : [page.achievementDate(item),
+                                                                page.globalPercentage(item) !== "—"
+                                                                    ? qsTr("%1 of players").arg(page.globalPercentage(item)) : ""]
+                                                .filter(function(part) { return part.length > 0 }).join(" · ")
+                                            wrapMode: Text.Wrap
+                                            elide: Text.ElideRight
+                                            maximumLineCount: 2
+                                            font.pixelSize: 11
+                                            color: Kirigami.Theme.disabledTextColor
+                                        }
+                                    }
+                                }
+                            }
+
+                            Grid {
+                                id: achievementGrid
+                                objectName: "achievementPreviewGrid"
+                                // Split, icons stay between 52 and 68 px: a wider
+                                // half gets more of them (at least four a row)
+                                // rather than bigger ones, and the gaps take up
+                                // what is left so each row spans the half exactly.
+                                readonly property int perRow: achievementBody.split
+                                    ? Math.max(4, Math.floor((achievementBody.half + 8) / (52 + 8)))
+                                    : Math.max(1, Math.floor((achievementPanel.availableWidth + 8) / (44 + 8)))
+                                readonly property int iconSize: achievementBody.split
+                                    ? Math.min(68, Math.floor((achievementBody.half - (perRow - 1) * 8) / perRow))
+                                    : 44
+                                readonly property var items: page.previewAchievements(perRow * 2)
+                                Layout.preferredWidth: achievementBody.split ? achievementBody.half : -1
+                                Layout.alignment: achievementBody.split ? (Qt.AlignVCenter | Qt.AlignRight) : Qt.AlignLeft
+                                visible: items.length > 0
+                                columns: perRow
+                                spacing: achievementBody.split
+                                    ? Math.max(8, Math.floor((achievementBody.half - perRow * iconSize) / (perRow - 1)))
+                                    : 8
+                                Repeater {
+                                    model: achievementGrid.items
+                                    delegate: Controls.Button {
+                                        id: previewIconDelegate
+                                        required property var modelData
+                                        required property int index
+                                        objectName: "achievementPreviewIcon" + index
+                                        width: achievementGrid.iconSize
+                                        height: achievementGrid.iconSize
+                                        padding: 0
+                                        hoverEnabled: true
+                                        Accessible.name: page.achievementTooltip(previewIconDelegate.modelData)
+                                        onClicked: achievementsDialog.open()
+                                        background: null
+                                        contentItem: Item {
+                                            AchievementIcon {
+                                                objectName: "previewAchievementIconImage"
+                                                anchors.centerIn: parent
+                                                // Room for the hover zoom inside the cell.
+                                                width: Math.round(Math.min(parent.width, parent.height) * 0.92)
+                                                height: width
+                                                achievement: previewIconDelegate.modelData
+                                                scale: previewIconDelegate.hovered ? 1.08 : 1
+                                                Behavior on scale { NumberAnimation { duration: 150 } }
+                                            }
+                                        }
+                                        WideToolTip {
+                                            objectName: "previewAchievementTooltip"
+                                            text: page.achievementTooltip(previewIconDelegate.modelData)
+                                            visible: previewIconDelegate.hovered
+                                        }
                                     }
                                 }
                             }
