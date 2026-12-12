@@ -4,16 +4,22 @@ import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 
 // The large heading each page opens with: a small uppercase caption, a bold
-// title and a short description, with optional actions on the right.
-RowLayout {
+// title and a short description, with optional actions on the right, or
+// below it when the page is too narrow for both side by side.
+GridLayout {
     id: header
     property string eyebrow: ""
     property string title: ""
     property string description: ""
     default property alias actions: actionRow.data
+    // The header's width comes from its page, never from its content, so
+    // this cannot feed back into itself.
+    readonly property bool stacked: width > 0 && width < actionRow.implicitWidth + 320
     Layout.fillWidth: true
     Layout.bottomMargin: Kirigami.Units.smallSpacing
-    spacing: Kirigami.Units.gridUnit
+    columns: stacked ? 1 : 2
+    columnSpacing: Kirigami.Units.gridUnit
+    rowSpacing: Kirigami.Units.largeSpacing
 
     ColumnLayout {
         Layout.fillWidth: true
@@ -46,7 +52,8 @@ RowLayout {
     }
     RowLayout {
         id: actionRow
-        Layout.alignment: Qt.AlignBottom
+        visible: children.length > 0
+        Layout.alignment: header.stacked ? Qt.AlignLeft : Qt.AlignBottom
         spacing: Kirigami.Units.smallSpacing
     }
 }

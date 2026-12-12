@@ -278,7 +278,7 @@ Kirigami.Page {
                         }
                         Controls.ComboBox {
                             id: gamePicker
-                            width: Math.min(Math.max(implicitWidth, 160), 300)
+                            width: Math.min(Math.max(implicitWidth, 160), 300, cardColumn.width - 40)
                             implicitContentWidthPolicy: Controls.ComboBox.WidestText
                             model: page.gameOptions()
                             textRole: "text"
@@ -327,6 +327,7 @@ Kirigami.Page {
                         spacing: Kirigami.Units.largeSpacing
                         Controls.CheckBox {
                             text: qsTr("Include sessions imported from other machines")
+                            width: Math.min(implicitWidth, cardColumn.width)
                             checked: page.includeImported
                             onToggled: {
                                 page.includeImported = checked
@@ -335,6 +336,7 @@ Kirigami.Page {
                         }
                         Controls.CheckBox {
                             text: qsTr("Include achievement unlocks")
+                            width: Math.min(implicitWidth, cardColumn.width)
                             checked: page.includeUnlocks
                             onToggled: page.includeUnlocks = checked
                         }
@@ -444,16 +446,26 @@ Kirigami.Page {
                         color: Qt.alpha(Kirigami.Theme.textColor, 0.08)
                     }
 
-                    RowLayout {
+                    // On a narrow page the summary, the selection buttons and
+                    // Export each take a line.
+                    GridLayout {
+                        id: actionGrid
+                        readonly property bool narrow: cardColumn.width < 520
                         Layout.fillWidth: true
-                        spacing: Kirigami.Units.smallSpacing
+                        columns: narrow ? 2 : 5
+                        columnSpacing: Kirigami.Units.smallSpacing
+                        rowSpacing: Kirigami.Units.smallSpacing
                         StatBlock {
+                            Layout.columnSpan: actionGrid.narrow ? 2 : 1
                             small: true
                             label: qsTr("Selected")
                             value: qsTr("%n session(s)", "", page.selectedSessions().length)
                             suffix: page.duration(page.selectedSeconds())
                         }
-                        Item { Layout.fillWidth: true }
+                        Item {
+                            visible: !actionGrid.narrow
+                            Layout.fillWidth: true
+                        }
                         Controls.Button {
                             text: qsTr("Select all")
                             flat: true
@@ -467,6 +479,8 @@ Kirigami.Page {
                             onClicked: page.setAll(false)
                         }
                         Controls.Button {
+                            Layout.columnSpan: actionGrid.narrow ? 2 : 1
+                            Layout.alignment: Qt.AlignRight
                             text: qsTr("Export selected…")
                             icon.name: "document-export-symbolic"
                             highlighted: true
