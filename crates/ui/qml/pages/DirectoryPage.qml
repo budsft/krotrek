@@ -15,6 +15,13 @@ Kirigami.ScrollablePage {
 
     readonly property var knownDirectories: [
         {
+            name: qsTr("Steam (official client)"),
+            paths: [
+                "~/.local/share/Steam/appcache/stats/UserGameStats_<ACCOUNT>_<APPID>.bin",
+                "~/.var/app/com.valvesoftware.Steam/.local/share/Steam/appcache/stats/UserGameStats_<ACCOUNT>_<APPID>.bin"
+            ]
+        },
+        {
             name: qsTr("Goldberg"),
             paths: [
                 "PREFIX/drive_c/users/<USER>/AppData/Roaming/Goldberg SteamEmu Saves/<APPID>/achievements.json",
@@ -35,13 +42,6 @@ Kirigami.ScrollablePage {
         {
             name: qsTr("RUNE"),
             paths: ["PREFIX/drive_c/users/<USER>/Documents/Steam/RUNE/<APPID>/achievements.ini"]
-        },
-        {
-            name: qsTr("Steam (official client)"),
-            paths: [
-                "~/.local/share/Steam/appcache/stats/UserGameStats_<ACCOUNT>_<APPID>.bin",
-                "~/.var/app/com.valvesoftware.Steam/.local/share/Steam/appcache/stats/UserGameStats_<ACCOUNT>_<APPID>.bin"
-            ]
         }
     ]
 
