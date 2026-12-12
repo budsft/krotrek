@@ -206,16 +206,17 @@ Kirigami.ScrollablePage {
         var locked = lockedAchievements()
         return previewLockedFallback && locked.length ? locked[0] : null
     }
-    function previewAchievements() {
+    // Up to `limit` (8 by default) achievements after the featured one:
+    // unlocked first, then locked ones when that is allowed.
+    function previewAchievements(limit) {
+        var count = limit || 8
         var unlocked = unlockedAchievements()
         var locked = lockedAchievements()
         if (!unlocked.length)
-            return previewLockedFallback ? locked.slice(1, 9) : []
-        var preview = unlocked.slice(1, 9)
-        if (previewLockedFallback && preview.length < 8) {
-            var remaining = 8 - preview.length
-            preview = preview.concat(locked.slice(0, remaining))
-        }
+            return previewLockedFallback ? locked.slice(1, 1 + count) : []
+        var preview = unlocked.slice(1, 1 + count)
+        if (previewLockedFallback && preview.length < count)
+            preview = preview.concat(locked.slice(0, count - preview.length))
         return preview
     }
     function achievementDate(item) {
@@ -1007,22 +1008,25 @@ Kirigami.ScrollablePage {
                             }
                         }
 
-                        GridLayout {
+                        // Icons keep their size and spacing; a wider panel
+                        // shows more of them instead of spreading eight out.
+                        Row {
                             id: achievementPreviewGrid
+                            readonly property int iconSize: 44
+                            readonly property int capacity: Math.max(1, Math.floor(
+                                (achievementPanel.availableWidth + spacing) / (iconSize + spacing)))
                             Layout.fillWidth: true
-                            visible: page.previewAchievements().length > 0
-                            columns: 8
-                            rowSpacing: 4
-                            columnSpacing: 4
+                            visible: page.previewAchievements(capacity).length > 0
+                            spacing: 6
                             Repeater {
-                                model: page.previewAchievements()
+                                model: page.previewAchievements(achievementPreviewGrid.capacity)
                                 delegate: Controls.Button {
                                     id: previewIconDelegate
                                     required property var modelData
                                     required property int index
                                     objectName: "achievementPreviewIcon" + index
-                                    Layout.fillWidth: true
-                                    Layout.preferredHeight: 44
+                                    width: achievementPreviewGrid.iconSize
+                                    height: achievementPreviewGrid.iconSize
                                     padding: 0
                                     hoverEnabled: true
                                     Accessible.name: page.achievementTooltip(previewIconDelegate.modelData)
