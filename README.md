@@ -250,19 +250,23 @@ from there. Machine-local paths remain client-only, and downloading an icon
 does not queue its catalog again. The SQLite queue discovers pending catalogs on
 daemon startup.
 
-## Adjusting the window and Library sizes
+## Window layout and Library views
 
-In `crates/ui/qml/Main.qml`, change the application's `width` and `height`
-(currently 790 × 570). In `crates/ui/qml/pages/LibraryPage.qml`, the properties
-near the top control `posterColumns` (4), `posterWidth` (137 px base maximum),
-`posterAspectRatio` (base height / width, 1.5), `posterRowHeight` (226 px,
-including the playtime pill and spacing), and `posterExtraWidth` (5 px).
-The base poster shrinks to fit its row; `posterExtraWidth` adds horizontal
-width without changing its height. For another horizontal-only increase,
-raise `posterExtraWidth` and increase the window width by approximately four
-times the added width. To increase poster height as well, raise the base
-`posterWidth` and `posterRowHeight`, then increase the window height by twice
-the added row height to retain a 4 × 2 view. Rebuild the UI after changing QML.
+Settings › **Window layout** switches between **Classic**, the original
+compact window with page tiles on the left (790 × 570 by default), and
+**Modern**, a roomier window (1080 × 720) with a sidebar of named pages in two
+groups, the Library's view and Settings at its foot, and the daemon's state
+along the bottom. Below 820 px wide the sidebar folds into an icon rail. The
+window can be resized from any edge or corner in both layouts; each layout
+remembers its own size, and **Default size** restores it.
+
+The Library has three views, chosen with the buttons above it, in Settings, or
+from the Modern sidebar: **Poster**, artwork with playtime and last played;
+**Icon**, square icons; and **Minimal**, one slim row per game with its icon,
+achievements, last played, and playtime. Posters come in small, medium, and
+large; each row's posters stretch to fill the width. These choices are kept in
+`$XDG_CONFIG_HOME/budsft/Krotrek.conf`. The Detail list of earlier versions
+opens as Minimal.
 
 ## Build from a checkout
 

@@ -10,9 +10,14 @@ Kirigami.ScrollablePage {
     property var appWindow
     property var library: []
     property string viewMode: "poster"
-    readonly property real posterMinWidth: 130
+    property string posterSize: "medium"
+    // The narrowest a poster may get; each row's posters stretch to fill it.
+    readonly property real posterMinWidth: posterSize === "small" ? 104
+        : (posterSize === "large" ? 190 : 140)
     readonly property real posterAspectRatio: 1.5
     signal openGame(string profileId)
+    signal viewModeRequested(string mode)
+    signal posterSizeRequested(string size)
     title: qsTr("Library")
 
     function parse(value, fallback) {
@@ -279,6 +284,227 @@ Kirigami.ScrollablePage {
         }
     }
 
+    // A row of small toggle buttons; exactly one is current.
+    component Segmented: Rectangle {
+        id: segmented
+        property var choices: []
+        property string current: ""
+        signal chosen(string value)
+        implicitWidth: segmentRow.implicitWidth + 4
+        implicitHeight: 28
+        radius: 9
+        color: Kirigami.Theme.alternateBackgroundColor
+        border.color: Qt.alpha(Kirigami.Theme.textColor, 0.06)
+        Row {
+            id: segmentRow
+            anchors.centerIn: parent
+            spacing: 2
+            Repeater {
+                model: segmented.choices
+                delegate: Controls.AbstractButton {
+                    id: segment
+                    required property var modelData
+                    readonly property bool selected: segmented.current === modelData.value
+                    width: Math.max(28, segmentLabel.implicitWidth + 16)
+                    height: 24
+                    hoverEnabled: true
+                    focusPolicy: Qt.StrongFocus
+                    Accessible.role: Accessible.RadioButton
+                    Accessible.name: modelData.tip
+                    Accessible.checked: selected
+                    Controls.ToolTip.visible: hovered
+                    Controls.ToolTip.delay: 500
+                    Controls.ToolTip.text: modelData.tip
+                    onClicked: segmented.chosen(modelData.value)
+                    background: Rectangle {
+                        radius: 7
+                        color: segment.selected ? Qt.alpha(Kirigami.Theme.highlightColor, 0.22)
+                            : (segment.hovered ? Qt.alpha(Kirigami.Theme.textColor, 0.07) : "transparent")
+                        border.width: segment.visualFocus ? 1 : 0
+                        border.color: Kirigami.Theme.highlightColor
+                    }
+                    contentItem: Item {
+                        Kirigami.Icon {
+                            anchors.centerIn: parent
+                            visible: !!segment.modelData.iconName
+                            width: 16
+                            height: 16
+                            source: segment.modelData.iconName || ""
+                            isMask: true
+                            color: segment.selected || segment.hovered
+                                ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
+                        }
+                        Controls.Label {
+                            id: segmentLabel
+                            anchors.centerIn: parent
+                            visible: !segment.modelData.iconName
+                            text: segment.modelData.label || ""
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                            color: segment.selected || segment.hovered
+                                ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // A small icon and a figure, as in the Minimal view's rows.
+    component Fact: RowLayout {
+        id: fact
+        property string iconName: ""
+        property string text: ""
+        property color tint: Kirigami.Theme.disabledTextColor
+        spacing: 4
+        Kirigami.Icon {
+            source: fact.iconName
+            Layout.preferredWidth: 13
+            Layout.preferredHeight: 13
+            isMask: true
+            color: fact.tint
+        }
+        Controls.Label {
+            text: fact.text
+            font.pixelSize: 11
+            color: fact.tint
+        }
+    }
+
+    // One game in the Minimal view, in the style of Vaemur's compact rows:
+    // its icon, title, achievements and last played, and the playtime.
+    component MinimalRow: Controls.AbstractButton {
+        id: row
+        required property var modelData
+        readonly property string health: modelData.source_health || "waiting"
+        readonly property bool broken: health === "unreadable" || health === "parse_error"
+        readonly property bool lit: hovered || visualFocus
+        implicitHeight: 60
+        hoverEnabled: true
+        focusPolicy: Qt.StrongFocus
+        Accessible.name: qsTr("Open %1").arg(page.gameTitle(modelData))
+        onClicked: page.openGame(modelData.profile_id)
+        TapHandler {
+            acceptedButtons: Qt.RightButton
+            onTapped: point => page.showGameMenu(row, point.position)
+        }
+        Keys.onMenuPressed: page.showGameMenu(row, Qt.point(row.width / 2, row.height / 2))
+        background: Rectangle {
+            radius: 14
+            color: row.lit ? Qt.lighter(Kirigami.Theme.alternateBackgroundColor, 1.12)
+                : Kirigami.Theme.alternateBackgroundColor
+            border.width: row.lit ? 1 : 0
+            border.color: Qt.alpha(Kirigami.Theme.highlightColor, 0.7)
+            Behavior on color { ColorAnimation { duration: 120 } }
+        }
+        contentItem: RowLayout {
+            spacing: 12
+            Item {
+                Layout.leftMargin: 10
+                Layout.preferredWidth: 40
+                Layout.preferredHeight: 40
+                Kirigami.ShadowedRectangle {
+                    anchors.fill: parent
+                    radius: 9
+                    color: Kirigami.Theme.backgroundColor
+                    Kirigami.ShadowedTexture {
+                        anchors.fill: parent
+                        radius: parent.radius
+                        color: "transparent"
+                        visible: rowIcon.status === Image.Ready
+                        source: Image {
+                            id: rowIcon
+                            source: page.artworkUrl(row.modelData.icon_path, row.modelData.artwork_version)
+                            sourceSize.width: 80
+                            asynchronous: true
+                            visible: false
+                        }
+                    }
+                    Kirigami.Icon {
+                        anchors.centerIn: parent
+                        width: 22
+                        height: 22
+                        source: "input-gaming"
+                        visible: rowIcon.status !== Image.Ready
+                        isMask: true
+                        color: Kirigami.Theme.disabledTextColor
+                    }
+                }
+                // Playing now (green), or a missing (orange) or broken (red) source.
+                Rectangle {
+                    visible: row.modelData.running || row.broken || row.health === "missing"
+                    x: parent.width - width / 2 - 2
+                    y: -width / 2 + 2
+                    width: 12
+                    height: 12
+                    radius: 6
+                    color: row.modelData.running ? Kirigami.Theme.positiveTextColor
+                        : (row.broken ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.neutralTextColor)
+                    border.width: 2
+                    border.color: Kirigami.Theme.alternateBackgroundColor
+                    HoverHandler { id: rowStatusHover }
+                    Controls.ToolTip.visible: rowStatusHover.hovered
+                    Controls.ToolTip.delay: 300
+                    Controls.ToolTip.text: row.modelData.running ? qsTr("Playing now")
+                        : (row.broken ? qsTr("Achievement file can't be read")
+                                      : qsTr("Achievement file is missing"))
+                }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                spacing: 3
+                Controls.Label {
+                    Layout.fillWidth: true
+                    text: page.gameTitle(row.modelData)
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    font.pixelSize: 14
+                    font.weight: Font.DemiBold
+                }
+                RowLayout {
+                    spacing: 14
+                    Fact {
+                        visible: (row.modelData.total_achievements || 0) > 0
+                            || (row.modelData.unlocked_achievements || 0) > 0
+                        iconName: "games-achievements"
+                        text: qsTr("%1/%2").arg(row.modelData.unlocked_achievements || 0)
+                            .arg(row.modelData.total_achievements || 0)
+                    }
+                    Fact {
+                        iconName: "view-calendar"
+                        text: page.lastPlayed(row.modelData.last_played_at)
+                    }
+                    Fact {
+                        visible: row.modelData.running
+                        iconName: "media-playback-start"
+                        text: qsTr("Playing now")
+                        tint: Kirigami.Theme.positiveTextColor
+                    }
+                }
+            }
+            RowLayout {
+                Layout.rightMargin: 16
+                spacing: 6
+                Kirigami.Icon {
+                    source: "chronometer"
+                    Layout.preferredWidth: 16
+                    Layout.preferredHeight: 16
+                    isMask: true
+                    color: Number(row.modelData.total_playtime_seconds) >= 60
+                        ? Kirigami.Theme.highlightColor : Kirigami.Theme.disabledTextColor
+                }
+                Controls.Label {
+                    text: page.playtime(row.modelData.total_playtime_seconds)
+                    font.pixelSize: 18
+                    font.weight: Font.DemiBold
+                    color: Number(row.modelData.total_playtime_seconds) >= 60
+                        ? Kirigami.Theme.textColor : Kirigami.Theme.disabledTextColor
+                }
+            }
+        }
+    }
+
     Connections {
         target: page.client
         function onLibrary_jsonChanged() { page.reloadLibrary() }
@@ -339,6 +565,41 @@ Kirigami.ScrollablePage {
             text: page.client ? page.client.error_message : ""
             type: Kirigami.MessageType.Error
         }
+        // The view and, for posters, their size.
+        RowLayout {
+            objectName: "libraryToolbar"
+            Layout.fillWidth: true
+            Layout.bottomMargin: 2
+            spacing: Kirigami.Units.smallSpacing
+            visible: page.library.length > 0
+            Controls.Label {
+                Layout.fillWidth: true
+                text: page.library.length === 1 ? qsTr("1 game") : qsTr("%1 games").arg(page.library.length)
+                font.pixelSize: 12
+                color: Kirigami.Theme.disabledTextColor
+            }
+            Segmented {
+                visible: page.viewMode === "poster"
+                objectName: "posterSizePicker"
+                choices: [
+                    {value: "small", label: qsTr("S"), tip: qsTr("Small posters")},
+                    {value: "medium", label: qsTr("M"), tip: qsTr("Medium posters")},
+                    {value: "large", label: qsTr("L"), tip: qsTr("Large posters")}
+                ]
+                current: page.posterSize
+                onChosen: value => page.posterSizeRequested(value)
+            }
+            Segmented {
+                objectName: "libraryViewPicker"
+                choices: [
+                    {value: "poster", iconName: "view-preview", tip: qsTr("Poster view")},
+                    {value: "icon", iconName: "view-list-icons", tip: qsTr("Icon view")},
+                    {value: "minimal", iconName: "view-list-text", tip: qsTr("Minimal view")}
+                ]
+                current: page.viewMode
+                onChosen: value => page.viewModeRequested(value)
+            }
+        }
         Controls.Label {
             visible: page.library.length === 0
             text: qsTr("No games yet. Add a location in Discovery, then run a manual scan.")
@@ -347,66 +608,16 @@ Kirigami.ScrollablePage {
             color: Kirigami.Theme.disabledTextColor
         }
         ListView {
-            id: detailList
-            visible: page.viewMode === "detail" && page.library.length > 0
+            id: minimalList
+            objectName: "libraryMinimalList"
+            visible: page.viewMode === "minimal" && page.library.length > 0
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(contentHeight, Math.max(240, page.availableHeight - 8))
+            Layout.preferredHeight: contentHeight
+            interactive: false
             model: page.library
-            spacing: Kirigami.Units.smallSpacing
-            delegate: Controls.ItemDelegate {
-                id: detailRow
-                required property var modelData
-                width: detailList.width
-                padding: Kirigami.Units.smallSpacing
-                onClicked: page.openGame(detailRow.modelData.profile_id)
-                TapHandler {
-                    acceptedButtons: Qt.RightButton
-                    onTapped: point => page.showGameMenu(detailRow, point.position)
-                }
-                Keys.onMenuPressed: page.showGameMenu(detailRow, Qt.point(detailRow.width / 2, detailRow.height / 2))
-                background: Kirigami.AbstractCard {}
-                contentItem: RowLayout {
-                    spacing: Kirigami.Units.largeSpacing
-                    Image {
-                        Layout.preferredWidth: 110
-                        Layout.preferredHeight: 58
-                        fillMode: Image.PreserveAspectCrop
-                        source: detailRow.modelData.cover_path ? "file://" + detailRow.modelData.cover_path : ""
-                        visible: source.toString().length > 0
-                    }
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        Controls.Label {
-                            textFormat: Text.PlainText
-                            text: page.gameTitle(detailRow.modelData)
-                            font.bold: true
-                        }
-                        Controls.Label {
-                            text: qsTr("AppID %1 · %2/%3 achievements · %4")
-                                .arg(detailRow.modelData.app_id)
-                                .arg(detailRow.modelData.unlocked_achievements || 0)
-                                .arg(detailRow.modelData.total_achievements || 0)
-                                .arg(detailRow.modelData.source_health || qsTr("waiting"))
-                            color: detailRow.modelData.source_health === "unreadable"
-                                    || detailRow.modelData.source_health === "parse_error"
-                                ? Kirigami.Theme.negativeTextColor
-                                : (detailRow.modelData.source_health === "missing" ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.disabledTextColor)
-                        }
-                    }
-                    ColumnLayout {
-                        spacing: 0
-                        Controls.Label {
-                            Layout.alignment: Qt.AlignRight
-                            text: page.playtime(detailRow.modelData.total_playtime_seconds)
-                        }
-                        Controls.Label {
-                            Layout.alignment: Qt.AlignRight
-                            text: page.lastPlayed(detailRow.modelData.last_played_at)
-                            font.pixelSize: 11
-                            color: Kirigami.Theme.disabledTextColor
-                        }
-                    }
-                }
+            spacing: 6
+            delegate: MinimalRow {
+                width: minimalList.width
             }
         }
         GridView {
