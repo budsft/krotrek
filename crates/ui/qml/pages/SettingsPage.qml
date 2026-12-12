@@ -24,23 +24,23 @@ Kirigami.ScrollablePage {
 
     // Keep in step with SOUNDS in crates/daemon/src/sounds.rs.
     readonly property var sounds: [
-        {value: "", text: qsTr("None")},
-        {value: "classic", text: qsTr("Classic")},
-        {value: "softbell", text: qsTr("Soft bell")},
-        {value: "crystal", text: qsTr("Crystal")},
-        {value: "marimba", text: qsTr("Marimba")},
-        {value: "bowl", text: qsTr("Singing bowl")},
-        {value: "musicbox", text: qsTr("Music box")},
-        {value: "windchime", text: qsTr("Wind chimes")},
-        {value: "pulse", text: qsTr("Pulse")},
-        {value: "holo", text: qsTr("Hologram")},
-        {value: "starship", text: qsTr("Starship")},
-        {value: "quantum", text: qsTr("Quantum")},
-        {value: "neon", text: qsTr("Neon")},
-        {value: "netrunner", text: qsTr("Netrunner")},
-        {value: "overdrive", text: qsTr("Overdrive")},
-        {value: "chrome", text: qsTr("Chrome")},
-        {value: "glitch", text: qsTr("Glitch")}
+        {value: "", text: qsTr("None"), kind: ""},
+        {value: "classic", text: qsTr("Classic"), kind: qsTr("Bells")},
+        {value: "softbell", text: qsTr("Soft bell"), kind: qsTr("Bells")},
+        {value: "crystal", text: qsTr("Crystal"), kind: qsTr("Bells")},
+        {value: "marimba", text: qsTr("Marimba"), kind: qsTr("Bells")},
+        {value: "bowl", text: qsTr("Singing bowl"), kind: qsTr("Bells")},
+        {value: "musicbox", text: qsTr("Music box"), kind: qsTr("Bells")},
+        {value: "windchime", text: qsTr("Wind chimes"), kind: qsTr("Bells")},
+        {value: "pulse", text: qsTr("Pulse"), kind: qsTr("Futuristic")},
+        {value: "holo", text: qsTr("Hologram"), kind: qsTr("Futuristic")},
+        {value: "starship", text: qsTr("Starship"), kind: qsTr("Futuristic")},
+        {value: "quantum", text: qsTr("Quantum"), kind: qsTr("Futuristic")},
+        {value: "neon", text: qsTr("Neon"), kind: qsTr("Cyberpunk")},
+        {value: "netrunner", text: qsTr("Netrunner"), kind: qsTr("Cyberpunk")},
+        {value: "overdrive", text: qsTr("Overdrive"), kind: qsTr("Cyberpunk")},
+        {value: "chrome", text: qsTr("Chrome"), kind: qsTr("Cyberpunk")},
+        {value: "glitch", text: qsTr("Glitch"), kind: qsTr("Cyberpunk")}
     ]
 
     // A notification's sound: picking one saves it and plays it once.
@@ -58,6 +58,11 @@ Kirigami.ScrollablePage {
             elide: Text.ElideRight
         }
         Controls.ComboBox {
+            id: soundPicker
+            // The widest row, name and kind: the popup is as wide as the
+            // box only, which would cut the longer names short.
+            property real widestRow: 0
+            popup.width: Math.max(width, widestRow + popup.leftPadding + popup.rightPadding)
             objectName: soundChoice.option + "Picker"
             implicitContentWidthPolicy: Controls.ComboBox.WidestText
             textRole: "text"
@@ -68,6 +73,33 @@ Kirigami.ScrollablePage {
             // as the first row after a restart.
             currentIndex: count > 0 ? Math.max(0, indexOfValue(soundChoice.current)) : -1
             Accessible.name: qsTr("%1 sound").arg(soundChoice.label)
+            // Each row names its sound, with what kind of sound it is on the right.
+            delegate: Controls.ItemDelegate {
+                id: soundRow
+                required property var modelData
+                required property int index
+                width: ListView.view ? ListView.view.width : implicitWidth
+                highlighted: soundPicker.highlightedIndex === index
+                onImplicitWidthChanged: soundPicker.widestRow = Math.max(soundPicker.widestRow, implicitWidth)
+                Component.onCompleted: soundPicker.widestRow = Math.max(soundPicker.widestRow, implicitWidth)
+                Accessible.name: modelData.kind ? qsTr("%1, %2").arg(modelData.text).arg(modelData.kind)
+                                                : modelData.text
+                contentItem: RowLayout {
+                    spacing: Kirigami.Units.largeSpacing
+                    Controls.Label {
+                        objectName: "soundName"
+                        Layout.fillWidth: true
+                        text: soundRow.modelData.text
+                        elide: Text.ElideRight
+                        font.weight: soundRow.index === soundPicker.currentIndex ? Font.DemiBold : Font.Normal
+                    }
+                    Controls.Label {
+                        text: soundRow.modelData.kind
+                        opacity: 0.55
+                        font.pointSize: Kirigami.Theme.smallFont.pointSize
+                    }
+                }
+            }
             onActivated: {
                 let options = {}
                 options[soundChoice.option] = currentValue
