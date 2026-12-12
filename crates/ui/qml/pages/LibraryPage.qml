@@ -67,9 +67,10 @@ Kirigami.ScrollablePage {
     }
 
     // A poster card in the style of Kronoir's Progress page. The 2:3 artwork
-    // shows in full, with only a faint shade under the last-played badge; a
-    // game without artwork shows its initial and title instead. On hover the
-    // card lifts and the accent outline glows.
+    // shows in full, with only a faint shade at its foot, where the
+    // last-played badge hangs over the edge; a game without artwork shows its
+    // initial and title instead. On hover the card lifts and the accent
+    // outline glows.
     component PosterCard: Controls.AbstractButton {
         id: card
         required property var modelData
@@ -148,7 +149,7 @@ Kirigami.ScrollablePage {
                     GradientStop { position: 1.0; color: Qt.rgba(0.047, 0.051, 0.067, 0.98) }
                 }
             }
-            // Over artwork, only the strip under the badge is shaded.
+            // Over artwork, only the foot is shaded, behind the badge.
             Rectangle {
                 visible: card.hasPoster
                 anchors.left: parent.left
@@ -169,7 +170,7 @@ Kirigami.ScrollablePage {
                 anchors.bottom: parent.bottom
                 anchors.leftMargin: 12
                 anchors.rightMargin: 12
-                anchors.bottomMargin: 42
+                anchors.bottomMargin: 24
                 text: page.gameTitle(card.modelData)
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
@@ -263,12 +264,12 @@ Kirigami.ScrollablePage {
                 id: lastPlayedBadge
                 objectName: "posterLastPlayed"
                 anchors.horizontalCenter: parent.horizontalCenter
-                anchors.bottom: parent.bottom
-                anchors.bottomMargin: 8
-                width: Math.min(parent.width - 16, lastPlayedRow.implicitWidth + 20)
+                // Hangs half below the card, like a chin.
+                y: parent.height - height / 2
+                width: Math.min(parent.width - 24, lastPlayedRow.implicitWidth + 20)
                 height: 24
                 radius: 8
-                color: Qt.alpha(Kirigami.Theme.alternateBackgroundColor, 0.9)
+                color: Qt.alpha(Kirigami.Theme.alternateBackgroundColor, 0.96)
                 border.color: Qt.alpha(Kirigami.Theme.highlightColor, 0.45)
                 HoverHandler { id: lastPlayedHover }
                 Controls.ToolTip.visible: lastPlayedHover.hovered
@@ -550,7 +551,8 @@ Kirigami.ScrollablePage {
             Layout.preferredHeight: Math.ceil(count / columns) * cellHeight
             cellWidth: Math.floor(width / columns)
             // Room under each poster for the last-played badge that sits on its edge.
-            cellHeight: Math.round(cardWidth * page.posterAspectRatio) + gap
+            // Room under each poster for the last-played badge on its edge.
+            cellHeight: Math.round(cardWidth * page.posterAspectRatio) + gap + 14
             interactive: false
             model: page.library
             delegate: Item {
