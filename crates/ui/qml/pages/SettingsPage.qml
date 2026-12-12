@@ -10,6 +10,8 @@ Kirigami.ScrollablePage {
     property string libraryViewMode: "poster"
     property string posterSize: "medium"
     property string windowLayout: "classic"
+    property string librarySort: "title"
+    signal librarySortRequested(string order)
     signal libraryViewModeRequested(string mode)
     signal posterSizeRequested(string size)
     signal windowLayoutRequested(string layout)
@@ -134,12 +136,9 @@ Kirigami.ScrollablePage {
         // what the current layout offers is shown.
         SectionCard {
             objectName: "libraryViewSection"
-            visible: page.windowLayout !== "minimal"
-            heading: page.windowLayout === "classic" ? qsTr("Library view") : qsTr("Posters")
+            heading: qsTr("Library")
             symbol: "view-grid"
-            description: page.windowLayout === "classic"
-                ? qsTr("How games are laid out on the Library page.")
-                : qsTr("How large posters are on the Library page.")
+            description: qsTr("How games are laid out and ordered on the Library page.")
             RowLayout {
                 visible: page.windowLayout === "classic"
                 Layout.fillWidth: true
@@ -162,7 +161,8 @@ Kirigami.ScrollablePage {
                 }
             }
             RowLayout {
-                visible: page.windowLayout === "modern" || page.libraryViewMode === "poster"
+                visible: page.windowLayout === "modern"
+                    || (page.windowLayout === "classic" && page.libraryViewMode === "poster")
                 Layout.fillWidth: true
                 spacing: Kirigami.Units.smallSpacing
                 Controls.Label {
@@ -184,6 +184,30 @@ Kirigami.ScrollablePage {
                         checked: page.posterSize === modelData.value
                         onClicked: page.posterSizeRequested(modelData.value)
                     }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.smallSpacing
+                Controls.Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Sort by")
+                    color: Kirigami.Theme.disabledTextColor
+                }
+                Controls.ComboBox {
+                    objectName: "librarySortPicker"
+                    implicitContentWidthPolicy: Controls.ComboBox.WidestText
+                    textRole: "text"
+                    valueRole: "value"
+                    model: [
+                        {value: "title", text: qsTr("Name")},
+                        {value: "lastPlayed", text: qsTr("Last played")},
+                        {value: "playtime", text: qsTr("Playtime")},
+                        {value: "achievements", text: qsTr("Achievements")}
+                    ]
+                    currentIndex: Math.max(0, indexOfValue(page.librarySort))
+                    Accessible.name: qsTr("Sort the Library by")
+                    onActivated: page.librarySortRequested(currentValue)
                 }
             }
         }

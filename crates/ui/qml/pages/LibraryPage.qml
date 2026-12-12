@@ -11,6 +11,9 @@ Kirigami.ScrollablePage {
     property var library: []
     property string viewMode: "poster"
     property string posterSize: "medium"
+    // "title", "lastPlayed", "playtime" or "achievements".
+    property string sortOrder: "title"
+    readonly property var sortedLibrary: sortGames(library, sortOrder)
     // The narrowest a poster may get; each row's posters stretch to fill it.
     readonly property real posterMinWidth: posterSize === "small" ? 104
         : (posterSize === "large" ? 190 : 140)
@@ -21,6 +24,29 @@ Kirigami.ScrollablePage {
     function parse(value, fallback) {
         try { return value && value.length > 0 ? JSON.parse(value) : fallback }
         catch (error) { return fallback }
+    }
+    // A sorted copy. Ties, and games never played or without achievements,
+    // fall back to the title.
+    function sortGames(games, order) {
+        let byTitle = function(a, b) {
+            return gameTitle(a).localeCompare(gameTitle(b), undefined, {sensitivity: "base"})
+        }
+        let key = function(game) {
+            if (order === "lastPlayed") return Date.parse(game.last_played_at || "") || 0
+            if (order === "playtime") return Number(game.total_playtime_seconds) || 0
+            if (order === "achievements") {
+                let total = Number(game.total_achievements) || 0
+                return total > 0 ? (Number(game.unlocked_achievements) || 0) / total : -1
+            }
+            return 0
+        }
+        return games.slice().sort(function(a, b) {
+            if (order !== "title") {
+                let difference = key(b) - key(a)
+                if (difference !== 0) return difference
+            }
+            return byTitle(a, b)
+        })
     }
     function reloadLibrary() {
         if (client) library = parse(client.library_json, [])
@@ -532,7 +558,7 @@ Kirigami.ScrollablePage {
             Layout.fillWidth: true
             Layout.preferredHeight: contentHeight
             interactive: false
-            model: page.library
+            model: page.sortedLibrary
             spacing: 6
             delegate: MinimalRow {
                 width: minimalList.width
@@ -554,7 +580,7 @@ Kirigami.ScrollablePage {
             // Room under each poster for the last-played badge on its edge.
             cellHeight: Math.round(cardWidth * page.posterAspectRatio) + gap + 14
             interactive: false
-            model: page.library
+            model: page.sortedLibrary
             delegate: Item {
                 id: posterCell
                 required property var modelData
@@ -576,7 +602,7 @@ Kirigami.ScrollablePage {
             cellHeight: 136
             Layout.fillWidth: true
             Layout.preferredHeight: Math.max(cellHeight, Math.ceil(count / columns) * cellHeight)
-            model: page.library
+            model: page.sortedLibrary
             interactive: false
             delegate: Controls.ItemDelegate {
                 id: iconCard

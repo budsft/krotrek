@@ -268,9 +268,10 @@ any edge or corner and remembers its own size; **Default size** restores it.
 Modern and Minimal have no title bar: a drag pill appears in the middle of
 the top edge, and minimize and close buttons near the top-right corner, when
 the pointer comes close. Posters are shown whole at 2:3 and come in small,
-medium, and large; each row's posters stretch to fill the width. These
-choices are kept in `$XDG_CONFIG_HOME/budsft/Krotrek.conf`. The Detail list
-of earlier versions opens as posters.
+medium, and large; each row's posters stretch to fill the width. The Library
+is sorted by name, last played, playtime, or achievement completion, chosen
+in Settings. These choices are kept in `$XDG_CONFIG_HOME/budsft/Krotrek.conf`.
+The Detail list of earlier versions opens as posters.
 
 ## Build from a checkout
 

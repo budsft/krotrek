@@ -34,6 +34,7 @@ Controls.ApplicationWindow {
     property int selectedNavigationIndex: 0
     property alias libraryViewMode: uiPreferences.libraryViewMode
     property alias posterSize: uiPreferences.posterSize
+    property alias librarySort: uiPreferences.sortOrder
     property alias windowLayout: windowPreferences.layout
     // Classic is the original look. Modern has a sidebar in the style of
     // Vaemur, and Minimal is a narrow window like Vaemur's Compact view, with
@@ -55,6 +56,7 @@ Controls.ApplicationWindow {
         category: "Library"
         property string libraryViewMode: "poster"
         property string posterSize: "medium"
+        property string sortOrder: "title"
     }
     Settings {
         id: windowPreferences
@@ -487,6 +489,7 @@ Controls.ApplicationWindow {
                             appWindow: window
                             viewMode: window.effectiveLibraryView
                             posterSize: window.posterSize
+                            sortOrder: window.librarySort
                             onOpenGame: function(profileId) { window.openGame(profileId) }
                         }
                         DiscoveryPage {
@@ -513,6 +516,8 @@ Controls.ApplicationWindow {
                             libraryViewMode: window.libraryViewMode
                             posterSize: window.posterSize
                             windowLayout: window.windowLayout
+                            librarySort: window.librarySort
+                            onLibrarySortRequested: function(order) { window.librarySort = order }
                             onLibraryViewModeRequested: function(mode) { window.libraryViewMode = mode }
                             onPosterSizeRequested: function(size) { window.posterSize = size }
                             onWindowLayoutRequested: function(layout) { window.setWindowLayout(layout) }
@@ -629,6 +634,7 @@ Controls.ApplicationWindow {
         if (["poster", "icon"].indexOf(libraryViewMode) < 0) libraryViewMode = "poster"
         if (["small", "medium", "large"].indexOf(posterSize) < 0) posterSize = "medium"
         if (["classic", "modern", "minimal"].indexOf(windowLayout) < 0) windowLayout = "classic"
+        if (["title", "lastPlayed", "playtime", "achievements"].indexOf(librarySort) < 0) librarySort = "title"
         restoreSize()
         daemonClient.refresh()
     }
