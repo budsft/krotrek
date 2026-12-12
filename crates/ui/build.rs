@@ -17,6 +17,7 @@ fn main() {
             .qml_file("qml/pages/RemoveGameDialog.qml")
             .qml_file("qml/pages/SteamImportDialog.qml")
             .qml_file("qml/pages/ModernSidebar.qml")
+            .qml_file("qml/pages/WindowChrome.qml")
             .qml_file("qml/pages/PageHeader.qml")
             .qml_file("qml/pages/SectionCard.qml")
             .qml_file("qml/pages/StatBlock.qml")

@@ -11,8 +11,8 @@ Controls.ApplicationWindow {
     // The size is restored per layout once the window is created.
     width: 790
     height: 570
-    minimumWidth: 640
-    minimumHeight: 460
+    minimumWidth: windowLayout === "minimal" ? 360 : 640
+    minimumHeight: windowLayout === "minimal" ? 420 : 460
     visible: true
     flags: Qt.Window | Qt.FramelessWindowHint
     color: "transparent"
@@ -35,16 +35,20 @@ Controls.ApplicationWindow {
     property alias libraryViewMode: uiPreferences.libraryViewMode
     property alias posterSize: uiPreferences.posterSize
     property alias windowLayout: windowPreferences.layout
-    // Classic is the original look; Modern has a sidebar in the style of
-    // Vaemur. Both can be resized, and each remembers its own size.
-    readonly property bool modern: windowLayout === "modern"
-    readonly property size classicSize: Qt.size(790, 570)
-    readonly property size modernSize: Qt.size(1080, 720)
+    // Classic is the original look. Modern has a sidebar in the style of
+    // Vaemur, and Minimal is a narrow window like Vaemur's Compact view, with
+    // an icon rail and one row per game. Each remembers its own size.
+    readonly property bool sidebarLayout: windowLayout !== "classic"
+    readonly property var defaultSizes: ({
+        classic: Qt.size(790, 570),
+        modern: Qt.size(1080, 720),
+        minimal: Qt.size(440, 660)
+    })
+    // Minimal always lists rows and Modern always shows posters; Classic
+    // offers posters or icons.
+    readonly property string effectiveLibraryView: windowLayout === "minimal" ? "minimal"
+        : (windowLayout === "modern" ? "poster" : libraryViewMode)
     property bool sizeRestored: false
-    readonly property string pageTitle: {
-        let page = contentStack.children[contentStack.currentIndex]
-        return page && page.title ? page.title : ""
-    }
 
     Settings {
         id: uiPreferences
@@ -60,6 +64,8 @@ Controls.ApplicationWindow {
         property int classicHeight: 570
         property int modernWidth: 1080
         property int modernHeight: 720
+        property int minimalWidth: 440
+        property int minimalHeight: 660
     }
 
     function showPage(index) {
@@ -80,34 +86,25 @@ Controls.ApplicationWindow {
 
     function restoreSize() {
         sizeRestored = false
-        width = Math.max(minimumWidth, modern ? windowPreferences.modernWidth : windowPreferences.classicWidth)
-        height = Math.max(minimumHeight, modern ? windowPreferences.modernHeight : windowPreferences.classicHeight)
+        width = Math.max(minimumWidth, windowPreferences[windowLayout + "Width"])
+        height = Math.max(minimumHeight, windowPreferences[windowLayout + "Height"])
         sizeRestored = true
     }
     function rememberSize() {
         if (!sizeRestored || visibility === Window.Maximized || visibility === Window.FullScreen) return
-        if (modern) {
-            windowPreferences.modernWidth = Math.max(minimumWidth, width)
-            windowPreferences.modernHeight = Math.max(minimumHeight, height)
-        } else {
-            windowPreferences.classicWidth = Math.max(minimumWidth, width)
-            windowPreferences.classicHeight = Math.max(minimumHeight, height)
-        }
+        windowPreferences[windowLayout + "Width"] = Math.max(minimumWidth, width)
+        windowPreferences[windowLayout + "Height"] = Math.max(minimumHeight, height)
     }
     function setWindowLayout(layout) {
         if (layout === windowLayout) return
+        sizeRestored = false
         windowLayout = layout
         restoreSize()
     }
     function resetWindowSize() {
-        let size = modern ? modernSize : classicSize
-        if (modern) {
-            windowPreferences.modernWidth = size.width
-            windowPreferences.modernHeight = size.height
-        } else {
-            windowPreferences.classicWidth = size.width
-            windowPreferences.classicHeight = size.height
-        }
+        let size = defaultSizes[windowLayout]
+        windowPreferences[windowLayout + "Width"] = size.width
+        windowPreferences[windowLayout + "Height"] = size.height
         restoreSize()
     }
     onWidthChanged: rememberSize()
@@ -255,7 +252,7 @@ Controls.ApplicationWindow {
 
             Rectangle {
                 id: titleBar
-                visible: !window.modern
+                visible: !window.sidebarLayout
                 Layout.fillWidth: true
                 Layout.preferredHeight: 44
                 radius: 12
@@ -327,7 +324,7 @@ Controls.ApplicationWindow {
                 spacing: 0
 
                 Rectangle {
-                    visible: !window.modern
+                    visible: !window.sidebarLayout
                     Layout.preferredWidth: 106
                     Layout.fillHeight: true
                     color: Kirigami.Theme.alternateBackgroundColor
@@ -440,7 +437,7 @@ Controls.ApplicationWindow {
                 }
 
                 Rectangle {
-                    visible: !window.modern
+                    visible: !window.sidebarLayout
                     Layout.preferredWidth: 1
                     Layout.fillHeight: true
                     color: Kirigami.Theme.alternateBackgroundColor
@@ -449,81 +446,48 @@ Controls.ApplicationWindow {
                 ModernSidebar {
                     id: modernSidebar
                     objectName: "modernSidebar"
-                    visible: window.modern
+                    visible: window.sidebarLayout
                     Layout.fillHeight: true
                     Layout.preferredWidth: implicitWidth
                     appWindow: window
-                    collapsed: window.width < 820
+                    collapsed: window.windowLayout === "minimal" || window.width < 820
                     selectedIndex: window.selectedNavigationIndex
-                    libraryCount: trackedGamesPage.library.length
-                    gameRunning: trackedGamesPage.library.some(function(game) { return game.running })
-                    libraryViewMode: window.libraryViewMode
-                    posterSize: window.posterSize
-                    statusDot: !daemonClient.connected ? Kirigami.Theme.negativeTextColor
-                        : (daemonClient.paused ? Kirigami.Theme.neutralTextColor : "transparent")
-                    waitingToSync: daemonClient.krollect_configured && daemonClient.auto_sync
-                        ? daemonClient.pending_sessions + daemonClient.pending_achievements
-                            + daemonClient.pending_catalogs
-                        : 0
+                    library: trackedGamesPage.library
+                    connected: daemonClient.connected
+                    paused: daemonClient.paused
+                    processScanning: daemonClient.process_scanning
+                    krollectConfigured: daemonClient.krollect_configured
+                    autoSync: daemonClient.auto_sync
+                    waitingToSync: daemonClient.pending_sessions + daemonClient.pending_achievements
+                        + daemonClient.pending_catalogs
                     onPageRequested: function(index) { window.showPage(index) }
+                    onGameRequested: function(profileId) { window.openGame(profileId) }
                     onServiceMenuRequested: serviceMenu.popup()
-                    onLibraryViewModeRequested: function(mode) { window.libraryViewMode = mode }
-                    onPosterSizeRequested: function(size) { window.posterSize = size }
                 }
 
                 ColumnLayout {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
+                    // Keeps square page corners inside the window's rounded ones.
+                    Layout.rightMargin: window.sidebarLayout ? 4 : 0
+                    Layout.bottomMargin: window.sidebarLayout ? 4 : 0
                     spacing: 0
-
-                    // Modern: the page's name, the window controls, and room to move the window.
-                    Item {
-                        id: modernTopBar
-                        visible: window.modern
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 44
-                        MouseArea {
-                            anchors.fill: parent
-                            acceptedButtons: Qt.LeftButton
-                            onPressed: window.startSystemMove()
-                        }
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: Kirigami.Units.gridUnit * 1.5
-                            spacing: 0
-                            Controls.Label {
-                                Layout.fillWidth: true
-                                text: window.pageTitle
-                                textFormat: Text.PlainText
-                                elide: Text.ElideRight
-                                font.pixelSize: 15
-                                font.weight: Font.DemiBold
-                                color: Kirigami.Theme.textColor
-                            }
-                            MinimizeButton {
-                                Layout.preferredHeight: modernTopBar.height
-                            }
-                            CloseButton {
-                                Layout.preferredHeight: modernTopBar.height
-                            }
-                        }
-                    }
 
                     StackLayout {
                         id: contentStack
                         Layout.fillWidth: true
                         Layout.fillHeight: true
+                        // Room for the hidden drag pill and window buttons.
+                        Layout.topMargin: window.sidebarLayout ? 10 : 0
                         currentIndex: 0
 
                         LibraryPage {
                             id: trackedGamesPage
                             client: daemonClient
                             appWindow: window
-                            viewMode: window.libraryViewMode
+                            viewMode: window.effectiveLibraryView
                             posterSize: window.posterSize
                             onOpenGame: function(profileId) { window.openGame(profileId) }
-                            onViewModeRequested: function(mode) { window.libraryViewMode = mode }
-                            onPosterSizeRequested: function(size) { window.posterSize = size }
                         }
                         DiscoveryPage {
                             id: discoveryPage
@@ -563,30 +527,12 @@ Controls.ApplicationWindow {
                         }
                         DirectoryPage {}
                     }
-
-                    Item {
-                        visible: window.modern
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 30
-                        Rectangle {
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.top: parent.top
-                            height: 1
-                            color: Qt.alpha(Kirigami.Theme.textColor, 0.06)
-                        }
-                        StatusLine {
-                            anchors.fill: parent
-                            anchors.leftMargin: Kirigami.Units.gridUnit * 1.5
-                            anchors.rightMargin: Kirigami.Units.gridUnit * 1.5
-                        }
-                    }
                 }
             }
 
             Rectangle {
                 id: statusBar
-                visible: !window.modern
+                visible: !window.sidebarLayout
                 Layout.fillWidth: true
                 Layout.preferredHeight: 34
                 radius: 12
@@ -606,6 +552,18 @@ Controls.ApplicationWindow {
                 }
             }
         }
+    }
+
+    HoverHandler {
+        id: windowHover
+        target: windowSurface
+    }
+    WindowChrome {
+        anchors.fill: parent
+        z: 50
+        visible: window.sidebarLayout
+        appWindow: window
+        hover: windowHover
     }
 
     // A frameless window has no border to drag, so thin strips along its
@@ -667,10 +625,10 @@ Controls.ApplicationWindow {
     }
 
     Component.onCompleted: {
-        // The Detail list became the Minimal view.
-        if (["poster", "icon", "minimal"].indexOf(libraryViewMode) < 0) libraryViewMode = "minimal"
+        // Earlier versions also had a Detail list.
+        if (["poster", "icon"].indexOf(libraryViewMode) < 0) libraryViewMode = "poster"
         if (["small", "medium", "large"].indexOf(posterSize) < 0) posterSize = "medium"
-        if (["classic", "modern"].indexOf(windowLayout) < 0) windowLayout = "classic"
+        if (["classic", "modern", "minimal"].indexOf(windowLayout) < 0) windowLayout = "classic"
         restoreSize()
         daemonClient.refresh()
     }

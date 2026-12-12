@@ -252,21 +252,25 @@ daemon startup.
 
 ## Window layout and Library views
 
-Settings › **Window layout** switches between **Classic**, the original
-compact window with page tiles on the left (790 × 570 by default), and
-**Modern**, a roomier window (1080 × 720) with a sidebar of named pages in two
-groups, the Library's view and Settings at its foot, and the daemon's state
-along the bottom. Below 820 px wide the sidebar folds into an icon rail. The
-window can be resized from any edge or corner in both layouts; each layout
-remembers its own size, and **Default size** restores it.
+Settings › **Window layout** offers three layouts. Each can be resized from
+any edge or corner and remembers its own size; **Default size** restores it.
 
-The Library has three views, chosen with the buttons above it, in Settings, or
-from the Modern sidebar: **Poster**, artwork with playtime and last played;
-**Icon**, square icons; and **Minimal**, one slim row per game with its icon,
-achievements, last played, and playtime. Posters come in small, medium, and
-large; each row's posters stretch to fill the width. These choices are kept in
-`$XDG_CONFIG_HOME/budsft/Krotrek.conf`. The Detail list of earlier versions
-opens as Minimal.
+- **Classic** (790 × 570) is the original window, with page tiles on the left
+  and the daemon's state along the bottom. Its Library shows posters or
+  square icons.
+- **Modern** (1080 × 720) has a sidebar of named pages in two groups, the
+  three most recently played games, and the daemon's state beside Settings
+  at its foot. Its Library shows posters. Below 820 px wide the sidebar folds
+  into an icon rail.
+- **Minimal** (440 × 660) is a narrow window with the icon rail and one slim
+  row per game: its icon, achievements, last played, and playtime.
+
+Modern and Minimal have no title bar: a drag pill appears in the middle of
+the top edge, and minimize and close buttons near the top-right corner, when
+the pointer comes close. Posters are shown whole at 2:3 and come in small,
+medium, and large; each row's posters stretch to fill the width. These
+choices are kept in `$XDG_CONFIG_HOME/budsft/Krotrek.conf`. The Detail list
+of earlier versions opens as posters.
 
 ## Build from a checkout
 

@@ -16,8 +16,6 @@ Kirigami.ScrollablePage {
         : (posterSize === "large" ? 190 : 140)
     readonly property real posterAspectRatio: 1.5
     signal openGame(string profileId)
-    signal viewModeRequested(string mode)
-    signal posterSizeRequested(string size)
     title: qsTr("Library")
 
     function parse(value, fallback) {
@@ -68,9 +66,10 @@ Kirigami.ScrollablePage {
             : qsTr("Last played %1").arg(Qt.formatDate(played, "MMM d, yyyy"))
     }
 
-    // A poster card in the style of Kronoir's Progress page: a soft shade carries
-    // the title at the bottom; on hover the card lifts, the accent outline glows
-    // and the shade and title fade away so the artwork shows in full.
+    // A poster card in the style of Kronoir's Progress page. The 2:3 artwork
+    // shows in full, with only a faint shade under the last-played badge; a
+    // game without artwork shows its initial and title instead. On hover the
+    // card lifts and the accent outline glows.
     component PosterCard: Controls.AbstractButton {
         id: card
         required property var modelData
@@ -79,8 +78,13 @@ Kirigami.ScrollablePage {
         readonly property string health: modelData.source_health || "waiting"
         readonly property bool broken: health === "unreadable" || health === "parse_error"
         property real glow: lit ? 1 : 0
+        // Rounder corners would eat into small posters.
+        readonly property real corner: Math.round(Math.max(8, Math.min(12, width * 0.07)))
         Behavior on glow { NumberAnimation { duration: 350; easing.type: Easing.OutCubic } }
         height: Math.round(width * page.posterAspectRatio)
+        Controls.ToolTip.visible: hovered && hasPoster
+        Controls.ToolTip.delay: 700
+        Controls.ToolTip.text: page.gameTitle(modelData)
         hoverEnabled: true
         focusPolicy: Qt.StrongFocus
         Accessible.name: qsTr("Open %1").arg(page.gameTitle(modelData))
@@ -101,7 +105,7 @@ Kirigami.ScrollablePage {
 
             Kirigami.ShadowedRectangle {
                 anchors.fill: parent
-                radius: 14
+                radius: card.corner
                 color: Kirigami.Theme.alternateBackgroundColor
                 shadow.size: 10 + 16 * card.glow
                 shadow.yOffset: 4 + 6 * card.glow
@@ -120,22 +124,22 @@ Kirigami.ScrollablePage {
             }
             Kirigami.ShadowedTexture {
                 anchors.fill: parent
-                radius: 14
+                radius: card.corner
                 color: "transparent"
                 visible: card.hasPoster
-                opacity: 0.92 + 0.08 * card.glow
                 source: Image {
                     id: posterImage
                     source: page.artworkUrl(card.modelData.poster_path, card.modelData.artwork_version)
-                    sourceSize.width: 400
+                    // Posters are 600 × 900; a smaller decode is soft on HiDPI screens.
+                    sourceSize.width: 600
                     asynchronous: true
                     visible: false
                 }
             }
             Rectangle {
+                visible: !card.hasPoster
                 anchors.fill: parent
-                radius: 14
-                opacity: 1 - 0.55 * card.glow
+                radius: card.corner
                 gradient: Gradient {
                     GradientStop { position: 0.0; color: "transparent" }
                     GradientStop { position: 0.32; color: Qt.rgba(0.047, 0.051, 0.067, 0.06) }
@@ -144,14 +148,28 @@ Kirigami.ScrollablePage {
                     GradientStop { position: 1.0; color: Qt.rgba(0.047, 0.051, 0.067, 0.98) }
                 }
             }
+            // Over artwork, only the strip under the badge is shaded.
+            Rectangle {
+                visible: card.hasPoster
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: Math.round(parent.height * 0.2)
+                radius: card.corner
+                gradient: Gradient {
+                    GradientStop { position: 0.0; color: "transparent" }
+                    GradientStop { position: 1.0; color: Qt.rgba(0.047, 0.051, 0.067, 0.55) }
+                }
+            }
             Controls.Label {
                 objectName: "posterTitle"
+                visible: !card.hasPoster
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
                 anchors.leftMargin: 12
                 anchors.rightMargin: 12
-                anchors.bottomMargin: 24
+                anchors.bottomMargin: 42
                 text: page.gameTitle(card.modelData)
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
@@ -161,7 +179,6 @@ Kirigami.ScrollablePage {
                 font.pixelSize: Math.max(13, Math.min(17, card.width / 11))
                 font.weight: Font.DemiBold
                 color: Qt.rgba(1, 1, 1, 0.95)
-                opacity: 1 - card.glow
             }
 
             // Top left: a green pulse while the game runs, otherwise a dot when
@@ -235,7 +252,7 @@ Kirigami.ScrollablePage {
             Rectangle {
                 anchors.fill: parent
                 anchors.margins: -1
-                radius: 15
+                radius: card.corner + 1
                 color: "transparent"
                 border.width: 2
                 border.color: Kirigami.Theme.highlightColor
@@ -246,11 +263,12 @@ Kirigami.ScrollablePage {
                 id: lastPlayedBadge
                 objectName: "posterLastPlayed"
                 anchors.horizontalCenter: parent.horizontalCenter
-                y: parent.height - height / 2
-                width: Math.min(parent.width - 24, lastPlayedRow.implicitWidth + 20)
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 8
+                width: Math.min(parent.width - 16, lastPlayedRow.implicitWidth + 20)
                 height: 24
                 radius: 8
-                color: Qt.alpha(Kirigami.Theme.alternateBackgroundColor, 0.96)
+                color: Qt.alpha(Kirigami.Theme.alternateBackgroundColor, 0.9)
                 border.color: Qt.alpha(Kirigami.Theme.highlightColor, 0.45)
                 HoverHandler { id: lastPlayedHover }
                 Controls.ToolTip.visible: lastPlayedHover.hovered
@@ -278,72 +296,6 @@ Kirigami.ScrollablePage {
                         font.weight: Font.DemiBold
                         color: card.modelData.last_played_at
                             ? Kirigami.Theme.textColor : Kirigami.Theme.disabledTextColor
-                    }
-                }
-            }
-        }
-    }
-
-    // A row of small toggle buttons; exactly one is current.
-    component Segmented: Rectangle {
-        id: segmented
-        property var choices: []
-        property string current: ""
-        signal chosen(string value)
-        implicitWidth: segmentRow.implicitWidth + 4
-        implicitHeight: 28
-        radius: 9
-        color: Kirigami.Theme.alternateBackgroundColor
-        border.color: Qt.alpha(Kirigami.Theme.textColor, 0.06)
-        Row {
-            id: segmentRow
-            anchors.centerIn: parent
-            spacing: 2
-            Repeater {
-                model: segmented.choices
-                delegate: Controls.AbstractButton {
-                    id: segment
-                    required property var modelData
-                    readonly property bool selected: segmented.current === modelData.value
-                    width: Math.max(28, segmentLabel.implicitWidth + 16)
-                    height: 24
-                    hoverEnabled: true
-                    focusPolicy: Qt.StrongFocus
-                    Accessible.role: Accessible.RadioButton
-                    Accessible.name: modelData.tip
-                    Accessible.checked: selected
-                    Controls.ToolTip.visible: hovered
-                    Controls.ToolTip.delay: 500
-                    Controls.ToolTip.text: modelData.tip
-                    onClicked: segmented.chosen(modelData.value)
-                    background: Rectangle {
-                        radius: 7
-                        color: segment.selected ? Qt.alpha(Kirigami.Theme.highlightColor, 0.22)
-                            : (segment.hovered ? Qt.alpha(Kirigami.Theme.textColor, 0.07) : "transparent")
-                        border.width: segment.visualFocus ? 1 : 0
-                        border.color: Kirigami.Theme.highlightColor
-                    }
-                    contentItem: Item {
-                        Kirigami.Icon {
-                            anchors.centerIn: parent
-                            visible: !!segment.modelData.iconName
-                            width: 16
-                            height: 16
-                            source: segment.modelData.iconName || ""
-                            isMask: true
-                            color: segment.selected || segment.hovered
-                                ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
-                        }
-                        Controls.Label {
-                            id: segmentLabel
-                            anchors.centerIn: parent
-                            visible: !segment.modelData.iconName
-                            text: segment.modelData.label || ""
-                            font.pixelSize: 11
-                            font.weight: Font.DemiBold
-                            color: segment.selected || segment.hovered
-                                ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
-                        }
                     }
                 }
             }
@@ -379,7 +331,7 @@ Kirigami.ScrollablePage {
         readonly property string health: modelData.source_health || "waiting"
         readonly property bool broken: health === "unreadable" || health === "parse_error"
         readonly property bool lit: hovered || visualFocus
-        implicitHeight: 60
+        implicitHeight: 66
         hoverEnabled: true
         focusPolicy: Qt.StrongFocus
         Accessible.name: qsTr("Open %1").arg(page.gameTitle(modelData))
@@ -401,8 +353,8 @@ Kirigami.ScrollablePage {
             spacing: 12
             Item {
                 Layout.leftMargin: 10
-                Layout.preferredWidth: 40
-                Layout.preferredHeight: 40
+                Layout.preferredWidth: 46
+                Layout.preferredHeight: 46
                 Kirigami.ShadowedRectangle {
                     anchors.fill: parent
                     radius: 9
@@ -496,7 +448,7 @@ Kirigami.ScrollablePage {
                 }
                 Controls.Label {
                     text: page.playtime(row.modelData.total_playtime_seconds)
-                    font.pixelSize: 18
+                    font.pixelSize: 20
                     font.weight: Font.DemiBold
                     color: Number(row.modelData.total_playtime_seconds) >= 60
                         ? Kirigami.Theme.textColor : Kirigami.Theme.disabledTextColor
@@ -565,41 +517,6 @@ Kirigami.ScrollablePage {
             text: page.client ? page.client.error_message : ""
             type: Kirigami.MessageType.Error
         }
-        // The view and, for posters, their size.
-        RowLayout {
-            objectName: "libraryToolbar"
-            Layout.fillWidth: true
-            Layout.bottomMargin: 2
-            spacing: Kirigami.Units.smallSpacing
-            visible: page.library.length > 0
-            Controls.Label {
-                Layout.fillWidth: true
-                text: page.library.length === 1 ? qsTr("1 game") : qsTr("%1 games").arg(page.library.length)
-                font.pixelSize: 12
-                color: Kirigami.Theme.disabledTextColor
-            }
-            Segmented {
-                visible: page.viewMode === "poster"
-                objectName: "posterSizePicker"
-                choices: [
-                    {value: "small", label: qsTr("S"), tip: qsTr("Small posters")},
-                    {value: "medium", label: qsTr("M"), tip: qsTr("Medium posters")},
-                    {value: "large", label: qsTr("L"), tip: qsTr("Large posters")}
-                ]
-                current: page.posterSize
-                onChosen: value => page.posterSizeRequested(value)
-            }
-            Segmented {
-                objectName: "libraryViewPicker"
-                choices: [
-                    {value: "poster", iconName: "view-preview", tip: qsTr("Poster view")},
-                    {value: "icon", iconName: "view-list-icons", tip: qsTr("Icon view")},
-                    {value: "minimal", iconName: "view-list-text", tip: qsTr("Minimal view")}
-                ]
-                current: page.viewMode
-                onChosen: value => page.viewModeRequested(value)
-            }
-        }
         Controls.Label {
             visible: page.library.length === 0
             text: qsTr("No games yet. Add a location in Discovery, then run a manual scan.")
@@ -633,7 +550,7 @@ Kirigami.ScrollablePage {
             Layout.preferredHeight: Math.ceil(count / columns) * cellHeight
             cellWidth: Math.floor(width / columns)
             // Room under each poster for the last-played badge that sits on its edge.
-            cellHeight: Math.round(cardWidth * page.posterAspectRatio) + gap + 14
+            cellHeight: Math.round(cardWidth * page.posterAspectRatio) + gap
             interactive: false
             model: page.library
             delegate: Item {

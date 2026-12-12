@@ -4,25 +4,28 @@ import QtQuick.Controls as Controls
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 
-// The Modern layout's navigation: Krotrek's logo and name, the pages as
-// rows with an icon, a name and an optional badge, and the Library view and
-// Settings at the bottom. When `collapsed` it is an icon-only rail.
+// The sidebar of the Modern and Minimal layouts: Krotrek's logo and name, the
+// pages as rows with an icon, a name and an optional badge, the most
+// recently played games, and the daemon's state beside Settings at the
+// bottom. When `collapsed` it is an icon-only rail.
 Rectangle {
     id: sidebar
     property var appWindow
     property int selectedIndex: 0
     property bool collapsed: false
-    property int libraryCount: 0
-    property bool gameRunning: false
-    property string libraryViewMode: "poster"
-    property string posterSize: "medium"
-    // The Status row's dot; transparent hides it.
-    property color statusDot: "transparent"
+    property var library: []
+    property bool connected: false
+    property bool paused: false
+    property bool processScanning: true
+    property bool krollectConfigured: false
+    property bool autoSync: true
     property int waitingToSync: 0
     signal pageRequested(int index)
+    signal gameRequested(string profileId)
     signal serviceMenuRequested()
-    signal libraryViewModeRequested(string mode)
-    signal posterSizeRequested(string size)
+
+    // Matches the window's rounding, which the sidebar's left corners follow.
+    property real cornerRadius: 11
 
     readonly property var sections: [
         {
@@ -42,13 +45,33 @@ Rectangle {
             ]
         }
     ]
+    // Up to three games, the one playing now first, then most recently played.
+    readonly property var recentGames: library
+        .filter(function(game) { return game.running || !!game.last_played_at })
+        .sort(function(a, b) {
+            if (a.running !== b.running) return a.running ? -1 : 1
+            return Date.parse(b.last_played_at || 0) - Date.parse(a.last_played_at || 0)
+        })
+        .slice(0, 3)
+    readonly property color stateColor: !connected ? Kirigami.Theme.negativeTextColor
+        : (paused ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.positiveTextColor)
+    readonly property string stateText: !connected ? qsTr("Daemon unavailable")
+        : (paused ? qsTr("Daemon paused") : qsTr("Daemon running"))
+    readonly property string stateDetail: {
+        if (!connected || paused) return qsTr("Open Status")
+        let parts = [processScanning ? qsTr("Scanning on") : qsTr("Scanning off")]
+        if (krollectConfigured && autoSync)
+            parts.push(waitingToSync > 0 ? qsTr("%1 to sync").arg(waitingToSync) : qsTr("Synced"))
+        return parts.join(" · ")
+    }
 
-    // Matches the window's rounding, which the sidebar's left corners follow.
-    property real cornerRadius: 11
-
-    implicitWidth: collapsed ? 64 : 206
+    implicitWidth: collapsed ? 64 : 212
     Behavior on implicitWidth { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
     color: "transparent"
+
+    function artworkUrl(path, version) {
+        return path ? "file://" + path + "?v=" + (version || 0) : ""
+    }
 
     // Only the left corners are rounded: the right ones are clipped off.
     Item {
@@ -69,7 +92,7 @@ Rectangle {
         color: Qt.alpha(Kirigami.Theme.textColor, 0.06)
     }
 
-    // A small round icon button, as in the footer.
+    // A small round icon button.
     component RoundButton: Controls.AbstractButton {
         id: roundButton
         property string iconName: ""
@@ -107,15 +130,10 @@ Rectangle {
         id: row
         required property var page
         readonly property bool active: sidebar.selectedIndex === page.pageIndex
-        readonly property string badge: page.pageIndex === 0 && sidebar.libraryCount > 0
-            ? String(sidebar.libraryCount)
-            : (page.pageIndex === 2 && sidebar.waitingToSync > 0 ? String(sidebar.waitingToSync) : "")
-        readonly property bool dot: (page.pageIndex === 4 && sidebar.statusDot.a > 0)
-            || (page.pageIndex === 0 && sidebar.gameRunning)
-        readonly property color dotColor: page.pageIndex === 0
-            ? Kirigami.Theme.positiveTextColor : sidebar.statusDot
+        readonly property string badge: page.pageIndex === 0 && sidebar.library.length > 0
+            ? String(sidebar.library.length) : ""
         Layout.fillWidth: true
-        implicitHeight: 40
+        implicitHeight: 38
         hoverEnabled: true
         focusPolicy: Qt.StrongFocus
         Accessible.role: Accessible.PageTab
@@ -157,7 +175,7 @@ Rectangle {
                 visible: !sidebar.collapsed
                 anchors.left: rowIcon.right
                 anchors.leftMargin: 11
-                anchors.right: badgeItem.visible ? badgeItem.left : (dotItem.visible ? dotItem.left : parent.right)
+                anchors.right: badgeItem.visible ? badgeItem.left : parent.right
                 anchors.rightMargin: 6
                 anchors.verticalCenter: parent.verticalCenter
                 text: row.page.label
@@ -185,21 +203,93 @@ Rectangle {
                     color: row.active ? Kirigami.Theme.textColor : Kirigami.Theme.disabledTextColor
                 }
             }
-            // A running game or the daemon's state; in the corner when collapsed.
-            Rectangle {
-                id: dotItem
-                visible: row.dot
-                width: 8
-                height: 8
-                radius: 4
-                x: sidebar.collapsed ? parent.width / 2 + 7
-                    : (badgeItem.visible ? badgeItem.x - width - 6 : parent.width - width - 8)
-                y: sidebar.collapsed ? 4 : (parent.height - height) / 2
-                color: row.dotColor
-                border.width: sidebar.collapsed ? 1.5 : 0
-                border.color: Kirigami.Theme.alternateBackgroundColor
+        }
+    }
+
+    // A recently played game: its icon and title, green while it runs.
+    component RecentRow: Controls.AbstractButton {
+        id: recent
+        required property var game
+        readonly property string title: game.title || qsTr("Steam %1").arg(game.app_id)
+        Layout.fillWidth: true
+        implicitHeight: 34
+        hoverEnabled: true
+        focusPolicy: Qt.StrongFocus
+        Accessible.name: qsTr("Open %1").arg(title)
+        onClicked: sidebar.gameRequested(game.profile_id)
+        background: Rectangle {
+            radius: 10
+            color: recent.hovered ? Qt.alpha(Kirigami.Theme.textColor, 0.07) : "transparent"
+            border.width: recent.visualFocus ? 1 : 0
+            border.color: Kirigami.Theme.highlightColor
+        }
+        contentItem: RowLayout {
+            spacing: 10
+            Item {
+                Layout.leftMargin: 4
+                Layout.preferredWidth: 24
+                Layout.preferredHeight: 24
+                Kirigami.ShadowedRectangle {
+                    anchors.fill: parent
+                    radius: 6
+                    color: Kirigami.Theme.backgroundColor
+                    Kirigami.ShadowedTexture {
+                        anchors.fill: parent
+                        radius: parent.radius
+                        color: "transparent"
+                        visible: recentIcon.status === Image.Ready
+                        source: Image {
+                            id: recentIcon
+                            source: sidebar.artworkUrl(recent.game.icon_path, recent.game.artwork_version)
+                            sourceSize.width: 72
+                            asynchronous: true
+                            visible: false
+                        }
+                    }
+                    Kirigami.Icon {
+                        anchors.centerIn: parent
+                        width: 14
+                        height: 14
+                        visible: recentIcon.status !== Image.Ready
+                        source: "input-gaming"
+                        isMask: true
+                        color: Kirigami.Theme.disabledTextColor
+                    }
+                }
+                Rectangle {
+                    visible: !!recent.game.running
+                    x: parent.width - 6
+                    y: -3
+                    width: 9
+                    height: 9
+                    radius: 4.5
+                    color: Kirigami.Theme.positiveTextColor
+                    border.width: 1.5
+                    border.color: Kirigami.Theme.alternateBackgroundColor
+                }
+            }
+            Controls.Label {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: recent.title
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                font.pixelSize: 12
+                color: recent.game.running ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.textColor
             }
         }
+    }
+
+    component SectionLabel: Controls.Label {
+        visible: !sidebar.collapsed
+        Layout.leftMargin: 8
+        Layout.topMargin: 14
+        Layout.bottomMargin: 4
+        font.pixelSize: 10
+        font.weight: Font.DemiBold
+        font.letterSpacing: 1.3
+        font.capitalization: Font.AllUppercase
+        color: Kirigami.Theme.disabledTextColor
     }
 
     ColumnLayout {
@@ -266,17 +356,9 @@ Rectangle {
                 required property int index
                 Layout.fillWidth: true
                 spacing: 2
-                Controls.Label {
-                    visible: !sidebar.collapsed
-                    Layout.leftMargin: 8
+                SectionLabel {
                     Layout.topMargin: section.index === 0 ? 4 : 14
-                    Layout.bottomMargin: 4
                     text: section.modelData.title
-                    font.pixelSize: 10
-                    font.weight: Font.DemiBold
-                    font.letterSpacing: 1.3
-                    font.capitalization: Font.AllUppercase
-                    color: Kirigami.Theme.disabledTextColor
                 }
                 Kirigami.Separator {
                     visible: sidebar.collapsed && section.index > 0
@@ -297,6 +379,23 @@ Rectangle {
             }
         }
 
+        ColumnLayout {
+            objectName: "sidebarRecentGames"
+            visible: !sidebar.collapsed && sidebar.recentGames.length > 0
+            Layout.fillWidth: true
+            spacing: 2
+            SectionLabel {
+                text: qsTr("Recent")
+            }
+            Repeater {
+                model: sidebar.recentGames
+                delegate: RecentRow {
+                    required property var modelData
+                    game: modelData
+                }
+            }
+        }
+
         Item { Layout.fillHeight: true }
 
         Rectangle {
@@ -307,59 +406,90 @@ Rectangle {
             Layout.preferredHeight: 1
             color: Qt.alpha(Kirigami.Theme.textColor, 0.08)
         }
+
+        // The daemon's state, which opens the Status page, beside Settings.
         GridLayout {
-            Layout.alignment: Qt.AlignHCenter
+            Layout.fillWidth: true
             columns: sidebar.collapsed ? 1 : 2
-            columnSpacing: 10
+            columnSpacing: 4
             rowSpacing: 4
-            RoundButton {
-                id: viewButton
-                objectName: "sidebarViewButton"
-                iconName: sidebar.libraryViewMode === "minimal" ? "view-list-text"
-                    : (sidebar.libraryViewMode === "icon" ? "view-list-icons" : "view-grid")
-                tip: qsTr("Library view")
-                onClicked: viewMenu.popup(viewButton, 0, -viewMenu.implicitHeight - 4)
+
+            Controls.AbstractButton {
+                id: stateButton
+                objectName: "sidebarDaemonState"
+                Layout.fillWidth: !sidebar.collapsed
+                Layout.alignment: Qt.AlignHCenter
+                implicitHeight: 40
+                implicitWidth: sidebar.collapsed ? 34 : 120
+                hoverEnabled: true
+                Accessible.name: sidebar.stateText
+                onClicked: sidebar.pageRequested(4)
+                Controls.ToolTip.visible: sidebar.collapsed && hovered
+                Controls.ToolTip.delay: 300
+                Controls.ToolTip.text: sidebar.stateText + "\n" + sidebar.stateDetail
+                background: Rectangle {
+                    radius: 10
+                    color: stateButton.hovered ? Qt.alpha(Kirigami.Theme.textColor, 0.07) : "transparent"
+                }
+                contentItem: Item {
+                    Rectangle {
+                        id: stateDot
+                        x: sidebar.collapsed ? (parent.width - width) / 2 : 8
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 10
+                        height: 10
+                        radius: 5
+                        color: sidebar.stateColor
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: 18
+                            height: 18
+                            radius: 9
+                            color: "transparent"
+                            border.width: 2
+                            border.color: sidebar.stateColor
+                            opacity: 0
+                            SequentialAnimation on opacity {
+                                running: sidebar.connected && !sidebar.paused && stateButton.visible
+                                loops: Animation.Infinite
+                                NumberAnimation { from: 0.45; to: 0; duration: 1600 }
+                                PauseAnimation { duration: 2400 }
+                            }
+                        }
+                    }
+                    Column {
+                        visible: !sidebar.collapsed
+                        anchors.left: stateDot.right
+                        anchors.leftMargin: 10
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 1
+                        Controls.Label {
+                            width: parent.width
+                            text: sidebar.stateText
+                            elide: Text.ElideRight
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                            color: sidebar.connected && !sidebar.paused
+                                ? Kirigami.Theme.textColor : sidebar.stateColor
+                        }
+                        Controls.Label {
+                            width: parent.width
+                            text: sidebar.stateDetail
+                            elide: Text.ElideRight
+                            font.pixelSize: 10
+                            color: Kirigami.Theme.disabledTextColor
+                        }
+                    }
+                }
             }
             RoundButton {
                 objectName: "sidebarSettingsButton"
+                Layout.alignment: Qt.AlignHCenter
                 iconName: "settings-configure"
                 tip: qsTr("Settings")
                 active: sidebar.selectedIndex === 5
                 onClicked: sidebar.pageRequested(5)
-            }
-        }
-    }
-
-    Controls.Menu {
-        id: viewMenu
-        Repeater {
-            model: [
-                {mode: "poster", label: qsTr("Poster"), iconName: "view-preview"},
-                {mode: "icon", label: qsTr("Icon"), iconName: "view-list-icons"},
-                {mode: "minimal", label: qsTr("Minimal"), iconName: "view-list-text"}
-            ]
-            delegate: Controls.MenuItem {
-                required property var modelData
-                text: modelData.label
-                icon.name: modelData.iconName
-                checkable: true
-                checked: sidebar.libraryViewMode === modelData.mode
-                onTriggered: sidebar.libraryViewModeRequested(modelData.mode)
-            }
-        }
-        Controls.MenuSeparator {}
-        Repeater {
-            model: [
-                {size: "small", label: qsTr("Small posters")},
-                {size: "medium", label: qsTr("Medium posters")},
-                {size: "large", label: qsTr("Large posters")}
-            ]
-            delegate: Controls.MenuItem {
-                required property var modelData
-                text: modelData.label
-                checkable: true
-                checked: sidebar.posterSize === modelData.size
-                onTriggered: sidebar.posterSizeRequested(modelData.size)
             }
         }
     }

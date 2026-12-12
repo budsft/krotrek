@@ -98,14 +98,16 @@ Kirigami.ScrollablePage {
                     onClicked: page.windowSizeResetRequested()
                 }
             ]
-            RowLayout {
+            GridLayout {
                 Layout.fillWidth: true
-                spacing: Kirigami.Units.largeSpacing
+                columns: content.width >= 600 ? 3 : 1
+                columnSpacing: Kirigami.Units.largeSpacing
+                rowSpacing: Kirigami.Units.smallSpacing
                 ViewChoice {
                     objectName: "classicLayoutChoice"
                     text: qsTr("Classic")
                     symbol: "view-split-left-right"
-                    caption: qsTr("The original compact window with tiles on the left")
+                    caption: qsTr("The original window with tiles")
                     selected: page.windowLayout === "classic"
                     onClicked: page.windowLayoutRequested("classic")
                 }
@@ -113,18 +115,33 @@ Kirigami.ScrollablePage {
                     objectName: "modernLayoutChoice"
                     text: qsTr("Modern")
                     symbol: "sidebar-show-symbolic"
-                    caption: qsTr("A roomier window with a sidebar of named pages")
+                    caption: qsTr("A sidebar and posters")
                     selected: page.windowLayout === "modern"
                     onClicked: page.windowLayoutRequested("modern")
+                }
+                ViewChoice {
+                    objectName: "minimalLayoutChoice"
+                    text: qsTr("Minimal")
+                    symbol: "view-list-text"
+                    caption: qsTr("A narrow list of games")
+                    selected: page.windowLayout === "minimal"
+                    onClicked: page.windowLayoutRequested("minimal")
                 }
             }
         }
 
+        // Minimal always lists rows and Modern always shows posters, so only
+        // what the current layout offers is shown.
         SectionCard {
-            heading: qsTr("Library view")
+            objectName: "libraryViewSection"
+            visible: page.windowLayout !== "minimal"
+            heading: page.windowLayout === "classic" ? qsTr("Library view") : qsTr("Posters")
             symbol: "view-grid"
-            description: qsTr("How games are laid out on the Library page.")
+            description: page.windowLayout === "classic"
+                ? qsTr("How games are laid out on the Library page.")
+                : qsTr("How large posters are on the Library page.")
             RowLayout {
+                visible: page.windowLayout === "classic"
                 Layout.fillWidth: true
                 spacing: Kirigami.Units.largeSpacing
                 ViewChoice {
@@ -143,16 +160,9 @@ Kirigami.ScrollablePage {
                     caption: qsTr("Square icons when available")
                     onClicked: page.libraryViewModeRequested(mode)
                 }
-                ViewChoice {
-                    objectName: "minimalViewChoice"
-                    mode: "minimal"
-                    text: qsTr("Minimal")
-                    symbol: "view-list-text"
-                    caption: qsTr("Slim rows with icon and playtime")
-                    onClicked: page.libraryViewModeRequested(mode)
-                }
             }
             RowLayout {
+                visible: page.windowLayout === "modern" || page.libraryViewMode === "poster"
                 Layout.fillWidth: true
                 spacing: Kirigami.Units.smallSpacing
                 Controls.Label {
