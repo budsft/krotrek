@@ -1,3 +1,12 @@
+krotrek (0.2.9) unstable; urgency=medium
+
+  * Keep Krotrek to one window: opening it again from the tray or the menu
+    brings the open window forward.
+  * Quit in the tray menu now closes the window as well as the service.
+  * Add Restart Service to the tray menu.
+
+ -- budsft <budsft@gmail.com>  Sun, 13 Dec 2026 13:45:36 -0700
+
 krotrek (0.2.8) unstable; urgency=medium
 
   * Play notification sounds as notification audio, so the desktop's
