@@ -23,7 +23,7 @@ Item {
         anchors.horizontalCenter: parent.horizontalCenter
         hoverEnabled: true
         cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
-        onPressed: chrome.appWindow.startSystemMove()
+        onPressed: chrome.appWindow.moveWindow()
         Accessible.role: Accessible.Grip
         Accessible.name: qsTr("Move window")
 
