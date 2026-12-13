@@ -159,7 +159,7 @@ Kirigami.ScrollablePage {
                 Layout.fillWidth: true
                 text: choice.caption
                 wrapMode: Text.WordWrap
-                font.pixelSize: 11
+                font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
                 color: Kirigami.Theme.disabledTextColor
             }
         }
@@ -352,7 +352,7 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     text: qsTr("Unlocks found on the first scan or imported from another Krotrek are recorded silently.")
-                    font.pixelSize: 11
+                    font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
                     color: Kirigami.Theme.disabledTextColor
                 }
                 RowLayout {
@@ -369,7 +369,7 @@ Kirigami.ScrollablePage {
                             Layout.fillWidth: true
                             wrapMode: Text.WordWrap
                             text: qsTr("Notify when a tracked game ends, with how long it was played.")
-                            font.pixelSize: 12
+                            font.pointSize: Kirigami.Theme.defaultFont.pointSize
                             color: Kirigami.Theme.disabledTextColor
                         }
                     }
@@ -460,7 +460,7 @@ Kirigami.ScrollablePage {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     text: qsTr("Get a personal key from steamgriddb.com/profile/preferences/api. Use a game's Refresh metadata button to update existing artwork.")
-                    font.pixelSize: 11
+                    font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
                     color: Kirigami.Theme.disabledTextColor
                 }
             }
@@ -470,7 +470,7 @@ Kirigami.ScrollablePage {
             objectName: "appVersionLabel"
             Layout.alignment: Qt.AlignHCenter
             text: qsTr("Krotrek %1").arg(Qt.application.version)
-            font.pixelSize: 11
+            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
             color: Kirigami.Theme.disabledTextColor
         }
     }

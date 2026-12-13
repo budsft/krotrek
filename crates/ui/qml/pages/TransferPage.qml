@@ -421,7 +421,7 @@ Kirigami.Page {
                                         Layout.fillWidth: true
                                         text: page.startedText(row.modelData)
                                         elide: Text.ElideRight
-                                        font.pixelSize: 11
+                                        font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
                                         color: Kirigami.Theme.disabledTextColor
                                     }
                                 }
@@ -429,8 +429,8 @@ Kirigami.Page {
                                     visible: page.badgeText(row.modelData).length > 0
                                     Layout.maximumWidth: 140
                                     implicitWidth: badgeLabel.implicitWidth + 16
-                                    implicitHeight: 20
-                                    radius: 10
+                                    implicitHeight: Math.max(20, badgeLabel.implicitHeight + 6)
+                                    radius: height / 2
                                     color: Qt.alpha(Kirigami.Theme.textColor, 0.07)
                                     Controls.Label {
                                         id: badgeLabel
@@ -439,7 +439,7 @@ Kirigami.Page {
                                         text: page.badgeText(row.modelData)
                                         textFormat: Text.PlainText
                                         elide: Text.ElideRight
-                                        font.pixelSize: 10
+                                        font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.75
                                         color: Kirigami.Theme.disabledTextColor
                                     }
                                 }

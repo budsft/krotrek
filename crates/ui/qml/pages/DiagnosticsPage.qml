@@ -174,7 +174,7 @@ Kirigami.ScrollablePage {
                 spacing: 6
                 Controls.Label {
                     text: qsTr("Daemon status")
-                    font.pixelSize: 10
+                    font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.85
                     font.weight: Font.DemiBold
                     font.letterSpacing: 1.3
                     font.capitalization: Font.AllUppercase
@@ -188,13 +188,13 @@ Kirigami.ScrollablePage {
                     wrapMode: TextEdit.WrapAnywhere
                     text: page.client ? page.client.status_json : ""
                     font.family: "monospace"
-                    font.pixelSize: 11
+                    font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
                     Accessible.name: qsTr("Raw daemon status JSON")
                 }
                 Controls.Label {
                     Layout.topMargin: 6
                     text: qsTr("Discovery")
-                    font.pixelSize: 10
+                    font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.85
                     font.weight: Font.DemiBold
                     font.letterSpacing: 1.3
                     font.capitalization: Font.AllUppercase
@@ -208,7 +208,7 @@ Kirigami.ScrollablePage {
                     wrapMode: TextEdit.WrapAnywhere
                     text: page.client ? page.client.discovery_settings_json : ""
                     font.family: "monospace"
-                    font.pixelSize: 11
+                    font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
                     Accessible.name: qsTr("Discovery settings and scan diagnostics JSON")
                 }
             }

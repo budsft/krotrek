@@ -162,7 +162,7 @@ Controls.Dialog {
                                        dialog.lastPlayed(row.modelData.last_played_at)]
                                     .filter(function(part) { return part.length > 0 }).join(" · ")
                                 elide: Text.ElideRight
-                                font.pixelSize: 11
+                                font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
                                 color: Kirigami.Theme.disabledTextColor
                             }
                         }
@@ -180,7 +180,7 @@ Controls.Dialog {
                                 text: qsTr("Steam %1").arg(dialog.duration(row.modelData.steam_seconds))
                                     + (row.modelData.tracked_seconds > 0
                                         ? qsTr(" · Krotrek %1").arg(dialog.duration(row.modelData.tracked_seconds)) : "")
-                                font.pixelSize: 11
+                                font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
                                 color: Kirigami.Theme.disabledTextColor
                             }
                         }

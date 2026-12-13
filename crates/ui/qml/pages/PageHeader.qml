@@ -37,7 +37,7 @@ GridLayout {
         Controls.Label {
             visible: header.eyebrow.length > 0
             text: header.eyebrow
-            font.pixelSize: 11
+            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.85
             font.weight: Font.DemiBold
             font.letterSpacing: 1.4
             font.capitalization: Font.AllUppercase
@@ -47,7 +47,7 @@ GridLayout {
             Layout.fillWidth: true
             text: header.title
             textFormat: Text.PlainText
-            font.pixelSize: 30
+            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 2.25
             font.weight: Font.Bold
             elide: Text.ElideRight
         }

@@ -19,6 +19,11 @@ Kirigami.ScrollablePage {
     // different whatever the window's width.
     readonly property var posterWidths: ({xsmall: 120, small: 135, medium: 151, large: 170, xlarge: 190})
     readonly property real posterWidth: posterWidths[posterSize] || 151
+    // The badges on a poster grow and shrink with it, from their full size on
+    // an extra large poster down to what stays readable on an extra small one.
+    function posterBadgeScale(cardWidth) {
+        return Math.max(0.65, Math.min(1.2, cardWidth / 190))
+    }
     readonly property real posterAspectRatio: 1.5
     signal openGame(string profileId)
     title: qsTr("Library")
@@ -109,6 +114,7 @@ Kirigami.ScrollablePage {
         property real glow: lit ? 1 : 0
         // Rounder corners would eat into small posters.
         readonly property real corner: Math.round(Math.max(8, Math.min(12, width * 0.07)))
+        readonly property real badgeScale: page.posterBadgeScale(width)
         Behavior on glow { NumberAnimation { duration: 350; easing.type: Easing.OutCubic } }
         height: Math.round(width * page.posterAspectRatio)
         Controls.ToolTip.visible: hovered && hasPoster
@@ -205,7 +211,7 @@ Kirigami.ScrollablePage {
                 maximumLineCount: 3
                 elide: Text.ElideRight
                 lineHeight: 1.05
-                font.pixelSize: Math.max(13, Math.min(17, card.width / 11))
+                font.pointSize: Math.max(Kirigami.Theme.defaultFont.pointSize, Math.min(Kirigami.Theme.defaultFont.pointSize * 1.3, card.width / 14.5))
                 font.weight: Font.DemiBold
                 color: Qt.rgba(1, 1, 1, 0.95)
             }
@@ -216,10 +222,10 @@ Kirigami.ScrollablePage {
                 objectName: "posterStatusDot"
                 anchors.left: parent.left
                 anchors.top: parent.top
-                anchors.margins: 10
-                width: 20
-                height: 20
-                radius: 10
+                anchors.margins: Math.round(10 * card.badgeScale)
+                width: Math.round(20 * card.badgeScale)
+                height: width
+                radius: width / 2
                 visible: card.modelData.running || card.broken || card.health === "missing"
                 color: Qt.rgba(0.07, 0.08, 0.1, 0.85)
                 border.color: Qt.rgba(1, 1, 1, 0.2)
@@ -234,9 +240,9 @@ Kirigami.ScrollablePage {
                                    : qsTr("Achievement file is missing"))
                 Rectangle {
                     anchors.centerIn: parent
-                    width: 14
-                    height: 14
-                    radius: 7
+                    width: Math.round(14 * card.badgeScale)
+                    height: width
+                    radius: width / 2
                     color: parent.dotColor
                     visible: card.modelData.running
                     SequentialAnimation on opacity {
@@ -248,9 +254,9 @@ Kirigami.ScrollablePage {
                 }
                 Rectangle {
                     anchors.centerIn: parent
-                    width: 8
-                    height: 8
-                    radius: 4
+                    width: Math.round(8 * card.badgeScale)
+                    height: width
+                    radius: width / 2
                     color: parent.dotColor
                 }
             }
@@ -259,11 +265,12 @@ Kirigami.ScrollablePage {
                 objectName: "posterPlaytime"
                 anchors.right: parent.right
                 anchors.top: parent.top
-                anchors.margins: 10
+                anchors.margins: Math.round(10 * card.badgeScale)
                 visible: Number(card.modelData.total_playtime_seconds) >= 60
-                width: playtimeText.implicitWidth + 20
-                height: 22
-                radius: 11
+                width: playtimeText.implicitWidth + Math.round(20 * card.badgeScale)
+                height: Math.max(Math.round(22 * card.badgeScale),
+                                 playtimeText.implicitHeight + Math.round(8 * card.badgeScale))
+                radius: height / 2
                 color: Qt.rgba(0.063, 0.153, 0.118, 0.9)
                 border.color: Qt.rgba(0.43, 0.91, 0.72, 0.4)
                 Controls.Label {
@@ -271,9 +278,9 @@ Kirigami.ScrollablePage {
                     anchors.centerIn: parent
                     text: page.playtime(card.modelData.total_playtime_seconds)
                     font.family: "monospace"
-                    font.pixelSize: 10
+                    font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.75 * card.badgeScale
                     font.weight: Font.DemiBold
-                    font.letterSpacing: 1
+                    font.letterSpacing: card.badgeScale
                     color: "#a7f3d0"
                 }
             }
@@ -294,9 +301,10 @@ Kirigami.ScrollablePage {
                 anchors.horizontalCenter: parent.horizontalCenter
                 // Hangs half below the card, like a chin.
                 y: parent.height - height / 2
-                width: Math.min(parent.width - 24, lastPlayedRow.implicitWidth + 20)
-                height: 24
-                radius: 8
+                width: Math.min(parent.width - 24, lastPlayedRow.implicitWidth + Math.round(20 * card.badgeScale))
+                height: Math.max(Math.round(24 * card.badgeScale),
+                                 lastPlayedRow.implicitHeight + Math.round(8 * card.badgeScale))
+                radius: Math.round(8 * card.badgeScale)
                 color: Qt.alpha(Kirigami.Theme.alternateBackgroundColor, 0.96)
                 border.color: Qt.alpha(Kirigami.Theme.highlightColor, 0.45)
                 HoverHandler { id: lastPlayedHover }
@@ -306,12 +314,12 @@ Kirigami.ScrollablePage {
                 RowLayout {
                     id: lastPlayedRow
                     anchors.centerIn: parent
-                    width: Math.min(implicitWidth, lastPlayedBadge.width - 20)
-                    spacing: 5
+                    width: Math.min(implicitWidth, lastPlayedBadge.width - Math.round(20 * card.badgeScale))
+                    spacing: Math.round(5 * card.badgeScale)
                     Kirigami.Icon {
                         source: "media-playback-start"
-                        Layout.preferredWidth: 11
-                        Layout.preferredHeight: 11
+                        Layout.preferredWidth: Math.round(11 * card.badgeScale)
+                        Layout.preferredHeight: Math.round(11 * card.badgeScale)
                         color: Kirigami.Theme.highlightColor
                         isMask: true
                     }
@@ -321,7 +329,7 @@ Kirigami.ScrollablePage {
                         text: page.lastPlayed(card.modelData.last_played_at)
                         elide: Text.ElideRight
                         font.family: "monospace"
-                        font.pixelSize: 10
+                        font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.75 * card.badgeScale
                         font.weight: Font.DemiBold
                         color: card.modelData.last_played_at
                             ? Kirigami.Theme.textColor : Kirigami.Theme.disabledTextColor
@@ -347,7 +355,7 @@ Kirigami.ScrollablePage {
         }
         Controls.Label {
             text: fact.text
-            font.pixelSize: 11
+            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
             color: fact.tint
         }
     }
@@ -440,7 +448,7 @@ Kirigami.ScrollablePage {
                     text: page.gameTitle(row.modelData)
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
-                    font.pixelSize: 14
+                    font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.05
                     font.weight: Font.DemiBold
                 }
                 RowLayout {
@@ -477,7 +485,7 @@ Kirigami.ScrollablePage {
                 }
                 Controls.Label {
                     text: page.playtime(row.modelData.total_playtime_seconds)
-                    font.pixelSize: 20
+                    font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.5
                     font.weight: Font.DemiBold
                     color: Number(row.modelData.total_playtime_seconds) >= 60
                         ? Kirigami.Theme.textColor : Kirigami.Theme.disabledTextColor
@@ -581,7 +589,8 @@ Kirigami.ScrollablePage {
             cellWidth: cardWidth + gap
             // Room under each poster for the last-played badge that sits on its edge.
             // Room under each poster for the last-played badge on its edge.
-            cellHeight: Math.round(cardWidth * page.posterAspectRatio) + gap + 14
+            cellHeight: Math.round(cardWidth * page.posterAspectRatio) + gap
+                + Math.round(14 * page.posterBadgeScale(cardWidth))
             interactive: false
             model: page.sortedLibrary
             delegate: Item {
@@ -668,7 +677,7 @@ Kirigami.ScrollablePage {
                         Layout.fillWidth: true
                         horizontalAlignment: Text.AlignHCenter
                         text: page.playtime(iconCard.modelData.total_playtime_seconds)
-                        font.pixelSize: 11
+                        font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.8
                         color: Kirigami.Theme.disabledTextColor
                     }
                 }
