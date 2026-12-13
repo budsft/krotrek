@@ -58,7 +58,7 @@ Rectangle {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     text: card.heading
-                    font.pixelSize: 15
+                    font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.15
                     font.weight: Font.DemiBold
                     elide: Text.ElideRight
                 }
@@ -74,7 +74,7 @@ Rectangle {
                 visible: card.description.length > 0
                 text: card.description
                 wrapMode: Text.WordWrap
-                font.pixelSize: 12
+                font.pointSize: Kirigami.Theme.defaultFont.pointSize
                 color: Kirigami.Theme.disabledTextColor
             }
         }

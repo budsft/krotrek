@@ -16,7 +16,7 @@ ColumnLayout {
     spacing: small ? 0 : 2
     Controls.Label {
         text: stat.label
-        font.pixelSize: 10
+        font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.85
         font.weight: Font.DemiBold
         font.letterSpacing: 1.3
         font.capitalization: Font.AllUppercase
@@ -31,7 +31,7 @@ ColumnLayout {
         Controls.Label {
             text: stat.value
             textFormat: Text.PlainText
-            font.pixelSize: stat.small ? 17 : 22
+            font.pointSize: Kirigami.Theme.defaultFont.pointSize * (stat.small ? 1.3 : 1.65)
             font.weight: Font.DemiBold
             color: stat.muted ? Kirigami.Theme.disabledTextColor : stat.valueColor
         }
@@ -39,7 +39,7 @@ ColumnLayout {
             visible: stat.suffix.length > 0
             Layout.alignment: Qt.AlignBaseline
             text: stat.suffix
-            font.pixelSize: 12
+            font.pointSize: Kirigami.Theme.defaultFont.pointSize
             color: Kirigami.Theme.disabledTextColor
         }
     }

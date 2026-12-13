@@ -81,7 +81,7 @@ Kirigami.ScrollablePage {
                             selectByMouse: true
                             wrapMode: TextEdit.WrapAnywhere
                             font.family: "monospace"
-                            font.pixelSize: 11
+                            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
                             color: Kirigami.Theme.disabledTextColor
                             padding: 10
                             background: Rectangle {

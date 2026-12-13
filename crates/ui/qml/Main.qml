@@ -307,7 +307,7 @@ Controls.ApplicationWindow {
                     Controls.Label {
                         text: qsTr("Krotrek")
                         font.bold: true
-                        font.pixelSize: 16
+                        font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.2
                         color: Kirigami.Theme.textColor
                     }
                     Item { Layout.fillWidth: true }
@@ -383,7 +383,7 @@ Controls.ApplicationWindow {
                                         Layout.preferredHeight: 19
                                         horizontalAlignment: Text.AlignHCenter
                                         verticalAlignment: Text.AlignVCenter
-                                        font.pixelSize: 13
+                                        font.pointSize: Kirigami.Theme.defaultFont.pointSize
                                         color: Kirigami.Theme.textColor
                                     }
                                 }
@@ -430,7 +430,7 @@ Controls.ApplicationWindow {
                                     Layout.preferredHeight: 19
                                     horizontalAlignment: Text.AlignHCenter
                                     verticalAlignment: Text.AlignVCenter
-                                    font.pixelSize: 13
+                                    font.pointSize: Kirigami.Theme.defaultFont.pointSize
                                     color: Kirigami.Theme.textColor
                                 }
                             }

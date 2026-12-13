@@ -304,14 +304,14 @@ Kirigami.ScrollablePage {
                     color: Qt.rgba(0.13, 0.48, 0.95, 0.22)
                     border.color: "#3b82f6"
                     implicitWidth: headerLabelBadgeText.implicitWidth + 14
-                    implicitHeight: 22
+                    implicitHeight: Math.max(22, headerLabelBadgeText.implicitHeight + 8)
                     Layout.alignment: Qt.AlignVCenter
                     Text {
                         id: headerLabelBadgeText
                         anchors.centerIn: parent
                         text: qsTr("LABEL")
                         color: "#7eb4ff"
-                        font.pixelSize: 10
+                        font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.75
                         font.bold: true
                     }
                 }
@@ -653,14 +653,14 @@ Kirigami.ScrollablePage {
                         color: Qt.rgba(0.10, 0.56, 0.28, 0.22)
                         border.color: "#35a66a"
                         implicitWidth: detailsDirBadgeText.implicitWidth + 14
-                        implicitHeight: 22
+                        implicitHeight: Math.max(22, detailsDirBadgeText.implicitHeight + 8)
                         Layout.alignment: Qt.AlignVCenter
                         Text {
                             id: detailsDirBadgeText
                             anchors.centerIn: parent
                             text: qsTr("DIR")
                             color: "#76d69b"
-                            font.pixelSize: 10
+                            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.75
                             font.bold: true
                         }
                     }
@@ -824,13 +824,13 @@ Kirigami.ScrollablePage {
             actions: [
                 Controls.Label {
                     text: qsTr("Auto scan every")
-                    font.pixelSize: 12
+                    font.pointSize: Kirigami.Theme.defaultFont.pointSize
                     color: Kirigami.Theme.disabledTextColor
                 },
                 Controls.Label {
                     objectName: "currentScanIntervalLabel"
                     text: qsTr("%1 seconds").arg(page.settings.auto_scan_interval_seconds || 60)
-                    font.pixelSize: 12
+                    font.pointSize: Kirigami.Theme.defaultFont.pointSize
                     font.weight: Font.DemiBold
                 },
                 Controls.ToolButton {
@@ -920,7 +920,7 @@ Kirigami.ScrollablePage {
                                     Layout.minimumWidth: 0
                                     text: locationCard.modelData.label || qsTr("Unlabeled location")
                                     textFormat: Text.PlainText
-                                    font.pixelSize: 15
+                                    font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.15
                                     font.weight: Font.DemiBold
                                     elide: Text.ElideRight
                                 }
@@ -944,7 +944,7 @@ Kirigami.ScrollablePage {
                                     text: locationCard.modelData.path
                                     elide: Text.ElideMiddle
                                     font.family: "monospace"
-                                    font.pixelSize: 11
+                                    font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
                                     color: Kirigami.Theme.disabledTextColor
                                 }
                                 Controls.ToolButton {
@@ -967,7 +967,7 @@ Kirigami.ScrollablePage {
                                     Layout.fillWidth: true
                                     Layout.minimumWidth: 0
                                     elide: Text.ElideRight
-                                    font.pixelSize: 12
+                                    font.pointSize: Kirigami.Theme.defaultFont.pointSize
                                     color: Kirigami.Theme.disabledTextColor
                                     text: {
                                         var tick = page.relativeTimeTick
@@ -979,7 +979,7 @@ Kirigami.ScrollablePage {
                                 }
                                 Controls.Label {
                                     text: qsTr("Auto")
-                                    font.pixelSize: 12
+                                    font.pointSize: Kirigami.Theme.defaultFont.pointSize
                                     color: locationCard.auto ? Kirigami.Theme.textColor : Kirigami.Theme.disabledTextColor
                                 }
                                 Controls.Switch {
@@ -1126,7 +1126,7 @@ Kirigami.ScrollablePage {
                     spacing: 0
                     Controls.Label {
                         text: qsTr("Interval")
-                        font.pixelSize: 10
+                        font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.85
                         font.weight: Font.DemiBold
                         font.letterSpacing: 1.3
                         font.capitalization: Font.AllUppercase
@@ -1137,7 +1137,7 @@ Kirigami.ScrollablePage {
                         Controls.Label {
                             objectName: "currentProcessScanIntervalLabel"
                             text: qsTr("%1 seconds").arg(page.processScanInterval)
-                            font.pixelSize: 17
+                            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.3
                             font.weight: Font.DemiBold
                         }
                         Controls.ToolButton {
@@ -1169,7 +1169,7 @@ Kirigami.ScrollablePage {
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
                         text: qsTr("Tracks games started by Steam by their AppID, without binding an executable, and adds them to the Library when they are not there yet.")
-                        font.pixelSize: 12
+                        font.pointSize: Kirigami.Theme.defaultFont.pointSize
                         color: Kirigami.Theme.disabledTextColor
                     }
                 }

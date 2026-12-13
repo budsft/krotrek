@@ -11,7 +11,7 @@ Rectangle {
     property color tone: Kirigami.Theme.disabledTextColor
     property string tip: ""
     implicitWidth: pillRow.implicitWidth + 22
-    implicitHeight: 26
+    implicitHeight: Math.max(26, pillRow.implicitHeight + 10)
     radius: height / 2
     color: Qt.alpha(tone, 0.12)
     border.color: Qt.alpha(tone, 0.4)
@@ -32,7 +32,7 @@ Rectangle {
         Controls.Label {
             text: pill.text
             textFormat: Text.PlainText
-            font.pixelSize: 12
+            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
             font.weight: Font.DemiBold
             color: pill.tone
         }
