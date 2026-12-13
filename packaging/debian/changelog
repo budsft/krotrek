@@ -1,3 +1,18 @@
+krotrek (0.2.7) unstable; urgency=medium
+
+  * Remember the window size for each screen setup and fit first-run sizes
+    to the screen, so the window is no longer too small or too large at
+    other display scales.
+  * Size text from the system font, so a larger font in System Settings
+    makes Krotrek's text larger too. Poster badges grow and shrink with
+    the poster.
+  * Add an Interface size setting (80% to 120%). Krotrek now opens 25%
+    larger than before; 80% gives the previous size.
+  * Offer five poster sizes, from Extra small to Extra large. Posters keep
+    their chosen width instead of stretching to fill each row.
+
+ -- budsft <budsft@gmail.com>  Sat, 12 Dec 2026 23:10:08 -0700
+
 krotrek (0.2.6) unstable; urgency=medium
 
   * Keep showing the chosen notification sounds and Library sort in Settings
