@@ -1,3 +1,10 @@
+krotrek (0.2.10) unstable; urgency=medium
+
+  * Download achievement icons from Steam's current image host, so newer
+    games such as Path of Exile 2 show their icons.
+
+ -- budsft <budsft@gmail.com>  Sun, 13 Dec 2026 14:49:08 -0700
+
 krotrek (0.2.9) unstable; urgency=medium
 
   * Keep Krotrek to one window: opening it again from the tray or the menu
