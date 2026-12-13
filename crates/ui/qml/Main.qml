@@ -8,11 +8,11 @@ import io.github.budsft.krotrek 1.0
 Controls.ApplicationWindow {
     id: window
 
-    // The size is restored per layout once the window is created.
+    // The size is restored per layout and screen once the window is created.
     width: 790
     height: 570
-    minimumWidth: windowLayout === "minimal" ? 360 : 640
-    minimumHeight: windowLayout === "minimal" ? 420 : 460
+    minimumWidth: fitScreen(windowLayout === "minimal" ? 360 : 640, Screen.width)
+    minimumHeight: fitScreen(windowLayout === "minimal" ? 420 : 460, Screen.height)
     visible: true
     flags: Qt.Window | Qt.FramelessWindowHint
     color: "transparent"
@@ -40,11 +40,18 @@ Controls.ApplicationWindow {
     // Vaemur, and Minimal is a narrow window like Vaemur's Compact view, with
     // an icon rail and one row per game. Each remembers its own size.
     readonly property bool sidebarLayout: windowLayout !== "classic"
-    readonly property var defaultSizes: ({
-        classic: Qt.size(790, 570),
-        modern: Qt.size(1080, 720),
-        minimal: Qt.size(440, 660)
+    // First-run sizes in grid units, so they follow the user's font size.
+    readonly property var designSizes: ({
+        classic: [44, 31.5],
+        modern: [60, 40],
+        minimal: [24.5, 36.5]
     })
+    // Screen sizes are logical, so a display's scale changes them too. Each
+    // screen setup remembers its own window size, as KDE applications do.
+    readonly property string screenKey: Screen.width + "x" + Screen.height
+    // The compositor may place the window on another screen after it opens.
+    // Once the user moves it themselves, its size is left alone.
+    property bool movedByUser: false
     // Minimal always lists rows and Modern always shows posters; Classic
     // offers posters or icons.
     readonly property string effectiveLibraryView: windowLayout === "minimal" ? "minimal"
@@ -62,12 +69,6 @@ Controls.ApplicationWindow {
         id: windowPreferences
         category: "Window"
         property string layout: "classic"
-        property int classicWidth: 790
-        property int classicHeight: 570
-        property int modernWidth: 1080
-        property int modernHeight: 720
-        property int minimalWidth: 440
-        property int minimalHeight: 660
         property int interfaceSize: 100
     }
     // Read once: the startup code applies the stored size before the window opens.
@@ -89,16 +90,38 @@ Controls.ApplicationWindow {
         selectedNavigationIndex = 0
     }
 
+    // Leave room for panels. The screen size is 0 until Qt knows the screen.
+    function fitScreen(length, screenLength) {
+        return screenLength > 0 ? Math.min(length, Math.round(screenLength * 0.85)) : length
+    }
+    function defaultSize(layout) {
+        let units = designSizes[layout]
+        return Qt.size(fitScreen(Math.round(units[0] * Kirigami.Units.gridUnit), Screen.width),
+                       fitScreen(Math.round(units[1] * Kirigami.Units.gridUnit), Screen.height))
+    }
+    function sizeKey(axis) {
+        return windowLayout + axis + "_" + screenKey
+    }
+    function restoredLength(axis, defaultLength, screenLength) {
+        // Earlier versions kept one size per layout for every screen.
+        let earlier = Number(windowPreferences.value(windowLayout + axis, defaultLength))
+        return Number(windowPreferences.value(sizeKey(axis), fitScreen(earlier, screenLength)))
+    }
     function restoreSize() {
         sizeRestored = false
-        width = Math.max(minimumWidth, windowPreferences[windowLayout + "Width"])
-        height = Math.max(minimumHeight, windowPreferences[windowLayout + "Height"])
+        let size = defaultSize(windowLayout)
+        width = Math.max(minimumWidth, restoredLength("Width", size.width, Screen.width))
+        height = Math.max(minimumHeight, restoredLength("Height", size.height, Screen.height))
         sizeRestored = true
     }
     function rememberSize() {
         if (!sizeRestored || visibility === Window.Maximized || visibility === Window.FullScreen) return
-        windowPreferences[windowLayout + "Width"] = Math.max(minimumWidth, width)
-        windowPreferences[windowLayout + "Height"] = Math.max(minimumHeight, height)
+        windowPreferences.setValue(sizeKey("Width"), Math.max(minimumWidth, width))
+        windowPreferences.setValue(sizeKey("Height"), Math.max(minimumHeight, height))
+    }
+    function moveWindow() {
+        movedByUser = true
+        startSystemMove()
     }
     function setWindowLayout(layout) {
         if (layout === windowLayout) return
@@ -107,11 +130,12 @@ Controls.ApplicationWindow {
         restoreSize()
     }
     function resetWindowSize() {
-        let size = defaultSizes[windowLayout]
-        windowPreferences[windowLayout + "Width"] = size.width
-        windowPreferences[windowLayout + "Height"] = size.height
+        let size = defaultSize(windowLayout)
+        windowPreferences.setValue(sizeKey("Width"), size.width)
+        windowPreferences.setValue(sizeKey("Height"), size.height)
         restoreSize()
     }
+    onScreenKeyChanged: if (sizeRestored && !movedByUser) restoreSize()
     onWidthChanged: rememberSize()
     onHeightChanged: rememberSize()
 
@@ -273,7 +297,7 @@ Controls.ApplicationWindow {
                 MouseArea {
                     anchors.fill: parent
                     acceptedButtons: Qt.LeftButton
-                    onPressed: window.startSystemMove()
+                    onPressed: window.moveWindow()
                 }
 
                 RowLayout {
@@ -310,7 +334,7 @@ Controls.ApplicationWindow {
                     Controls.Label {
                         text: qsTr("Krotrek")
                         font.bold: true
-                        font.pixelSize: 16
+                        font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.2
                         color: Kirigami.Theme.textColor
                     }
                     Item { Layout.fillWidth: true }
@@ -386,7 +410,7 @@ Controls.ApplicationWindow {
                                         Layout.preferredHeight: 19
                                         horizontalAlignment: Text.AlignHCenter
                                         verticalAlignment: Text.AlignVCenter
-                                        font.pixelSize: 13
+                                        font.pointSize: Kirigami.Theme.defaultFont.pointSize
                                         color: Kirigami.Theme.textColor
                                     }
                                 }
@@ -433,7 +457,7 @@ Controls.ApplicationWindow {
                                     Layout.preferredHeight: 19
                                     horizontalAlignment: Text.AlignHCenter
                                     verticalAlignment: Text.AlignVCenter
-                                    font.pixelSize: 13
+                                    font.pointSize: Kirigami.Theme.defaultFont.pointSize
                                     color: Kirigami.Theme.textColor
                                 }
                             }

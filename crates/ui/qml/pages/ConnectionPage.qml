@@ -125,7 +125,7 @@ Kirigami.ScrollablePage {
     }
 
     component FieldCaption: Controls.Label {
-        font.pixelSize: 10
+        font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.85
         font.weight: Font.DemiBold
         font.letterSpacing: 1.3
         font.capitalization: Font.AllUppercase
