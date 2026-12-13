@@ -59,6 +59,7 @@ const ALLOWED_HOSTS: &[&str] = &[
     "steamcommunity.com",
     "cdn.cloudflare.steamstatic.com",
     "steamcdn-a.akamaihd.net",
+    "shared.steamstatic.com",
     "shared.akamai.steamstatic.com",
     "steamuserimages-a.akamaihd.net",
     "images.steamusercontent.com",
@@ -1155,9 +1156,10 @@ fn community_url(app_id: &str, language: &str) -> Result<Url, CatalogError> {
     Ok(url)
 }
 
-/// Return stable image URLs for a Steam icon hash.  The first URL uses
-/// Steam's current Cloudflare CDN; the following variants keep older games
-/// usable when one CDN edge is unavailable.
+/// Return stable image URLs for a Steam icon hash.  Steam serves every
+/// game's achievement icons from `community_assets`, while the older
+/// `steamcommunity/public` path lacks those of newer games (Path of Exile 2,
+/// for one); it stays last for when the current CDN is unavailable.
 pub fn steam_icon_urls(app_id: &str, icon_identifier: &str) -> Vec<Url> {
     if canonical_steam_app_id(app_id).is_err() || !is_icon_identifier(icon_identifier) {
         return Vec::new();
@@ -1168,9 +1170,9 @@ pub fn steam_icon_urls(app_id: &str, icon_identifier: &str) -> Vec<Url> {
         format!("{icon_identifier}.jpg")
     };
     [
+        "https://shared.steamstatic.com/community_assets/images/apps/",
+        "https://shared.akamai.steamstatic.com/community_assets/images/apps/",
         "https://cdn.cloudflare.steamstatic.com/steamcommunity/public/images/apps/",
-        "https://shared.akamai.steamstatic.com/steamcommunity/public/images/apps/",
-        "https://steamcdn-a.akamaihd.net/steamcommunity/public/images/apps/",
     ]
     .iter()
     .filter_map(|prefix| Url::parse(&format!("{prefix}{app_id}/{filename}")).ok())
@@ -2731,7 +2733,7 @@ mod tests {
         assert!(icon.local_path.is_none());
         assert_eq!(
             icon.source_url.as_ref().unwrap().as_str(),
-            "https://cdn.cloudflare.steamstatic.com/steamcommunity/public/images/apps/480/\
+            "https://shared.steamstatic.com/community_assets/images/apps/480/\
              0123456789abcdef0123456789abcdef01234567.jpg"
         );
         assert!(first.locked_asset.is_some());
