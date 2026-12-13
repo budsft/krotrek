@@ -57,6 +57,9 @@ Controls.ApplicationWindow {
         property string libraryViewMode: "poster"
         property string posterSize: "medium"
         property string sortOrder: "title"
+        // Earlier versions had three poster sizes, whose ends are now
+        // Extra small and Extra large.
+        property bool fivePosterSizes: false
     }
     Settings {
         id: windowPreferences
@@ -632,7 +635,12 @@ Controls.ApplicationWindow {
     Component.onCompleted: {
         // Earlier versions also had a Detail list.
         if (["poster", "icon"].indexOf(libraryViewMode) < 0) libraryViewMode = "poster"
-        if (["small", "medium", "large"].indexOf(posterSize) < 0) posterSize = "medium"
+        if (!uiPreferences.fivePosterSizes) {
+            if (posterSize === "small") posterSize = "xsmall"
+            else if (posterSize === "large") posterSize = "xlarge"
+            uiPreferences.fivePosterSizes = true
+        }
+        if (["xsmall", "small", "medium", "large", "xlarge"].indexOf(posterSize) < 0) posterSize = "medium"
         if (["classic", "modern", "minimal"].indexOf(windowLayout) < 0) windowLayout = "classic"
         if (["title", "lastPlayed", "playtime", "achievements"].indexOf(librarySort) < 0) librarySort = "title"
         restoreSize()
