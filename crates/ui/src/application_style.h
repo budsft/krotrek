@@ -1,8 +1,11 @@
 #pragma once
 
+#include <algorithm>
 #include <memory>
 
 #include <QtCore/QByteArray>
+#include <QtCore/QProcess>
+#include <QtCore/QSettings>
 #include <QtCore/QVector>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QIcon>
@@ -12,6 +15,51 @@
 
 #include "cxx-qt-lib/qcoreapplication.h"
 
+// Krotrek's own interface size, on top of the display's scale and the user's
+// font size.  Qt reads QT_SCALE_FACTOR only when the application starts.
+// Krotrek is designed to be seen a little larger than Qt draws it: its 100%
+// is this factor, and the setting shrinks or enlarges the window from there.
+constexpr double base_interface_scale = 1.25;
+
+inline bool &interface_scale_set_by_krotrek()
+{
+    static bool set = false;
+    return set;
+}
+
+inline void apply_interface_scale()
+{
+    // A scale factor the user set in the environment wins.
+    if (qEnvironmentVariableIsSet("QT_SCALE_FACTOR")) {
+        return;
+    }
+    const QSettings settings(QStringLiteral("budsft"), QStringLiteral("Krotrek"));
+    const int percent =
+        std::clamp(settings.value(QStringLiteral("Window/interfaceSize"), 100).toInt(), 80, 120);
+    const double scale = base_interface_scale * percent / 100.0;
+    if (!qFuzzyCompare(scale, 1.0)) {
+        qputenv("QT_SCALE_FACTOR", QByteArray::number(scale));
+        interface_scale_set_by_krotrek() = true;
+    }
+}
+
+// Opens a new window with the same arguments, so that a changed interface
+// size applies, and closes this one.
+inline void restart_application()
+{
+    QProcess process;
+    process.setProgram(QCoreApplication::applicationFilePath());
+    process.setArguments(QCoreApplication::arguments().mid(1));
+    if (interface_scale_set_by_krotrek()) {
+        auto environment = QProcessEnvironment::systemEnvironment();
+        environment.remove(QStringLiteral("QT_SCALE_FACTOR"));
+        process.setProcessEnvironment(environment);
+    }
+    if (process.startDetached()) {
+        QCoreApplication::quit();
+    }
+}
+
 // A QApplication rather than a QGuiApplication: the desktop's platform theme
 // (KDE's) offers its native file and folder dialogs only to widget
 // applications, otherwise Qt Quick Dialogs fall back to their own, which
@@ -20,6 +68,7 @@
 inline std::unique_ptr<QGuiApplication>
 new_desktop_application(const QVector<QByteArray> &args)
 {
+    apply_interface_scale();
     auto argsData = new rust::cxxqtlib1::ApplicationArgsData(args);
     auto app = std::make_unique<QApplication>(argsData->size(), argsData->data());
     argsData->setParent(app.get());

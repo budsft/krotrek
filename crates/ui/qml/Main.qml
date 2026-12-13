@@ -68,7 +68,10 @@ Controls.ApplicationWindow {
         property int modernHeight: 720
         property int minimalWidth: 440
         property int minimalHeight: 660
+        property int interfaceSize: 100
     }
+    // Read once: the startup code applies the stored size before the window opens.
+    property int appliedInterfaceSize: 100
 
     function showPage(index) {
         contentStack.currentIndex = index
@@ -522,6 +525,15 @@ Controls.ApplicationWindow {
                             onPosterSizeRequested: function(size) { window.posterSize = size }
                             onWindowLayoutRequested: function(layout) { window.setWindowLayout(layout) }
                             onWindowSizeResetRequested: window.resetWindowSize()
+                            interfaceSize: windowPreferences.interfaceSize
+                            appliedInterfaceSize: window.appliedInterfaceSize
+                            onInterfaceSizeRequested: function(size) { windowPreferences.interfaceSize = size }
+                            onRestartRequested: {
+                                // The new window reads these from disk.
+                                windowPreferences.sync()
+                                uiPreferences.sync()
+                                daemonClient.restart_window()
+                            }
                         }
                         LibraryGameDetailPage {
                             id: libraryGameDetailPage
@@ -635,6 +647,7 @@ Controls.ApplicationWindow {
         if (["small", "medium", "large"].indexOf(posterSize) < 0) posterSize = "medium"
         if (["classic", "modern", "minimal"].indexOf(windowLayout) < 0) windowLayout = "classic"
         if (["title", "lastPlayed", "playtime", "achievements"].indexOf(librarySort) < 0) librarySort = "title"
+        appliedInterfaceSize = windowPreferences.interfaceSize
         restoreSize()
         daemonClient.refresh()
     }

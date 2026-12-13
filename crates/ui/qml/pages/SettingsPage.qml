@@ -11,11 +11,16 @@ Kirigami.ScrollablePage {
     property string posterSize: "medium"
     property string windowLayout: "classic"
     property string librarySort: "title"
+    property int interfaceSize: 100
+    // The size the window opened with. Qt applies a new one on restart.
+    property int appliedInterfaceSize: 100
     signal librarySortRequested(string order)
     signal libraryViewModeRequested(string mode)
     signal posterSizeRequested(string size)
     signal windowLayoutRequested(string layout)
     signal windowSizeResetRequested()
+    signal interfaceSizeRequested(int size)
+    signal restartRequested()
     title: qsTr("Settings")
     leftPadding: Kirigami.Units.gridUnit * 1.5
     rightPadding: Kirigami.Units.gridUnit * 1.5
@@ -225,6 +230,38 @@ Kirigami.ScrollablePage {
                     caption: qsTr("A narrow list of games")
                     selected: page.windowLayout === "minimal"
                     onClicked: page.windowLayoutRequested("minimal")
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.smallSpacing
+                Controls.Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Interface size")
+                    color: Kirigami.Theme.disabledTextColor
+                    wrapMode: Text.Wrap
+                }
+                Controls.Button {
+                    objectName: "restartForInterfaceSizeButton"
+                    visible: page.interfaceSize !== page.appliedInterfaceSize
+                    text: qsTr("Restart to apply")
+                    icon.name: "view-refresh"
+                    flat: true
+                    onClicked: page.restartRequested()
+                }
+                Repeater {
+                    model: [80, 90, 100, 110, 120]
+                    delegate: Controls.Button {
+                        required property int modelData
+                        text: qsTr("%1%").arg(modelData)
+                        checkable: true
+                        autoExclusive: true
+                        checked: page.interfaceSize === modelData
+                        Controls.ToolTip.visible: hovered
+                        Controls.ToolTip.delay: 600
+                        Controls.ToolTip.text: qsTr("Makes everything in Krotrek smaller or larger, on top of the display's scale.")
+                        onClicked: page.interfaceSizeRequested(modelData)
+                    }
                 }
             }
         }
