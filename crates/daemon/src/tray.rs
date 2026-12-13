@@ -2,7 +2,7 @@ use crate::dbus::BUS_NAME;
 use crate::state::DaemonState;
 use anyhow::Result;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::process::Command;
 use tokio::time::{Duration, sleep};
 use tracing::{info, warn};
@@ -18,12 +18,19 @@ const SYSTEMD_DESTINATION: &str = "org.freedesktop.systemd1";
 const SYSTEMD_PATH: &str = "/org/freedesktop/systemd1";
 const SYSTEMD_INTERFACE: &str = "org.freedesktop.systemd1.Manager";
 const DAEMON_UNIT: &str = "krotrekd.service";
+// Owned by the open Krotrek window (crates/ui/src/window_service.rs).
+const WINDOW_BUS_NAME: &str = "io.github.budsft.Krotrek1.Window";
+const WINDOW_PATH: &str = "/io/github/budsft/Krotrek1/Window";
 
 const OPEN_ID: i32 = 1;
 const SEPARATOR_ID: i32 = 2;
 const QUIT_ID: i32 = 3;
+const RESTART_ID: i32 = 4;
+const MENU_IDS: [i32; 4] = [OPEN_ID, SEPARATOR_ID, RESTART_ID, QUIT_ID];
 type MenuProperties = HashMap<String, OwnedVariant>;
 type MenuLayout = (i32, MenuProperties, Vec<OwnedVariant>);
+/// The xdg-activation token the tray host gave for the next click, if any.
+type ActivationToken = Arc<Mutex<Option<String>>>;
 
 fn is_our_tray_item(item: &str, unique_item: Option<&str>) -> bool {
     item == BUS_NAME || item.strip_prefix(BUS_NAME) == Some(TRAY_PATH) || unique_item == Some(item)
@@ -32,21 +39,25 @@ fn is_our_tray_item(item: &str, unique_item: Option<&str>) -> bool {
 #[derive(Clone)]
 pub struct TrayItem {
     state: Arc<DaemonState>,
+    connection: Connection,
+    activation_token: ActivationToken,
 }
 
 impl TrayItem {
-    pub fn new(state: Arc<DaemonState>) -> Self {
-        Self { state }
-    }
-
     pub async fn install(connection: &Connection, state: Arc<DaemonState>) -> Result<()> {
+        let activation_token = ActivationToken::default();
+        let item = Self {
+            state,
+            connection: connection.clone(),
+            activation_token: activation_token.clone(),
+        };
+        connection.object_server().at(TRAY_PATH, item).await?;
         connection
             .object_server()
-            .at(TRAY_PATH, Self::new(state))
-            .await?;
-        connection
-            .object_server()
-            .at(MENU_PATH, TrayMenu::new(connection.clone()))
+            .at(
+                MENU_PATH,
+                TrayMenu::new(connection.clone(), activation_token),
+            )
             .await?;
         Ok(())
     }
@@ -101,18 +112,40 @@ impl TrayItem {
     }
 }
 
-async fn open_krotrek() -> zbus::fdo::Result<()> {
+fn take_token(token: &ActivationToken) -> String {
+    token
+        .lock()
+        .ok()
+        .and_then(|mut token| token.take())
+        .unwrap_or_default()
+}
+
+async fn window_proxy(connection: &Connection) -> zbus::Result<Proxy<'static>> {
+    Proxy::new(connection, WINDOW_BUS_NAME, WINDOW_PATH, WINDOW_BUS_NAME).await
+}
+
+async fn activate_window(connection: &Connection, activation_token: &str) -> zbus::Result<()> {
+    window_proxy(connection)
+        .await?
+        .call("Activate", &(activation_token,))
+        .await
+}
+
+/// Brings the open Krotrek window forward, or opens one.
+async fn open_krotrek(connection: &Connection, activation_token: String) -> zbus::fdo::Result<()> {
+    if activate_window(connection, &activation_token).await.is_ok() {
+        return Ok(());
+    }
     // A direct child would inherit krotrekd's read-only home mount namespace.
     // A transient user service is launched by the user manager outside it.
-    let status = Command::new("/usr/bin/systemd-run")
-        .args([
-            "--user",
-            "--quiet",
-            "--collect",
-            "--property=Type=exec",
-            "--",
-            "/usr/bin/krotrek",
-        ])
+    // Should a window open meanwhile, the new one brings it forward instead.
+    let mut command = Command::new("/usr/bin/systemd-run");
+    command.args(["--user", "--quiet", "--collect", "--property=Type=exec"]);
+    if !activation_token.is_empty() {
+        command.arg(format!("--setenv=XDG_ACTIVATION_TOKEN={activation_token}"));
+    }
+    let status = command
+        .args(["--", "/usr/bin/krotrek"])
         .status()
         .await
         .map_err(|error| zbus::fdo::Error::Failed(format!("could not open Krotrek: {error}")))?;
@@ -172,7 +205,14 @@ impl TrayItem {
     }
 
     async fn activate(&self, _x: i32, _y: i32) -> zbus::fdo::Result<()> {
-        open_krotrek().await
+        open_krotrek(&self.connection, take_token(&self.activation_token)).await
+    }
+
+    /// Plasma sends a token before Activate, so that the window may take focus.
+    fn provide_xdg_activation_token(&self, token: String) {
+        if let Ok(mut slot) = self.activation_token.lock() {
+            *slot = Some(token);
+        }
     }
 
     async fn secondary_activate(&self, _x: i32, _y: i32) -> zbus::fdo::Result<()> {
@@ -191,14 +231,27 @@ impl TrayItem {
 #[derive(Clone)]
 struct TrayMenu {
     connection: Connection,
+    activation_token: ActivationToken,
 }
 
 impl TrayMenu {
-    fn new(connection: Connection) -> Self {
-        Self { connection }
+    fn new(connection: Connection, activation_token: ActivationToken) -> Self {
+        Self {
+            connection,
+            activation_token,
+        }
     }
 
-    async fn stop_service(&self) -> zbus::fdo::Result<()> {
+    /// Quits Krotrek: its window, if one is open, and the service.
+    async fn quit(&self) -> zbus::fdo::Result<()> {
+        // No window to close is not an error.
+        if let Ok(window) = window_proxy(&self.connection).await {
+            let _: zbus::Result<()> = window.call("Quit", &()).await;
+        }
+        self.control_service("StopUnit").await
+    }
+
+    async fn control_service(&self, method: &str) -> zbus::fdo::Result<()> {
         let manager = Proxy::new(
             &self.connection,
             SYSTEMD_DESTINATION,
@@ -208,7 +261,7 @@ impl TrayMenu {
         .await
         .map_err(|error| zbus::fdo::Error::Failed(error.to_string()))?;
         let _: OwnedObjectPath = manager
-            .call("StopUnit", &(DAEMON_UNIT, "replace"))
+            .call(method, &(DAEMON_UNIT, "replace"))
             .await
             .map_err(|error| zbus::fdo::Error::Failed(error.to_string()))?;
         Ok(())
@@ -225,6 +278,7 @@ fn menu_properties(id: i32, requested: &[String]) -> MenuProperties {
         0 => ("children-display", "submenu"),
         OPEN_ID => ("label", "Open Krotrek"),
         SEPARATOR_ID => ("type", "separator"),
+        RESTART_ID => ("label", "Restart Service"),
         QUIT_ID => ("label", "Quit"),
         _ => return properties,
     };
@@ -235,14 +289,14 @@ fn menu_properties(id: i32, requested: &[String]) -> MenuProperties {
 }
 
 fn menu_layout(id: i32, depth: i32, requested: &[String]) -> zbus::fdo::Result<MenuLayout> {
-    if !matches!(id, 0 | OPEN_ID | SEPARATOR_ID | QUIT_ID) {
+    if id != 0 && !MENU_IDS.contains(&id) {
         return Err(zbus::fdo::Error::InvalidArgs(
             "unknown menu item".to_owned(),
         ));
     }
     let mut children = Vec::new();
     if id == 0 && depth != 0 {
-        for child_id in [OPEN_ID, SEPARATOR_ID, QUIT_ID] {
+        for child_id in MENU_IDS {
             let child = (
                 child_id,
                 menu_properties(child_id, requested),
@@ -284,12 +338,12 @@ impl TrayMenu {
         property_names: Vec<String>,
     ) -> Vec<(i32, MenuProperties)> {
         let ids = if ids.is_empty() {
-            vec![0, OPEN_ID, SEPARATOR_ID, QUIT_ID]
+            [0].into_iter().chain(MENU_IDS).collect()
         } else {
             ids
         };
         ids.into_iter()
-            .filter(|id| matches!(*id, 0 | OPEN_ID | SEPARATOR_ID | QUIT_ID))
+            .filter(|id| *id == 0 || MENU_IDS.contains(id))
             .map(|id| (id, menu_properties(id, &property_names)))
             .collect()
     }
@@ -315,8 +369,9 @@ impl TrayMenu {
             return Ok(());
         }
         match id {
-            OPEN_ID => open_krotrek().await,
-            QUIT_ID => self.stop_service().await,
+            OPEN_ID => open_krotrek(&self.connection, take_token(&self.activation_token)).await,
+            RESTART_ID => self.control_service("RestartUnit").await,
+            QUIT_ID => self.quit().await,
             SEPARATOR_ID => Ok(()),
             _ => Err(zbus::fdo::Error::InvalidArgs(
                 "unknown menu item".to_owned(),
@@ -345,14 +400,14 @@ mod tests {
     }
 
     #[test]
-    fn menu_has_open_separator_and_quit_in_order() {
+    fn menu_has_open_separator_restart_and_quit_in_order() {
         let (root, properties, children) = menu_layout(0, -1, &[]).unwrap();
         assert_eq!(root, 0);
         assert_eq!(
             String::try_from(properties["children-display"].clone()).unwrap(),
             "submenu"
         );
-        assert_eq!(children.len(), 3);
+        assert_eq!(children.len(), 4);
         let ids: Vec<i32> = children
             .into_iter()
             .map(|child| {
@@ -360,7 +415,7 @@ mod tests {
                 id
             })
             .collect();
-        assert_eq!(ids, [OPEN_ID, SEPARATOR_ID, QUIT_ID]);
+        assert_eq!(ids, [OPEN_ID, SEPARATOR_ID, RESTART_ID, QUIT_ID]);
         assert_eq!(
             String::try_from(menu_properties(OPEN_ID, &[])["label"].clone()).unwrap(),
             "Open Krotrek"
@@ -368,6 +423,10 @@ mod tests {
         assert_eq!(
             String::try_from(menu_properties(SEPARATOR_ID, &[])["type"].clone()).unwrap(),
             "separator"
+        );
+        assert_eq!(
+            String::try_from(menu_properties(RESTART_ID, &[])["label"].clone()).unwrap(),
+            "Restart Service"
         );
         assert_eq!(
             String::try_from(menu_properties(QUIT_ID, &[])["label"].clone()).unwrap(),
@@ -378,7 +437,7 @@ mod tests {
     #[test]
     fn menu_respects_depth_and_property_filter() {
         assert!(menu_layout(0, 0, &[]).unwrap().2.is_empty());
-        assert!(menu_layout(0, 1, &[]).unwrap().2.len() == 3);
+        assert!(menu_layout(0, 1, &[]).unwrap().2.len() == 4);
         assert!(menu_layout(99, 1, &[]).is_err());
         assert!(menu_properties(OPEN_ID, &["type".to_owned()]).is_empty());
     }
