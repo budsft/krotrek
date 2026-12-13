@@ -9,11 +9,14 @@
 #include <QtCore/QVector>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QIcon>
+#include <QtGui/QWindow>
+#include <QtQuick/QQuickWindow>
 #include <QtQml/QQmlApplicationEngine>
 #include <QtQuickControls2/QQuickStyle>
 #include <QtWidgets/QApplication>
 
 #include "cxx-qt-lib/qcoreapplication.h"
+#include "rust/cxx.h"
 
 // Krotrek's own interface size, on top of the display's scale and the user's
 // font size.  Qt reads QT_SCALE_FACTOR only when the application starts.
@@ -58,6 +61,42 @@ inline void restart_application()
     if (process.startDetached()) {
         QCoreApplication::quit();
     }
+}
+
+// Brings the open window to the front for another launch of Krotrek.  Called
+// from the single-window D-Bus thread, so the work is queued on the
+// application's thread.  The xdg-activation token, when the caller has one,
+// lets the compositor give the window focus; Qt reads it from the
+// environment when the window asks to be activated.
+inline void activate_main_window(rust::Str activation_token)
+{
+    const QByteArray token(activation_token.data(), static_cast<qsizetype>(activation_token.size()));
+    QMetaObject::invokeMethod(
+        QCoreApplication::instance(),
+        [token] {
+            for (QWindow *window : QGuiApplication::topLevelWindows()) {
+                // The main window, not a dialog of it.
+                if (!qobject_cast<QQuickWindow *>(window) || window->transientParent()) {
+                    continue;
+                }
+                if (!token.isEmpty()) {
+                    qputenv("XDG_ACTIVATION_TOKEN", token);
+                }
+                window->setWindowStates(window->windowStates() & ~Qt::WindowMinimized);
+                window->show();
+                window->raise();
+                window->requestActivate();
+                return;
+            }
+        },
+        Qt::QueuedConnection);
+}
+
+// Closes Krotrek's window when the tray quits Krotrek.
+inline void quit_application()
+{
+    QMetaObject::invokeMethod(
+        QCoreApplication::instance(), [] { QCoreApplication::quit(); }, Qt::QueuedConnection);
 }
 
 // A QApplication rather than a QGuiApplication: the desktop's platform theme

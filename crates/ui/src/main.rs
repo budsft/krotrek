@@ -6,6 +6,7 @@
 //! its own beyond the visible window's inexpensive status refresh.
 
 mod client;
+mod window_service;
 
 use client::ClientRust;
 use cxx_qt::{CxxQtType, Threading};
@@ -30,6 +31,8 @@ mod ffi {
         );
         fn new_desktop_application(args: &QVector_QByteArray) -> UniquePtr<QGuiApplication>;
         fn restart_application();
+        fn activate_main_window(activation_token: &str);
+        fn quit_application();
     }
 
     unsafe extern "RustQt" {
@@ -856,6 +859,8 @@ impl ffi::KrotrekClient {
     }
 
     fn restart_window(self: Pin<&mut Self>) {
+        // The new window must be able to own the single-window name.
+        window_service::release();
         ffi::restart_application();
     }
 
@@ -1038,6 +1043,11 @@ fn main() {
     app.pin_mut()
         .set_application_version(&qstring(env!("CARGO_PKG_VERSION")));
     QGuiApplication::set_desktop_file_name(&qstring("io.github.budsft.krotrek"));
+    // Requests to the open window are queued on the application, so it
+    // exists before the name is claimed.
+    if !window_service::claim() {
+        return;
+    }
     let mut engine = QQmlApplicationEngine::new();
     ffi::configure_application_style(engine.pin_mut(), style_chosen_by_user);
     engine.pin_mut().load(&QUrl::from(
