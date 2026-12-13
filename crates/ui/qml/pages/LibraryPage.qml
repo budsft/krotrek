@@ -14,11 +14,13 @@ Kirigami.ScrollablePage {
     // "title", "lastPlayed", "playtime" or "achievements".
     property string sortOrder: "title"
     readonly property var sortedLibrary: sortGames(library, sortOrder)
-    // The narrowest a poster may get; each row's posters stretch to fill it.
-    readonly property real posterMinWidth: posterSize === "small" ? 104
-        : (posterSize === "large" ? 190 : 140)
+    // Each size is about 12% wider than the one before. Cards keep their
+    // width rather than stretching to fill a row, so that every size looks
+    // different whatever the window's width.
+    readonly property var posterWidths: ({xsmall: 120, small: 135, medium: 151, large: 170, xlarge: 190})
+    readonly property real posterWidth: posterWidths[posterSize] || 151
     // The badges on a poster grow and shrink with it, from their full size on
-    // a large poster down to what stays readable on a small one.
+    // an extra large poster down to what stays readable on an extra small one.
     function posterBadgeScale(cardWidth) {
         return Math.max(0.65, Math.min(1.2, cardWidth / 190))
     }
@@ -577,13 +579,14 @@ Kirigami.ScrollablePage {
             objectName: "libraryPosterGrid"
             visible: page.viewMode === "poster" && page.library.length > 0
             readonly property real gap: Kirigami.Units.gridUnit
-            readonly property int columns: Math.max(2,
-                Math.floor((width + gap) / (page.posterMinWidth + gap)))
-            readonly property real cardWidth: cellWidth - gap
+            // As many as GridView fits of the chosen width, and at least two.
+            readonly property int columns: Math.max(2, Math.floor(width / (page.posterWidth + gap)))
+            // Narrower only when two columns would not fit.
+            readonly property real cardWidth: Math.min(page.posterWidth, Math.floor(width / columns) - gap)
             Layout.fillWidth: true
             Layout.topMargin: Kirigami.Units.smallSpacing
             Layout.preferredHeight: Math.ceil(count / columns) * cellHeight
-            cellWidth: Math.floor(width / columns)
+            cellWidth: cardWidth + gap
             // Room under each poster for the last-played badge that sits on its edge.
             // Room under each poster for the last-played badge on its edge.
             cellHeight: Math.round(cardWidth * page.posterAspectRatio) + gap

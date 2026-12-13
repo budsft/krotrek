@@ -294,29 +294,40 @@ Kirigami.ScrollablePage {
                     onClicked: page.libraryViewModeRequested(mode)
                 }
             }
-            RowLayout {
+            // Five buttons need the full width of a narrow window, so the
+            // label goes above them there.
+            GridLayout {
                 visible: page.windowLayout === "modern"
                     || (page.windowLayout === "classic" && page.libraryViewMode === "poster")
                 Layout.fillWidth: true
-                spacing: Kirigami.Units.smallSpacing
+                columns: content.width >= posterSizeButtons.implicitWidth + Kirigami.Units.gridUnit * 9 ? 2 : 1
+                columnSpacing: Kirigami.Units.smallSpacing
+                rowSpacing: Kirigami.Units.smallSpacing
                 Controls.Label {
                     Layout.fillWidth: true
                     text: qsTr("Poster size")
                     color: Kirigami.Theme.disabledTextColor
                 }
-                Repeater {
-                    model: [
-                        {value: "small", label: qsTr("Small")},
-                        {value: "medium", label: qsTr("Medium")},
-                        {value: "large", label: qsTr("Large")}
-                    ]
-                    delegate: Controls.Button {
-                        required property var modelData
-                        text: modelData.label
-                        checkable: true
-                        autoExclusive: true
-                        checked: page.posterSize === modelData.value
-                        onClicked: page.posterSizeRequested(modelData.value)
+                RowLayout {
+                    id: posterSizeButtons
+                    spacing: Kirigami.Units.smallSpacing
+                    Repeater {
+                        model: [
+                            {value: "xsmall", label: qsTr("Extra small")},
+                            {value: "small", label: qsTr("Small")},
+                            {value: "medium", label: qsTr("Medium")},
+                            {value: "large", label: qsTr("Large")},
+                            {value: "xlarge", label: qsTr("Extra large")}
+                        ]
+                        delegate: Controls.Button {
+                            required property var modelData
+                            objectName: "posterSize_" + modelData.value
+                            text: modelData.label
+                            checkable: true
+                            autoExclusive: true
+                            checked: page.posterSize === modelData.value
+                            onClicked: page.posterSizeRequested(modelData.value)
+                        }
                     }
                 }
             }
