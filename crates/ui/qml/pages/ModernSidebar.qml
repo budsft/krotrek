@@ -308,7 +308,7 @@ Rectangle {
             MouseArea {
                 anchors.fill: parent
                 acceptedButtons: Qt.LeftButton
-                onPressed: if (sidebar.appWindow) sidebar.appWindow.startSystemMove()
+                onPressed: if (sidebar.appWindow) sidebar.appWindow.moveWindow()
             }
             Row {
                 x: sidebar.collapsed ? (parent.width - logoButton.width) / 2 : 0
