@@ -180,7 +180,7 @@ Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
                 text: row.page.label
                 elide: Text.ElideRight
-                font.pixelSize: 13
+                font.pointSize: Kirigami.Theme.defaultFont.pointSize
                 font.weight: row.active ? Font.DemiBold : Font.Normal
                 color: Kirigami.Theme.textColor
             }
@@ -191,14 +191,14 @@ Rectangle {
                 anchors.rightMargin: 4
                 anchors.verticalCenter: parent.verticalCenter
                 width: Math.max(22, badgeText.implicitWidth + 12)
-                height: 20
-                radius: 10
+                height: Math.max(20, badgeText.implicitHeight + 6)
+                radius: height / 2
                 color: row.active ? Qt.alpha(Kirigami.Theme.highlightColor, 0.28) : Qt.alpha(Kirigami.Theme.textColor, 0.07)
                 Controls.Label {
                     id: badgeText
                     anchors.centerIn: parent
                     text: row.badge
-                    font.pixelSize: 11
+                    font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.8
                     font.weight: Font.DemiBold
                     color: row.active ? Kirigami.Theme.textColor : Kirigami.Theme.disabledTextColor
                 }
@@ -274,7 +274,7 @@ Rectangle {
                 text: recent.title
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
-                font.pixelSize: 12
+                font.pointSize: Kirigami.Theme.defaultFont.pointSize
                 color: recent.game.running ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.textColor
             }
         }
@@ -285,7 +285,7 @@ Rectangle {
         Layout.leftMargin: 8
         Layout.topMargin: 14
         Layout.bottomMargin: 4
-        font.pixelSize: 10
+        font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.85
         font.weight: Font.DemiBold
         font.letterSpacing: 1.3
         font.capitalization: Font.AllUppercase
@@ -341,7 +341,7 @@ Rectangle {
                     visible: !sidebar.collapsed
                     anchors.verticalCenter: parent.verticalCenter
                     text: qsTr("Krotrek")
-                    font.pixelSize: 17
+                    font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.3
                     font.weight: Font.Bold
                     color: Kirigami.Theme.textColor
                 }
@@ -468,7 +468,7 @@ Rectangle {
                             width: parent.width
                             text: sidebar.stateText
                             elide: Text.ElideRight
-                            font.pixelSize: 12
+                            font.pointSize: Kirigami.Theme.defaultFont.pointSize
                             font.weight: Font.DemiBold
                             color: sidebar.connected && !sidebar.paused
                                 ? Kirigami.Theme.textColor : sidebar.stateColor
@@ -477,7 +477,7 @@ Rectangle {
                             width: parent.width
                             text: sidebar.stateDetail
                             elide: Text.ElideRight
-                            font.pixelSize: 10
+                            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
                             color: Kirigami.Theme.disabledTextColor
                         }
                     }

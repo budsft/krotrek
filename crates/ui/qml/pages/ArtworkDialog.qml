@@ -204,7 +204,7 @@ Controls.Dialog {
             Layout.fillWidth: true
             text: qsTr("Artwork from the SteamGridDB community. Your choice is kept when metadata is refreshed.")
             wrapMode: Text.WordWrap
-            font.pixelSize: 11
+            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
             color: Kirigami.Theme.disabledTextColor
         }
     }

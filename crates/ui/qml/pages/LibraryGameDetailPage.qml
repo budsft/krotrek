@@ -516,7 +516,7 @@ Kirigami.ScrollablePage {
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
                     maximumLineCount: 1
-                    font.pixelSize: 11
+                    font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
                     color: Kirigami.Theme.disabledTextColor
                 }
             }
@@ -531,12 +531,12 @@ Kirigami.ScrollablePage {
                 Controls.Label {
                     visible: !!achievementRow.achievement.unlocked
                     text: qsTr("Unlocked at:")
-                    font.pixelSize: 10
+                    font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
                     color: Kirigami.Theme.disabledTextColor
                 }
                 Controls.Label {
                     text: page.achievementDate(achievementRow.achievement)
-                    font.pixelSize: 10
+                    font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
                     elide: Text.ElideRight
                     Layout.fillWidth: true
                 }
@@ -547,19 +547,19 @@ Kirigami.ScrollablePage {
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
                 width: 64
-                height: 22
+                height: Math.max(22, percentageText.implicitHeight + 6)
                 Rectangle {
                     objectName: "globalAchievementPercentageBadge"
                     anchors.right: parent.right
                     width: percentageText.implicitWidth + 14
-                    height: 22
+                    height: parent.height
                     radius: height / 2
                     color: "#315a45"
                     Controls.Label {
                         id: percentageText
                         anchors.centerIn: parent
                         text: page.globalPercentage(achievementRow.achievement)
-                        font.pixelSize: 11
+                        font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.8
                         color: "#f1faf2"
                     }
                 }
@@ -575,7 +575,7 @@ Kirigami.ScrollablePage {
         // Not healthy but not broken either, such as a step still to do.
         property bool attention: false
         implicitWidth: chipRow.implicitWidth
-        implicitHeight: 20
+        implicitHeight: Math.max(20, chipRow.implicitHeight)
         HoverHandler { id: chipHover }
         RowLayout {
             id: chipRow
@@ -591,7 +591,7 @@ Kirigami.ScrollablePage {
             }
             Controls.Label {
                 text: healthChip.label
-                font.pixelSize: 12
+                font.pointSize: Kirigami.Theme.defaultFont.pointSize
                 color: Kirigami.Theme.textColor
             }
         }
@@ -747,7 +747,7 @@ Kirigami.ScrollablePage {
                             height: trackingSwitch.height
                             verticalAlignment: Text.AlignVCenter
                             text: page.detail.summary ? qsTr("Steam · AppID %1").arg(page.detail.summary.app_id) : ""
-                            font.pixelSize: 11
+                            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.85
                             font.weight: Font.DemiBold
                             font.letterSpacing: 1.4
                             font.capitalization: Font.AllUppercase
@@ -765,7 +765,7 @@ Kirigami.ScrollablePage {
                             }
                             Controls.Label {
                                 text: qsTr("Playing now")
-                                font.pixelSize: 11
+                                font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
                                 font.weight: Font.DemiBold
                                 color: Kirigami.Theme.positiveTextColor
                             }
@@ -775,7 +775,7 @@ Kirigami.ScrollablePage {
                             objectName: "trackingSwitch"
                             text: checked ? qsTr("Tracking") : qsTr("Not tracking")
                             Accessible.name: qsTr("Game tracking")
-                            font.pixelSize: 12
+                            font.pointSize: Kirigami.Theme.defaultFont.pointSize
                             WideToolTip {
                                 text: trackingSwitch.checked ? qsTr("Tracking enabled") : qsTr("Tracking disabled")
                                 visible: trackingSwitch.hovered
@@ -796,7 +796,7 @@ Kirigami.ScrollablePage {
                         Layout.minimumWidth: 0
                         textFormat: Text.PlainText
                         text: page.detail.summary ? page.detail.summary.title || qsTr("Game details") : qsTr("Loading game…")
-                        font.pixelSize: content.width < 480 ? 26 : 34
+                        font.pointSize: Kirigami.Theme.defaultFont.pointSize * (content.width < 480 ? 1.95 : 2.55)
                         font.weight: Font.Bold
                         wrapMode: Text.Wrap
                         maximumLineCount: 2
@@ -911,7 +911,7 @@ Kirigami.ScrollablePage {
                             Controls.Label {
                                 Layout.fillWidth: true
                                 text: qsTr("Achievements")
-                                font.pixelSize: 11
+                                font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.85
                                 font.weight: Font.DemiBold
                                 font.letterSpacing: 1.4
                                 font.capitalization: Font.AllUppercase
@@ -919,7 +919,7 @@ Kirigami.ScrollablePage {
                             }
                             Controls.Label {
                                 text: qsTr("View all")
-                                font.pixelSize: 11
+                                font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
                                 color: Kirigami.Theme.highlightColor
                             }
                             Kirigami.Icon {
@@ -1012,7 +1012,7 @@ Kirigami.ScrollablePage {
                                             visible: !!page.featuredAchievement()
                                             text: page.featuredAchievement() && page.featuredAchievement().unlocked
                                                 ? qsTr("Latest unlock") : qsTr("Up next")
-                                            font.pixelSize: 10
+                                            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.85
                                             font.weight: Font.DemiBold
                                             font.letterSpacing: 1.2
                                             font.capitalization: Font.AllUppercase
@@ -1028,7 +1028,7 @@ Kirigami.ScrollablePage {
                                                     : (page.hasAchievementData()
                                                        ? qsTr("No achievements unlocked yet")
                                                        : qsTr("Achievement details unavailable"))
-                                            font.pixelSize: 15
+                                            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.15
                                             font.bold: true
                                             wrapMode: Text.Wrap
                                             elide: Text.ElideRight
@@ -1043,7 +1043,7 @@ Kirigami.ScrollablePage {
                                                        ? qsTr("Your first unlock will show here")
                                                        : qsTr("Restart the service after updating to load them"))
                                             visible: text.length > 0
-                                            font.pixelSize: 12
+                                            font.pointSize: Kirigami.Theme.defaultFont.pointSize
                                             color: page.featuredAchievement() || page.hasAchievementData()
                                                 ? Kirigami.Theme.disabledTextColor : Kirigami.Theme.neutralTextColor
                                             wrapMode: Text.Wrap
@@ -1064,7 +1064,7 @@ Kirigami.ScrollablePage {
                                             wrapMode: Text.Wrap
                                             elide: Text.ElideRight
                                             maximumLineCount: 2
-                                            font.pixelSize: 11
+                                            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
                                             color: Kirigami.Theme.disabledTextColor
                                         }
                                     }
@@ -1235,7 +1235,7 @@ Kirigami.ScrollablePage {
                                 Layout.preferredWidth: 56
                                 horizontalAlignment: Text.AlignRight
                                 text: sessionRow.modelData.synced ? qsTr("synced") : qsTr("pending")
-                                font.pixelSize: 11
+                                font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
                                 color: sessionRow.modelData.synced
                                     ? Kirigami.Theme.disabledTextColor : Kirigami.Theme.neutralTextColor
                             }
@@ -1270,7 +1270,7 @@ Kirigami.ScrollablePage {
                         wrapMode: Text.WordWrap
                         color: page.folderInspectionError.length
                                 ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.disabledTextColor
-                        font.pixelSize: 11
+                        font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
                     }
                     Repeater {
                         model: page.folderInspection.candidates || []
@@ -1283,7 +1283,7 @@ Kirigami.ScrollablePage {
                                     .arg(modelData.config_path || qsTr("not found"))
                                     .arg(modelData.dll_path || qsTr("not detected"))
                             color: Kirigami.Theme.disabledTextColor
-                            font.pixelSize: 11
+                            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
                         }
                     }
                     Controls.Label {
@@ -1350,7 +1350,7 @@ Kirigami.ScrollablePage {
                                 text: runtimeSource.modelData.state_path || qsTr("Not set")
                                 elide: Text.ElideMiddle
                                 font.family: "monospace"
-                                font.pixelSize: 11
+                                font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
                                 color: Kirigami.Theme.disabledTextColor
                                 HoverHandler { id: sourcePathHover }
                                 Controls.ToolTip.visible: sourcePathHover.hovered && truncated
@@ -1363,7 +1363,7 @@ Kirigami.ScrollablePage {
                                 Layout.leftMargin: 16
                                 text: runtimeSource.modelData.last_error || ""
                                 wrapMode: Text.WordWrap
-                                font.pixelSize: 11
+                                font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
                                 color: Kirigami.Theme.negativeTextColor
                             }
                         }
@@ -1390,7 +1390,7 @@ Kirigami.ScrollablePage {
                         Layout.fillWidth: true
                         text: qsTr("Found by %1").arg(page.bindingMethodText(page.detail.binding_method))
                         wrapMode: Text.WordWrap
-                        font.pixelSize: 11
+                        font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
                         color: Kirigami.Theme.disabledTextColor
                     }
                     RowLayout {
@@ -1455,7 +1455,7 @@ Kirigami.ScrollablePage {
                         visible: !page.gamePathDraft.length
                         text: qsTr("Optional. Lets Krotrek find the executable and emulator achievement files.")
                         wrapMode: Text.WordWrap
-                        font.pixelSize: 11
+                        font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
                         color: Kirigami.Theme.disabledTextColor
                     }
                     RowLayout {
