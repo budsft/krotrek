@@ -29,6 +29,7 @@ mod ffi {
             style_chosen_by_user: bool,
         );
         fn new_desktop_application(args: &QVector_QByteArray) -> UniquePtr<QGuiApplication>;
+        fn restart_application();
     }
 
     unsafe extern "RustQt" {
@@ -175,6 +176,8 @@ mod ffi {
         fn save_notification_options(self: Pin<&mut KrotrekClient>, options_json: QString) -> bool;
         #[qinvokable]
         fn preview_sound(self: Pin<&mut KrotrekClient>, key: QString);
+        #[qinvokable]
+        fn restart_window(self: Pin<&mut KrotrekClient>);
         #[qinvokable]
         fn save_auto_sync(self: Pin<&mut KrotrekClient>, enabled: bool) -> bool;
         #[qinvokable]
@@ -850,6 +853,10 @@ impl ffi::KrotrekClient {
         if let Err(message) = self.as_mut().rust_mut().preview_sound(&string(&key)) {
             self.as_mut().set_error(message);
         }
+    }
+
+    fn restart_window(self: Pin<&mut Self>) {
+        ffi::restart_application();
     }
 
     fn save_steamgriddb_key(mut self: Pin<&mut Self>, key: QString) -> bool {
