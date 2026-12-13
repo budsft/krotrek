@@ -69,7 +69,15 @@ pub fn play(cache_dir: &Path, key: &str) -> Result<()> {
         })
         .ok_or_else(|| anyhow!("no sound player found (pw-play, paplay or aplay)"))?;
     let file = cached_file(cache_dir, sound)?;
-    let mut child = Command::new(player)
+    let mut command = Command::new(&player);
+    // Tag the stream as a notification so the desktop's notification
+    // volume (Plasma's "Notification Sounds" slider) applies to it.
+    match player.file_name().and_then(|name| name.to_str()) {
+        Some("pw-play") => command.args(["--media-role", "Notification"]),
+        Some("paplay") => command.arg("--property=media.role=event"),
+        _ => &mut command,
+    };
+    let mut child = command
         .arg(&file)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
