@@ -12,6 +12,8 @@ Kirigami.ScrollablePage {
     readonly property bool processScanEnabled: settings.process_scan_enabled !== false
     readonly property bool steamLaunchDetection: settings.steam_launch_detection !== false
     readonly property int processScanInterval: settings.process_scan_interval_seconds || 10
+    // Shorter play sessions are discarded; 0 keeps them all.
+    readonly property int minSessionSeconds: settings.min_session_seconds || 0
     readonly property var ignoredLaunchedGames: settings.ignored_launched_games || ({})
     // Steam games found but not imported, most recently played first.
     readonly property var availableGames: settings.available_games || []
@@ -33,8 +35,11 @@ Kirigami.ScrollablePage {
     property string labelEditLocationId: ""
     property string labelEditDraft: ""
     property int intervalDraft: 60
-    // "folder" for discovery locations, "process" for playtime scanning.
+    // "folder" for discovery locations, "process" for playtime scanning,
+    // "minimum" for the shortest play session that counts.
     property string intervalTarget: "folder"
+    // Seconds per unit the dialog shows the draft in: 1 or 60.
+    property int intervalUnit: 1
     property int relativeTimeTick: 0
     title: qsTr("Discovery")
     leftPadding: Kirigami.Units.gridUnit * 1.5
@@ -109,14 +114,19 @@ Kirigami.ScrollablePage {
     }
     function openIntervalEditor(target) {
         intervalTarget = target
-        intervalDraft = target === "process"
-            ? processScanInterval : settings.auto_scan_interval_seconds || 60
+        intervalDraft = target === "process" ? processScanInterval
+            : target === "minimum" ? minSessionSeconds
+            : settings.auto_scan_interval_seconds || 60
+        intervalUnit = target === "minimum" && intervalDraft > 0 && intervalDraft % 60 === 0
+            ? 60 : 1
         intervalEditorDialog.open()
     }
     function confirmIntervalEdit() {
         if (!client) return false
         var saved = intervalTarget === "process"
             ? saveProcessScanning(processScanEnabled, steamLaunchDetection, intervalDraft)
+            : intervalTarget === "minimum"
+            ? client.save_min_session_seconds(intervalDraft) === true
             : client.save_scan_interval(intervalDraft) === true
         if (!saved) return false
         intervalEditorDialog.close()
@@ -124,6 +134,14 @@ Kirigami.ScrollablePage {
     }
     function saveProcessScanning(enabled, steamDetection, seconds) {
         return !!client && client.save_process_scanning(enabled, steamDetection, seconds) === true
+    }
+    function durationText(seconds) {
+        if (seconds <= 0) return qsTr("Off")
+        if (seconds % 60 === 0) {
+            var minutes = seconds / 60
+            return minutes === 1 ? qsTr("1 minute") : qsTr("%1 minutes").arg(minutes)
+        }
+        return seconds === 1 ? qsTr("1 second") : qsTr("%1 seconds").arg(seconds)
     }
     function relativeTime(value) {
         var timestamp = Date.parse(value)
@@ -545,8 +563,9 @@ Kirigami.ScrollablePage {
         objectName: "scanIntervalDialog"
         closeButtonObjectName: "scanIntervalCloseButton"
         parent: page.appWindow ? page.appWindow.contentItem : page
-        headingText: page.intervalTarget === "process"
-            ? qsTr("Process scan interval") : qsTr("Folder scan interval")
+        headingText: page.intervalTarget === "process" ? qsTr("Process scan interval")
+            : page.intervalTarget === "minimum" ? qsTr("Minimum session")
+            : qsTr("Folder scan interval")
         width: Math.max(1, Math.min(247, parent.width - 32))
         height: Math.min(parent.height * 0.8,
                          Math.max(150, intervalEditorContent.implicitHeight
@@ -565,18 +584,41 @@ Kirigami.ScrollablePage {
                 text: page.client ? page.client.error_message : ""
                 type: Kirigami.MessageType.Error
             }
+            Controls.Label {
+                Layout.fillWidth: true
+                visible: page.intervalTarget === "minimum"
+                wrapMode: Text.WordWrap
+                text: qsTr("Shorter sessions are not recorded, such as a game opened by mistake or one that crashed at launch. 0 keeps every session.")
+                color: Kirigami.Theme.disabledTextColor
+            }
             RowLayout {
                 Layout.fillWidth: true
                 Controls.SpinBox {
                     id: intervalEditBox
                     objectName: "scanIntervalBox"
-                    from: page.intervalTarget === "process" ? 3 : 15
-                    to: page.intervalTarget === "process" ? 300 : 86400
-                    value: page.intervalDraft
+                    from: page.intervalTarget === "process" ? 3
+                        : page.intervalTarget === "minimum" ? 0 : 15
+                    to: page.intervalTarget === "process" ? 300
+                        : page.intervalTarget === "minimum" ? 3600 / page.intervalUnit : 86400
+                    value: Math.floor(page.intervalDraft / page.intervalUnit)
                     editable: true
-                    onValueModified: page.intervalDraft = value
+                    onValueModified: page.intervalDraft = value * page.intervalUnit
                 }
-                Controls.Label { text: qsTr("seconds") }
+                Controls.Label {
+                    visible: page.intervalTarget !== "minimum"
+                    text: qsTr("seconds")
+                }
+                Controls.ComboBox {
+                    objectName: "minSessionUnitBox"
+                    visible: page.intervalTarget === "minimum"
+                    model: [qsTr("seconds"), qsTr("minutes")]
+                    currentIndex: page.intervalUnit === 60 ? 1 : 0
+                    onActivated: function(index) {
+                        page.intervalUnit = index === 1 ? 60 : 1
+                        page.intervalDraft = Math.min(3600,
+                            intervalEditBox.value * page.intervalUnit)
+                    }
+                }
             }
             RowLayout {
                 Layout.fillWidth: true
@@ -1148,6 +1190,35 @@ Kirigami.ScrollablePage {
                             Controls.ToolTip.visible: hovered
                             Controls.ToolTip.text: text
                             onClicked: page.openIntervalEditor("process")
+                        }
+                    }
+                }
+                ColumnLayout {
+                    spacing: 0
+                    Controls.Label {
+                        text: qsTr("Minimum session")
+                        font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.85
+                        font.weight: Font.DemiBold
+                        font.letterSpacing: 1.3
+                        font.capitalization: Font.AllUppercase
+                        color: Kirigami.Theme.disabledTextColor
+                    }
+                    RowLayout {
+                        spacing: 2
+                        Controls.Label {
+                            objectName: "currentMinSessionLabel"
+                            text: page.durationText(page.minSessionSeconds)
+                            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.3
+                            font.weight: Font.DemiBold
+                        }
+                        Controls.ToolButton {
+                            objectName: "editMinSessionButton"
+                            icon.name: "document-edit"
+                            text: qsTr("Edit Minimum Session Length")
+                            display: Controls.AbstractButton.IconOnly
+                            Controls.ToolTip.visible: hovered
+                            Controls.ToolTip.text: qsTr("Sessions shorter than this are not recorded")
+                            onClicked: page.openIntervalEditor("minimum")
                         }
                     }
                 }

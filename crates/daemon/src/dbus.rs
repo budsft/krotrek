@@ -110,6 +110,12 @@ impl DbusApi {
             .map_err(fdo_error)
     }
 
+    async fn set_min_session_duration(&self, seconds: u64) -> zbus::fdo::Result<()> {
+        self.state
+            .set_min_session_seconds(seconds)
+            .map_err(fdo_error)
+    }
+
     async fn restore_ignored_launched_game(&self, app_id: String) -> zbus::fdo::Result<bool> {
         self.state
             .restore_ignored_launched_game(&app_id)

@@ -2614,13 +2614,18 @@ impl Database {
             .transpose()
     }
 
+    /// End an active session.  It is recorded only when it lasted at least
+    /// `min_seconds` (and at least one second); a shorter one is discarded,
+    /// and `None` is returned.
     pub fn close_session(
         &mut self,
         session_id: Uuid,
         duration_seconds: u64,
         ended_at: Timestamp,
+        min_seconds: u64,
     ) -> Result<Option<CompletedSession>, DatabaseError> {
         let duration_seconds = sqlite_i64(duration_seconds)?;
+        let min_seconds = sqlite_i64(min_seconds.max(1))?;
         let tx = self.conn.transaction()?;
         let active: Option<ActiveRow> = tx
             .query_row(
@@ -2649,7 +2654,7 @@ impl Database {
             "DELETE FROM active_sessions WHERE session_id = ?1",
             [session_id.to_string()],
         )?;
-        if total == 0 {
+        if total < min_seconds {
             tx.commit()?;
             return Ok(None);
         }
@@ -2684,6 +2689,7 @@ impl Database {
     pub fn recover_active_sessions(
         &mut self,
         _ended_at: Timestamp,
+        min_seconds: u64,
     ) -> Result<Vec<CompletedSession>, DatabaseError> {
         let active = self.active_sessions()?;
         let mut recovered = Vec::new();
@@ -2692,6 +2698,7 @@ impl Database {
                 session.session_id,
                 session.duration_seconds,
                 session.last_checkpoint_at,
+                min_seconds,
             )? {
                 recovered.push(done);
             }
@@ -4059,8 +4066,13 @@ mod tests {
         let completed = db
             .begin_session(profile.id, "480", timestamp("2026-09-01T00:00:00Z"))
             .unwrap();
-        db.close_session(completed.session_id, 60, timestamp("2026-09-08T00:00:00Z"))
-            .unwrap();
+        db.close_session(
+            completed.session_id,
+            60,
+            timestamp("2026-09-08T00:00:00Z"),
+            0,
+        )
+        .unwrap();
         let active = db
             .begin_session(profile.id, "480", timestamp("2026-09-02T00:00:00Z"))
             .unwrap();
@@ -4262,7 +4274,7 @@ mod tests {
         db.checkpoint_session(active.session_id, 20, checkpoint)
             .unwrap();
         let recovered = db
-            .recover_active_sessions(start + time::Duration::hours(2))
+            .recover_active_sessions(start + time::Duration::hours(2), 0)
             .unwrap();
         assert_eq!(recovered.len(), 1);
         assert_eq!(recovered[0].duration_seconds, 20);
@@ -4300,11 +4312,41 @@ mod tests {
 
         let active = db.begin_session(profile.id, "480", now).unwrap();
         assert!(
-            db.close_session(active.session_id, 0, now)
+            db.close_session(active.session_id, 0, now, 0)
                 .unwrap()
                 .is_none()
         );
         assert!(db.active_sessions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn sessions_shorter_than_the_minimum_are_discarded() {
+        let mut db = Database::open_in_memory().unwrap();
+        let profile = profile();
+        db.upsert_profile(&profile).unwrap();
+        let now = Timestamp::now();
+
+        let short = db.begin_session(profile.id, "480", now).unwrap();
+        assert!(
+            db.close_session(short.session_id, 29, now, 30)
+                .unwrap()
+                .is_none()
+        );
+        let kept = db.begin_session(profile.id, "480", now).unwrap();
+        assert_eq!(
+            db.close_session(kept.session_id, 30, now, 30)
+                .unwrap()
+                .unwrap()
+                .duration_seconds,
+            30
+        );
+
+        // A session left open by a crash obeys the minimum on recovery too.
+        let crashed = db.begin_session(profile.id, "480", now).unwrap();
+        db.checkpoint_session(crashed.session_id, 15, now).unwrap();
+        assert!(db.recover_active_sessions(now, 30).unwrap().is_empty());
+        assert!(db.active_sessions().unwrap().is_empty());
+        assert_eq!(db.transfer_sessions().unwrap().len(), 1);
     }
 
     #[test]
@@ -4367,7 +4409,7 @@ mod tests {
         db.upsert_profile(&profile).unwrap();
         let now = Timestamp::now();
         let active = db.begin_session(profile.id, "480", now).unwrap();
-        db.close_session(active.session_id, 1, now).unwrap();
+        db.close_session(active.session_id, 1, now, 0).unwrap();
         let batch = db.pending_batch("480", 100, 100).unwrap().unwrap();
         db.mark_sync_retry("480", now + time::Duration::seconds(30), "offline")
             .unwrap();
@@ -5102,7 +5144,7 @@ mod tests {
         let active = db
             .begin_session(profile.id, &profile.app_id, ended_at)
             .unwrap();
-        db.close_session(active.session_id, seconds, ended_at)
+        db.close_session(active.session_id, seconds, ended_at, 0)
             .unwrap()
             .unwrap()
             .session_id
@@ -5234,7 +5276,7 @@ mod tests {
         let active = target.begin_session(id, "480", Timestamp::now()).unwrap();
         assert!(!target.library_detail(id).unwrap().unwrap().imported_only);
         target
-            .close_session(active.session_id, 60, Timestamp::now())
+            .close_session(active.session_id, 60, Timestamp::now(), 0)
             .unwrap();
         assert!(!target.library_detail(id).unwrap().unwrap().imported_only);
 

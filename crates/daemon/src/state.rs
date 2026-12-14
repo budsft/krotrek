@@ -793,23 +793,41 @@ impl DaemonState {
 
     /// Close the local session and opportunistically upload.  The caller may
     /// invoke this from a current-thread Tokio task; no network request is
-    /// made until after the SQLite transaction has committed.
+    /// made until after the SQLite transaction has committed.  Returns
+    /// whether the session was recorded: one shorter than the configured
+    /// minimum is discarded.
     pub async fn session_finished(
         self: &Arc<Self>,
         session_id: Uuid,
         duration_seconds: u64,
         ended_at: Timestamp,
-    ) -> Result<()> {
+    ) -> Result<bool> {
+        let min_seconds = self.min_session_seconds()?;
         let completed = self
             .db
             .lock()
             .map_err(|_| anyhow!("database lock is poisoned"))?
-            .close_session(session_id, duration_seconds, ended_at)?;
-        if completed.is_some() {
-            self.sync_wakeup.notify_one();
-            self.sync_automatically().await?;
+            .close_session(session_id, duration_seconds, ended_at, min_seconds)?;
+        if completed.is_none() {
+            if (1..min_seconds).contains(&duration_seconds) {
+                info!(
+                    %session_id,
+                    duration_seconds, min_seconds, "discarded session shorter than the minimum"
+                );
+            }
+            return Ok(false);
         }
-        Ok(())
+        self.sync_wakeup.notify_one();
+        self.sync_automatically().await?;
+        Ok(true)
+    }
+
+    fn min_session_seconds(&self) -> Result<u64> {
+        Ok(self
+            .config
+            .read()
+            .map_err(|_| anyhow!("configuration lock is poisoned"))?
+            .min_session_seconds)
     }
 
     /// Notify that a tracked game stopped, when notifications are on for it
@@ -1089,11 +1107,12 @@ impl DaemonState {
     }
 
     pub fn recover_sessions(&self, ended_at: Timestamp) -> Result<usize> {
+        let min_seconds = self.min_session_seconds()?;
         Ok(self
             .db
             .lock()
             .map_err(|_| anyhow!("database lock is poisoned"))?
-            .recover_active_sessions(ended_at)?
+            .recover_active_sessions(ended_at, min_seconds)?
             .len())
     }
 
@@ -1210,6 +1229,37 @@ mod tests {
         assert_eq!(status.active_sessions, 0);
         assert_eq!(status.sync.pending_sessions, 1);
         assert!(!status.configured);
+    }
+
+    #[tokio::test]
+    async fn sessions_shorter_than_the_configured_minimum_are_discarded() {
+        let fixture = Fixture::new().await;
+        let profile = add_profile(&fixture, "480");
+        let state = &fixture.state;
+        state.set_min_session_seconds(60).unwrap();
+        assert!(state.set_min_session_seconds(3_601).is_err());
+
+        let short = state
+            .session_started(profile.id, "480", at("2026-09-09T00:00:00Z"))
+            .unwrap();
+        assert!(
+            !state
+                .session_finished(short, 59, at("2026-09-09T00:00:59Z"))
+                .await
+                .unwrap()
+        );
+        let long = state
+            .session_started(profile.id, "480", at("2026-09-09T01:00:00Z"))
+            .unwrap();
+        assert!(
+            state
+                .session_finished(long, 60, at("2026-09-09T01:01:00Z"))
+                .await
+                .unwrap()
+        );
+        let status = state.status().unwrap();
+        assert_eq!(status.active_sessions, 0);
+        assert_eq!(status.sync.pending_sessions, 1);
     }
 
     #[tokio::test]
@@ -1424,7 +1474,9 @@ mod tests {
             let mut database = state.db.lock().unwrap();
             let now = Timestamp::now();
             let session = database.begin_session(profile_id, "480", now).unwrap();
-            database.close_session(session.session_id, 60, now).unwrap();
+            database
+                .close_session(session.session_id, 60, now, 0)
+                .unwrap();
             database
                 .mark_sync_succeeded("480", &[session.session_id], &[])
                 .unwrap();
@@ -1453,7 +1505,9 @@ mod tests {
         {
             let mut database = state.db.lock().unwrap();
             let session = database.begin_session(profile_id, "480", now).unwrap();
-            database.close_session(session.session_id, 60, now).unwrap();
+            database
+                .close_session(session.session_id, 60, now, 0)
+                .unwrap();
         }
         // A server that accepts the upload and never answers.
         let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
