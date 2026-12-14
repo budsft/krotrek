@@ -180,14 +180,13 @@ impl DaemonState {
         }
         let sync_client = make_sync_client(&config_store, &config);
         let catalog_fetcher = CatalogFetcher::new()?;
-        let notifier = Notifier::new(session_connection, paths.cache_dir.clone());
         Ok(Arc::new(Self {
             db: Arc::new(Mutex::new(database)),
             paths,
             config_store,
             paused: AtomicBool::new(config.paused),
             config: RwLock::new(config),
-            notifier,
+            notifier: Notifier::new(session_connection),
             catalog_fetcher,
             sync_client: RwLock::new(sync_client),
             last_error: RwLock::new(None),
@@ -883,7 +882,6 @@ impl DaemonState {
     pub async fn achievement_snapshot(
         self: &Arc<Self>,
         profile_id: Uuid,
-        game_name: &str,
         profile_notifications_enabled: bool,
         observations: &[AchievementObservation],
         definitions: &BTreeMap<String, AchievementDefinition>,
@@ -920,7 +918,6 @@ impl DaemonState {
             match self
                 .notifier
                 .achievement_unlocked(
-                    game_name,
                     &unlock.achievement_key,
                     definition.and_then(|value| value.display_name.as_deref()),
                     definition.and_then(|value| value.description.as_deref()),
@@ -1373,7 +1370,6 @@ mod tests {
             state
                 .achievement_snapshot(
                     profile.id,
-                    "Spacewar",
                     profile.notifications_enabled,
                     &observations,
                     &BTreeMap::new(),
