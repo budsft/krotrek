@@ -518,6 +518,11 @@ impl ClientRust {
             .map_err(|error| redact_error(&user_error(&error)))
     }
 
+    pub fn save_min_session_seconds(&mut self, seconds: u64) -> Result<(), String> {
+        self.unit_method_u64("SetMinSessionDuration", seconds)
+            .map_err(|error| redact_error(&user_error(&error)))
+    }
+
     pub fn save_process_scanning(
         &mut self,
         enabled: bool,

@@ -122,6 +122,8 @@ mod ffi {
             interval_seconds: i32,
         ) -> bool;
         #[qinvokable]
+        fn save_min_session_seconds(self: Pin<&mut KrotrekClient>, seconds: i32) -> bool;
+        #[qinvokable]
         fn restore_ignored_launched_game(self: Pin<&mut KrotrekClient>, app_id: QString);
         #[qinvokable]
         fn add_available_games(
@@ -514,6 +516,22 @@ impl ffi::KrotrekClient {
                     seconds,
                 )
             });
+        match result {
+            Ok(()) => {
+                self.as_mut().refresh();
+                true
+            }
+            Err(message) => {
+                self.as_mut().set_error(message);
+                false
+            }
+        }
+    }
+
+    fn save_min_session_seconds(mut self: Pin<&mut Self>, seconds: i32) -> bool {
+        let result = u64::try_from(seconds)
+            .map_err(|_| "minimum session length cannot be negative".to_owned())
+            .and_then(|seconds| self.as_mut().rust_mut().save_min_session_seconds(seconds));
         match result {
             Ok(()) => {
                 self.as_mut().refresh();

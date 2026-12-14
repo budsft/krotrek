@@ -12,6 +12,8 @@ const APP_DIR: &str = "krotrek";
 const CONFIG_FILE: &str = "config.json";
 const TOKEN_FILE: &str = "api-token";
 const STEAMGRIDDB_KEY_FILE: &str = "steamgriddb-api-key";
+/// Upper bound for [`AppConfig::min_session_seconds`]: one hour.
+pub const MAX_MIN_SESSION_SECONDS: u64 = 3_600;
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -25,6 +27,8 @@ pub enum ConfigError {
     InvalidDiscoveryInterval,
     #[error("process scan interval must be between 3 and 300 seconds")]
     InvalidProcessScanInterval,
+    #[error("minimum session length must be at most 3600 seconds")]
+    InvalidMinSessionDuration,
     #[error("ignored Steam game is invalid: {0}")]
     InvalidIgnoredLaunchedGame(String),
     #[error("discovery location is invalid: {0}")]
@@ -243,6 +247,10 @@ pub struct AppConfig {
     /// such games to the Library when they are not there yet.
     pub steam_launch_detection: bool,
     pub process_scan_interval_seconds: u64,
+    /// Play sessions shorter than this are discarded instead of recorded, so
+    /// a mistaken launch or an early crash does not count.  Zero keeps every
+    /// session of at least one second.
+    pub min_session_seconds: u64,
     /// Games removed and ignored, by AppID with their last known title, that
     /// Steam launch detection must not add back.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -267,6 +275,7 @@ impl Default for AppConfig {
             process_scan_enabled: true,
             steam_launch_detection: true,
             process_scan_interval_seconds: 10,
+            min_session_seconds: 0,
             ignored_launched_games: BTreeMap::new(),
         }
     }
@@ -283,6 +292,9 @@ impl AppConfig {
         }
         if !(3..=300).contains(&self.process_scan_interval_seconds) {
             return Err(ConfigError::InvalidProcessScanInterval);
+        }
+        if self.min_session_seconds > MAX_MIN_SESSION_SECONDS {
+            return Err(ConfigError::InvalidMinSessionDuration);
         }
         for app_id in self.ignored_launched_games.keys() {
             crate::models::canonical_steam_app_id(app_id)

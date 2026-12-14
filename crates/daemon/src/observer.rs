@@ -396,25 +396,27 @@ impl Observer {
                     }
                 }
                 SessionEvent::Completed(completed) => {
-                    if let Err(error) = self
+                    let recorded = self
                         .state
                         .session_finished(
                             completed.session_id,
                             completed.duration_seconds,
                             unix_to_utc(completed.ended_at_unix),
                         )
-                        .await
-                    {
+                        .await;
+                    // A session too short to count is not announced either.
+                    if let Err(error) = &recorded {
                         warn!(error = %error, app_id = %profile.app_id, "could not persist completed session");
-                    } else if let Err(error) = self
-                        .state
-                        .game_stopped(
-                            &profile.app_id,
-                            &profile.display_name,
-                            profile.notifications_enabled,
-                            completed.duration_seconds,
-                        )
-                        .await
+                    } else if matches!(recorded, Ok(true))
+                        && let Err(error) = self
+                            .state
+                            .game_stopped(
+                                &profile.app_id,
+                                &profile.display_name,
+                                profile.notifications_enabled,
+                                completed.duration_seconds,
+                            )
+                            .await
                     {
                         warn!(error = %error, app_id = %profile.app_id, "could not notify that the game stopped");
                     }

@@ -43,6 +43,7 @@ struct DiscoverySettingsView {
     process_scan_enabled: bool,
     steam_launch_detection: bool,
     process_scan_interval_seconds: u64,
+    min_session_seconds: u64,
     ignored_launched_games: BTreeMap<String, String>,
     /// Steam games found by locations that add them on activity, not in the
     /// Library and not ignored; most recently played first.
@@ -93,6 +94,7 @@ impl DaemonState {
             process_scan_enabled: config.process_scan_enabled,
             steam_launch_detection: config.steam_launch_detection,
             process_scan_interval_seconds: config.process_scan_interval_seconds,
+            min_session_seconds: config.min_session_seconds,
             ignored_launched_games: config.ignored_launched_games.clone(),
             available_games,
             scans,
@@ -409,6 +411,21 @@ impl DaemonState {
         next.process_scan_enabled = enabled;
         next.steam_launch_detection = steam_launch_detection;
         next.process_scan_interval_seconds = interval_seconds;
+        next.validate_discovery()?;
+        self.config_store.save(&next)?;
+        *config = next;
+        Ok(())
+    }
+
+    /// Save the shortest play session that is recorded.  Sessions that end
+    /// from now on, or are recovered after a restart, use it.
+    pub fn set_min_session_seconds(&self, seconds: u64) -> Result<()> {
+        let mut config = self
+            .config
+            .write()
+            .map_err(|_| anyhow!("configuration lock is poisoned"))?;
+        let mut next = config.clone();
+        next.min_session_seconds = seconds;
         next.validate_discovery()?;
         self.config_store.save(&next)?;
         *config = next;
@@ -2040,7 +2057,9 @@ mod tests {
             let session = database
                 .begin_session(played.profile.id, "620", now)
                 .unwrap();
-            database.close_session(session.session_id, 60, now).unwrap();
+            database
+                .close_session(session.session_id, 60, now, 0)
+                .unwrap();
             let mut matcher = krotrek_core::ProcessMatcher::new("game.exe");
             matcher.wine_prefix = Some(old.clone());
             matcher.path_prefix = Some(old.join("drive_c/Game"));
