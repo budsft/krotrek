@@ -213,6 +213,8 @@ mod ffi {
             request_json: QString,
         ) -> bool;
         #[qinvokable]
+        fn delete_sessions(self: Pin<&mut KrotrekClient>, session_ids_json: QString) -> bool;
+        #[qinvokable]
         fn preview_import(self: Pin<&mut KrotrekClient>, path: QString) -> bool;
         #[qinvokable]
         fn import_sessions(self: Pin<&mut KrotrekClient>, path: QString) -> bool;
@@ -717,6 +719,26 @@ impl ffi::KrotrekClient {
                 self.as_mut().clear_error();
             }
             Err(message) => self.as_mut().set_error(message),
+        }
+    }
+
+    /// Delete sessions, then reload the totals and the session list.  The
+    /// game page reloads its own detail.
+    fn delete_sessions(mut self: Pin<&mut Self>, session_ids_json: QString) -> bool {
+        let result = self
+            .as_mut()
+            .rust_mut()
+            .delete_sessions(&string(&session_ids_json));
+        match result {
+            Ok(_) => {
+                self.as_mut().refresh();
+                self.as_mut().load_sessions();
+                true
+            }
+            Err(message) => {
+                self.as_mut().set_error(message);
+                false
+            }
         }
     }
 

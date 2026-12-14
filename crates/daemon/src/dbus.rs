@@ -192,6 +192,13 @@ impl DbusApi {
             .map_err(fdo_error)
     }
 
+    async fn delete_sessions(&self, session_ids_json: String) -> zbus::fdo::Result<u32> {
+        self.state
+            .delete_sessions_json(&session_ids_json)
+            .map(|deleted| u32::try_from(deleted).unwrap_or(u32::MAX))
+            .map_err(fdo_error)
+    }
+
     async fn preview_session_import(&self, document_json: String) -> zbus::fdo::Result<String> {
         self.state
             .preview_session_import_json(&document_json)

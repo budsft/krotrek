@@ -605,6 +605,13 @@ impl ClientRust {
         Ok(path)
     }
 
+    /// Delete the sessions in `session_ids_json`, a JSON array of ids;
+    /// returns how many were removed.
+    pub fn delete_sessions(&mut self, session_ids_json: &str) -> Result<u32, String> {
+        self.call::<_, u32>("DeleteSessions", &session_ids_json)
+            .map_err(|error| redact_error(&user_error(&error)))
+    }
+
     pub fn preview_import(&mut self, path: &str) -> Result<String, String> {
         let document = read_export_file(Path::new(path))?;
         self.json_method_arg("PreviewSessionImport", &document)

@@ -403,7 +403,7 @@ Kirigami.Page {
                                 Controls.CheckBox {
                                     id: rowCheck
                                     checked: page.checkedIds[row.modelData.session_id] === true
-                                    Accessible.name: qsTr("Export %1 session").arg(row.modelData.title)
+                                    Accessible.name: qsTr("Select %1 session").arg(row.modelData.title)
                                     onToggled: page.setChecked(row.modelData.session_id, checked)
                                 }
                                 ColumnLayout {
@@ -465,7 +465,7 @@ Kirigami.Page {
                         id: actionGrid
                         readonly property bool narrow: cardColumn.width < 520
                         Layout.fillWidth: true
-                        columns: narrow ? 2 : 5
+                        columns: narrow ? 2 : 6
                         columnSpacing: Kirigami.Units.smallSpacing
                         rowSpacing: Kirigami.Units.smallSpacing
                         StatBlock {
@@ -492,6 +492,23 @@ Kirigami.Page {
                             onClicked: page.setAll(false)
                         }
                         Controls.Button {
+                            objectName: "deleteSelectedSessionsButton"
+                            Layout.columnSpan: actionGrid.narrow ? 2 : 1
+                            Layout.alignment: Qt.AlignRight
+                            text: qsTr("Delete selected…")
+                            icon.name: "edit-delete"
+                            enabled: !!page.client && page.client.connected
+                                && page.selectedSessions().length > 0
+                            onClicked: {
+                                let selected = page.selectedSessions()
+                                deleteSessionsDialog.sessions = selected
+                                deleteSessionsDialog.maybeSynced = true
+                                deleteSessionsDialog.sessionText = selected.length === 1
+                                    ? selected[0].title + " · " + page.startedText(selected[0]) : ""
+                                deleteSessionsDialog.open()
+                            }
+                        }
+                        Controls.Button {
                             Layout.columnSpan: actionGrid.narrow ? 2 : 1
                             Layout.alignment: Qt.AlignRight
                             text: qsTr("Export selected…")
@@ -509,6 +526,12 @@ Kirigami.Page {
                 }
             }
         }
+    }
+
+    DeleteSessionsDialog {
+        id: deleteSessionsDialog
+        parent: page.appWindow && page.appWindow.contentItem ? page.appWindow.contentItem : page
+        client: page.client
     }
 
     SteamImportDialog {
