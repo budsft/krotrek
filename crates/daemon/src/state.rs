@@ -180,13 +180,14 @@ impl DaemonState {
         }
         let sync_client = make_sync_client(&config_store, &config);
         let catalog_fetcher = CatalogFetcher::new()?;
+        let notifier = Notifier::new(session_connection, paths.cache_dir.clone());
         Ok(Arc::new(Self {
             db: Arc::new(Mutex::new(database)),
             paths,
             config_store,
             paused: AtomicBool::new(config.paused),
             config: RwLock::new(config),
-            notifier: Notifier::new(session_connection),
+            notifier,
             catalog_fetcher,
             sync_client: RwLock::new(sync_client),
             last_error: RwLock::new(None),
@@ -893,7 +894,6 @@ impl DaemonState {
                     definition.and_then(|value| value.display_name.as_deref()),
                     definition.and_then(|value| value.description.as_deref()),
                     notification_icon.as_deref(),
-                    unlock.unlocked_at.map(|time| time.to_rfc3339()).as_deref(),
                 )
                 .await
             {
