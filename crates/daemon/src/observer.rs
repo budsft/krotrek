@@ -626,7 +626,6 @@ impl Observer {
             .state
             .achievement_snapshot(
                 profile.id,
-                &profile.display_name,
                 profile.notifications_enabled,
                 &observations,
                 &definitions,
