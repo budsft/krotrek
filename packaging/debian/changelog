@@ -1,3 +1,13 @@
+krotrek (0.2.11) unstable; urgency=medium
+
+  * New "Minimum session" setting on the Discovery page: play sessions
+    shorter than it, such as a game opened by mistake or one that crashed
+    at launch, are not recorded.
+  * Achievement notifications show the icon larger, on the left, with the
+    achievement name beside it, and no longer show the unlock time.
+
+ -- budsft <budsft@gmail.com>  Sun, 13 Dec 2026 22:33:57 -0700
+
 krotrek (0.2.10) unstable; urgency=medium
 
   * Download achievement icons from Steam's current image host, so newer
