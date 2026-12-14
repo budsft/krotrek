@@ -3406,6 +3406,22 @@ impl Database {
         Ok(())
     }
 
+    /// Delete completed sessions by id and return how many were removed.
+    /// Unknown ids are ignored.  Krollect has no way to delete an uploaded
+    /// session, so a synced one is removed here only.
+    pub fn delete_sessions(&mut self, session_ids: &[Uuid]) -> Result<usize, DatabaseError> {
+        let tx = self.conn.transaction()?;
+        let mut deleted = 0;
+        for session_id in session_ids {
+            deleted += tx.execute(
+                "DELETE FROM completed_sessions WHERE session_id = ?1",
+                [session_id.to_string()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(deleted)
+    }
+
     /// Merge an export into this database.  With `dry_run` the same work is
     /// done inside a transaction that is rolled back, so a preview always
     /// matches the real import.  Sessions are keyed by UUID: identical ones
@@ -4317,6 +4333,29 @@ mod tests {
                 .is_none()
         );
         assert!(db.active_sessions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn deleted_sessions_leave_totals_and_the_sync_queue() {
+        let mut db = Database::open_in_memory().unwrap();
+        let profile = profile();
+        db.upsert_profile(&profile).unwrap();
+        let now = Timestamp::now();
+        let kept = db.begin_session(profile.id, "480", now).unwrap();
+        db.close_session(kept.session_id, 60, now, 0).unwrap();
+        let deleted = db.begin_session(profile.id, "480", now).unwrap();
+        db.close_session(deleted.session_id, 30, now, 0).unwrap();
+
+        assert_eq!(
+            db.delete_sessions(&[deleted.session_id, Uuid::new_v4()])
+                .unwrap(),
+            1
+        );
+        let sessions = db.transfer_sessions().unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].session_id, kept.session_id);
+        let batch = db.pending_batch("480", 100, 100).unwrap().unwrap();
+        assert_eq!(batch.session_ids, vec![kept.session_id]);
     }
 
     #[test]

@@ -1239,7 +1239,35 @@ Kirigami.ScrollablePage {
                                 color: sessionRow.modelData.synced
                                     ? Kirigami.Theme.disabledTextColor : Kirigami.Theme.neutralTextColor
                             }
+                            Controls.ToolButton {
+                                id: deleteSessionButton
+                                objectName: "deleteSessionButton"
+                                icon.name: "edit-delete"
+                                opacity: hovered || visualFocus ? 1 : 0.45
+                                text: qsTr("Delete session")
+                                display: Controls.AbstractButton.IconOnly
+                                Controls.ToolTip.visible: hovered
+                                Controls.ToolTip.text: text
+                                onClicked: {
+                                    deleteSessionsDialog.sessions = [sessionRow.modelData]
+                                    deleteSessionsDialog.maybeSynced = sessionRow.modelData.synced === true
+                                    deleteSessionsDialog.sessionText =
+                                        page.sessionDate(sessionRow.modelData.ended_at)
+                                    deleteSessionsDialog.open()
+                                }
+                            }
                         }
+                    }
+                    Controls.Label {
+                        objectName: "olderSessionsHint"
+                        visible: (page.detail.session_count || 0)
+                            > (page.detail.recent_sessions ? page.detail.recent_sessions.length : 0)
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        text: qsTr("Showing the latest %1. Older sessions are listed, and can be deleted, on the Transfer page.")
+                            .arg(page.detail.recent_sessions ? page.detail.recent_sessions.length : 0)
+                        font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
+                        color: Kirigami.Theme.disabledTextColor
                     }
                     Controls.Button {
                         id: exportSessionsButton
@@ -1728,6 +1756,14 @@ Kirigami.ScrollablePage {
         client: page.client
         appId: page.detail.summary ? page.detail.summary.app_id : ""
         gameTitle: page.detail.summary ? page.detail.summary.title || "" : ""
+    }
+
+    DeleteSessionsDialog {
+        id: deleteSessionsDialog
+        parent: page.appWindow && page.appWindow.contentItem
+                ? page.appWindow.contentItem : page
+        client: page.client
+        onDeleted: page.client.load_library_game(page.profileId)
     }
 
     RemoveGameDialog {

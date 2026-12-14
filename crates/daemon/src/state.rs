@@ -354,6 +354,19 @@ impl DaemonState {
         Ok(())
     }
 
+    /// Delete completed sessions, given as a JSON array of ids, and return
+    /// how many were removed.  Synced ones stay on Krollect.
+    pub fn delete_sessions_json(&self, session_ids_json: &str) -> Result<usize> {
+        let session_ids: Vec<Uuid> = serde_json::from_str(session_ids_json)?;
+        let deleted = self
+            .db
+            .lock()
+            .map_err(|_| anyhow!("database lock is poisoned"))?
+            .delete_sessions(&session_ids)?;
+        info!(deleted, "deleted play sessions");
+        Ok(deleted)
+    }
+
     /// Validate an export file's content and report what importing it would
     /// do, without changing anything.
     pub fn preview_session_import_json(&self, document_json: &str) -> Result<String> {
