@@ -713,6 +713,36 @@ Kirigami.ScrollablePage {
                     GradientStop { position: 1.0; color: Kirigami.Theme.backgroundColor }
                 }
             }
+            // The window frame leaves a strip above and to the right of the page,
+            // where the artwork would end in a hard line.  Fade it out there;
+            // the top fade stays at the visible edge while the page scrolls.
+            Rectangle {
+                objectName: "backdropTopFade"
+                anchors.left: parent.left
+                anchors.right: parent.right
+                y: Math.max(0, page.flickable.contentY)
+                height: Kirigami.Units.gridUnit * 4
+                gradient: Gradient {
+                    GradientStop { position: 0.0; color: Kirigami.Theme.backgroundColor }
+                    GradientStop { position: 0.25; color: Qt.alpha(Kirigami.Theme.backgroundColor, 0.7) }
+                    GradientStop { position: 0.6; color: Qt.alpha(Kirigami.Theme.backgroundColor, 0.2) }
+                    GradientStop { position: 1.0; color: Qt.alpha(Kirigami.Theme.backgroundColor, 0) }
+                }
+            }
+            Rectangle {
+                objectName: "backdropRightFade"
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                anchors.right: parent.right
+                width: Kirigami.Units.gridUnit * 3
+                gradient: Gradient {
+                    orientation: Gradient.Horizontal
+                    GradientStop { position: 0.0; color: Qt.alpha(Kirigami.Theme.backgroundColor, 0) }
+                    GradientStop { position: 0.4; color: Qt.alpha(Kirigami.Theme.backgroundColor, 0.2) }
+                    GradientStop { position: 0.75; color: Qt.alpha(Kirigami.Theme.backgroundColor, 0.7) }
+                    GradientStop { position: 1.0; color: Kirigami.Theme.backgroundColor }
+                }
+            }
         }
 
         ColumnLayout {
