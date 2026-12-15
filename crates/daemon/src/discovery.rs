@@ -35,6 +35,9 @@ struct AvailableGameView {
 
 /// Language of the achievement catalogs Krotrek keeps.
 pub(crate) const CATALOG_LANGUAGE: &str = "english";
+/// How old a game's global achievement rates may get before they are fetched
+/// again; Steam recomputes them about daily.
+const RARITY_REFRESH_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Serialize)]
 struct DiscoverySettingsView {
@@ -528,7 +531,7 @@ impl DaemonState {
         Ok(serde_json::to_string(&library)?)
     }
 
-    pub fn library_game_json(&self, profile_id: &str) -> Result<String> {
+    pub fn library_game_json(self: &Arc<Self>, profile_id: &str) -> Result<String> {
         let profile_id = Uuid::parse_str(profile_id)?;
         let mut detail = self
             .db
@@ -539,7 +542,68 @@ impl DaemonState {
         self.add_artwork(&mut detail.summary);
         // The game open in the window gets its icons first.
         self.prioritize_icons(&detail.summary.app_id);
+        self.refresh_rarity_if_due(&detail.summary.app_id);
         Ok(serde_json::to_string(&detail)?)
+    }
+
+    /// Steam's global achievement rates change daily, but a game's catalog is
+    /// otherwise fetched only when it is added or refreshed by hand.  When an
+    /// opened game's catalog is older than [`RARITY_REFRESH_INTERVAL`], fetch
+    /// the official one again in the background; the merge keeps the newest
+    /// rates, and the changed summary reloads the open page.
+    fn refresh_rarity_if_due(self: &Arc<Self>, app_id: &str) {
+        if self.is_paused() || !self.claim_rarity_refresh(app_id, Timestamp::now(), Instant::now())
+        {
+            return;
+        }
+        let state = Arc::clone(self);
+        let app_id = app_id.to_owned();
+        let _worker = tokio::spawn(async move {
+            let Ok(gate) = state.metadata_gate(&app_id) else {
+                return;
+            };
+            let _metadata_guard = gate.lock().await;
+            match state
+                .catalog_fetcher
+                .fetch_official(&app_id, CATALOG_LANGUAGE)
+                .await
+            {
+                Ok(official) => match state.store_catalog(&official) {
+                    // A refresh can bring achievements added since the last one.
+                    Ok(()) => state.icon_wakeup.notify_one(),
+                    Err(error) => warn!(%error, app_id, "could not store refreshed catalog"),
+                },
+                Err(error) => debug!(%error, app_id, "global achievement rates not refreshed"),
+            }
+        });
+    }
+
+    /// Whether `app_id` has a catalog older than [`RARITY_REFRESH_INTERVAL`]
+    /// whose rates were not already requested within that interval.  A
+    /// `true` answer records the request, so reopening the page, or a
+    /// request that fails, does not repeat it until the interval passes.
+    fn claim_rarity_refresh(&self, app_id: &str, now: Timestamp, now_instant: Instant) -> bool {
+        let refreshed_at = self
+            .db
+            .lock()
+            .ok()
+            .and_then(|database| database.catalog_refreshed_at(app_id, CATALOG_LANGUAGE).ok())
+            .flatten();
+        let interval = time::Duration::seconds(RARITY_REFRESH_INTERVAL.as_secs() as i64);
+        // A game without a catalog yet gets one from the metadata fetch.
+        if refreshed_at.is_none_or(|refreshed_at| now < refreshed_at + interval) {
+            return false;
+        }
+        let Ok(mut attempts) = self.rarity_refresh_attempts.lock() else {
+            return false;
+        };
+        if attempts.get(app_id).is_some_and(|tried| {
+            now_instant.saturating_duration_since(*tried) < RARITY_REFRESH_INTERVAL
+        }) {
+            return false;
+        }
+        attempts.insert(app_id.to_owned(), now_instant);
+        true
     }
 
     fn add_artwork(&self, summary: &mut LibraryGameSummary) {
@@ -1735,6 +1799,47 @@ mod tests {
                 .find(|status| status.location_id == location_id && status.state == "complete")
                 .and_then(|status| status.completed_at)
         }
+    }
+
+    #[tokio::test]
+    async fn opening_a_game_refreshes_rarity_once_a_day_when_due() {
+        let fixture = Fixture::new().await;
+        let state = &fixture.state;
+        let fetched = Timestamp::parse_rfc3339("2026-12-01T00:00:00Z").unwrap();
+        let mut catalog = krotrek_core::catalog::parse_official_response(
+            r#"{"response":{"achievements":[{"internal_name":"FRAct1Complete","player_percent_unlocked":"24.8"}]}}"#,
+            "2694490",
+            CATALOG_LANGUAGE,
+        )
+        .unwrap();
+        catalog.fetched_at = fetched;
+        state
+            .db
+            .lock()
+            .unwrap()
+            .upsert_achievement_catalog(&catalog)
+            .unwrap();
+        let opened = Instant::now();
+        let day = time::Duration::days(1);
+
+        // Not due within a day of the last fetch.
+        assert!(!state.claim_rarity_refresh(
+            "2694490",
+            fetched + time::Duration::hours(23),
+            opened
+        ));
+        // Due after it; reopening the page, or a failed request, does not
+        // ask again until another day has passed.
+        let later = fetched + day + time::Duration::hours(1);
+        assert!(state.claim_rarity_refresh("2694490", later, opened));
+        assert!(!state.claim_rarity_refresh("2694490", later, opened + Duration::from_secs(60)));
+        assert!(state.claim_rarity_refresh(
+            "2694490",
+            later + day,
+            opened + RARITY_REFRESH_INTERVAL + Duration::from_secs(60)
+        ));
+        // A game without a catalog gets one from the metadata fetch instead.
+        assert!(!state.claim_rarity_refresh("480", later, opened));
     }
 
     /// A Valve binary KeyValues section.

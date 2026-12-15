@@ -383,7 +383,9 @@ fn merge_metadata(existing: &mut AchievementMetadata, incoming: &AchievementMeta
         existing.description = incoming.description.clone();
     }
     existing.hidden |= incoming.hidden;
-    if existing.rarity_percent.is_none() {
+    // Global rates change daily, so the newest one wins; a source without
+    // rates (a local Steam schema) keeps the stored one.
+    if incoming.rarity_percent.is_some() {
         existing.rarity_percent = incoming.rarity_percent;
     }
     existing.unlocked_asset = merge_asset_ref(
@@ -3039,6 +3041,33 @@ mod tests {
                 .as_deref(),
             Some("Updated")
         );
+    }
+
+    #[test]
+    fn merge_takes_the_newest_rarity_and_keeps_it_when_absent() {
+        let mut base = parse_official_response(
+            r#"{"response":{"achievements":[{"internal_name":"FRAct1Complete","player_percent_unlocked":"24.8"}]}}"#,
+            "2694490",
+            "english",
+        )
+        .unwrap();
+        let refreshed = parse_official_response(
+            r#"{"response":{"achievements":[{"internal_name":"FRAct1Complete","player_percent_unlocked":"19.3"}]}}"#,
+            "2694490",
+            "english",
+        )
+        .unwrap();
+        base.merge(&refreshed).unwrap();
+        assert_eq!(base.achievements[0].rarity_percent, Some(19.3));
+
+        let without_rates = parse_official_response(
+            r#"{"response":{"achievements":[{"internal_name":"FRAct1Complete"}]}}"#,
+            "2694490",
+            "english",
+        )
+        .unwrap();
+        base.merge(&without_rates).unwrap();
+        assert_eq!(base.achievements[0].rarity_percent, Some(19.3));
     }
 
     #[test]
