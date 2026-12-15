@@ -1,3 +1,15 @@
+krotrek (0.2.14) unstable; urgency=medium
+
+  * Global achievement rates follow Steam's again: opening a game whose
+    achievement list is over a day old fetches the current rates, and a
+    refresh now replaces the stored ones.
+  * The achievement panel on the game page stays below the header when the
+    window is resized, and its latest unlock is slightly smaller.
+  * The game page's artwork fades out at the window's edge instead of
+    ending in a hard line.
+
+ -- budsft <budsft@gmail.com>  Mon, 14 Dec 2026 21:39:17 -0700
+
 krotrek (0.2.13) unstable; urgency=medium
 
   * Achievement notifications show the icon in the notification's icon
