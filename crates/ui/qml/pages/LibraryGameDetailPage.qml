@@ -668,7 +668,7 @@ Kirigami.ScrollablePage {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            readonly property real headerHeight: content.anchors.margins + heroGrid.y + heroGrid.height
+            readonly property real headerHeight: content.anchors.margins + headerColumn.y + headerColumn.height
                                                  + Kirigami.Units.gridUnit * 5
             // Heroes are about 3:1; a taller backdrop would show only a thin slice.
             height: backdropImage.hero ? Math.min(headerHeight, width / 2) : headerHeight
@@ -724,18 +724,17 @@ Kirigami.ScrollablePage {
             anchors.margins: Kirigami.Units.gridUnit * 1.5
             spacing: Kirigami.Units.gridUnit
 
-            GridLayout {
-                id: heroGrid
+            // The achievement panel stays below the header at every window
+            // width, so resizing never moves it to another place.
+            ColumnLayout {
+                id: headerColumn
                 Layout.fillWidth: true
-                columns: content.wide ? 2 : 1
-                columnSpacing: Kirigami.Units.gridUnit * 2
-                rowSpacing: Kirigami.Units.gridUnit
+                spacing: Kirigami.Units.gridUnit
 
                 ColumnLayout {
                     objectName: "gameDetailsBox"
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
-                    Layout.alignment: Qt.AlignBottom
                     spacing: 14
 
                     // Rows here wrap rather than widen the page in a narrow window.
@@ -872,9 +871,7 @@ Kirigami.ScrollablePage {
                 Controls.ItemDelegate {
                     id: achievementPanel
                     objectName: "achievementPreviewPanel"
-                    Layout.fillWidth: !content.wide
-                    Layout.preferredWidth: content.wide ? 400 : -1
-                    Layout.alignment: Qt.AlignBottom
+                    Layout.fillWidth: true
                     leftPadding: 18
                     rightPadding: 18
                     topPadding: 16
@@ -955,17 +952,18 @@ Kirigami.ScrollablePage {
                         }
 
                         // A wide panel gives the latest unlock its left half and
-                        // fills the right half with two rows of four icons; a
-                        // narrow one stacks them, with as many icons a row as fit.
+                        // fills the right half with two rows of icons; a narrow one
+                        // stacks them.  Only the Minimal layout gets that narrow:
+                        // the smallest Classic and Modern windows leave 480.
                         GridLayout {
                             id: achievementBody
                             objectName: "achievementPanelBody"
-                            readonly property bool split: achievementPanel.availableWidth >= 520
+                            readonly property bool split: achievementPanel.availableWidth >= 460
                             readonly property real half: (achievementPanel.availableWidth - columnSpacing) / 2
                             Layout.fillWidth: true
                             columns: split ? 2 : 1
                             columnSpacing: 18
-                            rowSpacing: 14
+                            rowSpacing: 12
 
                             Rectangle {
                                 id: featuredTile
@@ -981,16 +979,17 @@ Kirigami.ScrollablePage {
                                 RowLayout {
                                     id: featuredRow
                                     anchors.fill: parent
-                                    anchors.margins: 12
-                                    spacing: 14
+                                    anchors.margins: 10
+                                    spacing: 12
                                     AchievementIcon {
+                                        id: featuredIcon
                                         objectName: "featuredAchievementIcon"
                                         // As tall as the icon grid beside it, within reason,
                                         // and leaving most of the tile to the text.
                                         readonly property real side: achievementBody.split && achievementGrid.visible
-                                            ? Math.max(64, Math.min(96, achievementBody.half * 0.28,
+                                            ? Math.max(58, Math.min(86, achievementBody.half * 0.24,
                                                                     achievementGrid.height - 2 * featuredRow.anchors.margins))
-                                            : 64
+                                            : 58
                                         Layout.preferredWidth: side
                                         Layout.preferredHeight: side
                                         Layout.alignment: Qt.AlignVCenter
@@ -1006,13 +1005,13 @@ Kirigami.ScrollablePage {
                                         Layout.fillWidth: true
                                         Layout.minimumWidth: 0
                                         Layout.alignment: Qt.AlignVCenter
-                                        spacing: 3
+                                        spacing: 2
                                         Controls.Label {
                                             Layout.fillWidth: true
                                             visible: !!page.featuredAchievement()
                                             text: page.featuredAchievement() && page.featuredAchievement().unlocked
                                                 ? qsTr("Latest unlock") : qsTr("Up next")
-                                            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.85
+                                            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.78
                                             font.weight: Font.DemiBold
                                             font.letterSpacing: 1.2
                                             font.capitalization: Font.AllUppercase
@@ -1028,7 +1027,7 @@ Kirigami.ScrollablePage {
                                                     : (page.hasAchievementData()
                                                        ? qsTr("No achievements unlocked yet")
                                                        : qsTr("Achievement details unavailable"))
-                                            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.15
+                                            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.05
                                             font.bold: true
                                             wrapMode: Text.Wrap
                                             elide: Text.ElideRight
@@ -1043,29 +1042,35 @@ Kirigami.ScrollablePage {
                                                        ? qsTr("Your first unlock will show here")
                                                        : qsTr("Restart the service after updating to load them"))
                                             visible: text.length > 0
-                                            font.pointSize: Kirigami.Theme.defaultFont.pointSize
+                                            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.92
                                             color: page.featuredAchievement() || page.hasAchievementData()
                                                 ? Kirigami.Theme.disabledTextColor : Kirigami.Theme.neutralTextColor
                                             wrapMode: Text.Wrap
                                             elide: Text.ElideRight
                                             maximumLineCount: 3
                                         }
-                                        // When it was unlocked and how many players have it.
+                                        // When it was unlocked and how many players have it,
+                                        // shortened where the tile is narrow.
                                         Controls.Label {
+                                            id: featuredMeta
                                             objectName: "featuredAchievementMeta"
                                             Layout.fillWidth: true
-                                            Layout.topMargin: 2
+                                            Layout.topMargin: 1
                                             readonly property var item: page.featuredAchievement()
+                                            readonly property string date: page.achievementDate(item)
+                                            readonly property string rate: page.globalPercentage(item)
+                                            readonly property string full: rate === "—" ? date
+                                                : qsTr("%1 · %2 of players").arg(date).arg(rate)
+                                            readonly property real room:
+                                                (achievementBody.split ? achievementBody.half : achievementPanel.availableWidth)
+                                                - 2 * featuredRow.anchors.margins - featuredRow.spacing - featuredIcon.side
                                             visible: !!item && !!item.unlocked
-                                            text: !item ? "" : [page.achievementDate(item),
-                                                                page.globalPercentage(item) !== "—"
-                                                                    ? qsTr("%1 of players").arg(page.globalPercentage(item)) : ""]
-                                                .filter(function(part) { return part.length > 0 }).join(" · ")
-                                            wrapMode: Text.Wrap
+                                            text: rate === "—" || featuredMetaMetrics.advanceWidth(full) <= room
+                                                ? full : qsTr("%1 · %2").arg(date).arg(rate)
                                             elide: Text.ElideRight
-                                            maximumLineCount: 2
-                                            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.9
+                                            font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.82
                                             color: Kirigami.Theme.disabledTextColor
+                                            FontMetrics { id: featuredMetaMetrics; font: featuredMeta.font }
                                         }
                                     }
                                 }
@@ -1074,24 +1079,25 @@ Kirigami.ScrollablePage {
                             Grid {
                                 id: achievementGrid
                                 objectName: "achievementPreviewGrid"
-                                // Split, icons stay between 52 and 68 px: a wider
+                                // Split, icons stay between 44 and 61 px: a wider
                                 // half gets more of them (at least four a row)
-                                // rather than bigger ones, and the gaps take up
-                                // what is left so each row spans the half exactly.
+                                // rather than bigger ones.  The gaps between columns
+                                // take up what is left so each row spans its space.
+                                readonly property real space: achievementBody.split
+                                    ? achievementBody.half : achievementPanel.availableWidth
                                 readonly property int perRow: achievementBody.split
-                                    ? Math.max(4, Math.floor((achievementBody.half + 8) / (52 + 8)))
-                                    : Math.max(1, Math.floor((achievementPanel.availableWidth + 8) / (44 + 8)))
+                                    ? Math.max(4, Math.floor((space + 8) / (52 + 8)))
+                                    : Math.max(2, Math.floor((space + 8) / (44 + 8)))
                                 readonly property int iconSize: achievementBody.split
-                                    ? Math.min(68, Math.floor((achievementBody.half - (perRow - 1) * 8) / perRow))
-                                    : 44
+                                    ? Math.min(61, Math.floor((space - (perRow - 1) * 8) / perRow * 0.9))
+                                    : 40
                                 readonly property var items: page.previewAchievements(perRow * 2)
                                 Layout.preferredWidth: achievementBody.split ? achievementBody.half : -1
                                 Layout.alignment: achievementBody.split ? (Qt.AlignVCenter | Qt.AlignRight) : Qt.AlignLeft
                                 visible: items.length > 0
                                 columns: perRow
-                                spacing: achievementBody.split
-                                    ? Math.max(8, Math.floor((achievementBody.half - perRow * iconSize) / (perRow - 1)))
-                                    : 8
+                                rowSpacing: 8
+                                columnSpacing: (space - perRow * iconSize) / (perRow - 1)
                                 Repeater {
                                     model: achievementGrid.items
                                     delegate: Controls.Button {
