@@ -211,6 +211,9 @@ pub struct LibraryGameSummary {
     pub artwork_version: u64,
     pub metadata_state: String,
     pub cached_catalog: bool,
+    /// When the achievement catalog, and so its global rates, was last fetched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_refreshed_at: Option<Timestamp>,
 }
 
 /// How the current executable matcher was selected.

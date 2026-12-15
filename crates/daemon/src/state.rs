@@ -152,6 +152,9 @@ pub struct DaemonState {
     pub(crate) discovery_gate: AsyncMutex<()>,
     metadata_gates: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
     pub(crate) metadata_fetch_gate: AsyncMutex<()>,
+    /// When each game's global rates were last requested, so reopening its
+    /// page, or a failing request, does not ask again within a day.
+    pub(crate) rarity_refresh_attempts: Mutex<HashMap<String, std::time::Instant>>,
     pub(crate) icon_wakeup: Notify,
     pub(crate) icon_priority: Mutex<Option<String>>,
 }
@@ -201,6 +204,7 @@ impl DaemonState {
             folder_binding_wakeup: Notify::new(),
             metadata_gates: Mutex::new(HashMap::new()),
             metadata_fetch_gate: AsyncMutex::new(()),
+            rarity_refresh_attempts: Mutex::new(HashMap::new()),
             icon_wakeup: Notify::new(),
             icon_priority: Mutex::new(None),
         }))

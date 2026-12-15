@@ -267,7 +267,7 @@ Kirigami.ScrollablePage {
         var fields = ["title", "running", "playtime_configured", "total_playtime_seconds",
                       "unlocked_achievements", "total_achievements", "source_health",
                       "cached_catalog", "metadata_state", "poster_path", "icon_path",
-                      "cover_path", "hero_path", "artwork_version"]
+                      "cover_path", "hero_path", "artwork_version", "catalog_refreshed_at"]
         for (var i = 0; i < fields.length; ++i) {
             var key = fields[i]
             if ((left[key] || "") !== (right[key] || "")) return true

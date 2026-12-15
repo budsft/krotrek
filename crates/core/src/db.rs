@@ -1833,6 +1833,26 @@ impl Database {
         Ok(rows)
     }
 
+    /// When the stored catalog of a game was last fetched, if there is one.
+    pub fn catalog_refreshed_at(
+        &self,
+        app_id: &str,
+        language: &str,
+    ) -> Result<Option<Timestamp>, DatabaseError> {
+        let value: Option<Option<String>> = self
+            .conn
+            .query_row(
+                "SELECT last_successful_refresh_at FROM achievement_catalogs
+                  WHERE app_id = ?1 AND language = ?2",
+                params![app_id, language],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(value
+            .flatten()
+            .and_then(|value| Timestamp::parse_rfc3339(&value).ok()))
+    }
+
     pub fn metadata_attempts(&self, app_id: &str) -> Result<u32, DatabaseError> {
         let attempts: i64 = self
             .conn
@@ -1988,10 +2008,11 @@ impl Database {
             [&profile.app_id],
             |row| row.get(0),
         )?;
-        let cached_catalog: bool = self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM achievement_catalogs WHERE app_id = ?1)",
+        let (cached_catalog, catalog_refreshed_at): (bool, Option<String>) = self.conn.query_row(
+            "SELECT COUNT(*) > 0, MAX(last_successful_refresh_at)
+               FROM achievement_catalogs WHERE app_id = ?1",
             [&profile.app_id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         let playtime: i64 = self.conn.query_row(
             "SELECT COALESCE(SUM(duration_seconds), 0) FROM completed_sessions WHERE profile_id = ?1",
@@ -2043,6 +2064,8 @@ impl Database {
             artwork_version: 0,
             metadata_state,
             cached_catalog,
+            catalog_refreshed_at: catalog_refreshed_at
+                .and_then(|value| Timestamp::parse_rfc3339(&value).ok()),
         })
     }
 
@@ -4276,6 +4299,42 @@ mod tests {
         assert_eq!(
             db.metadata_due_app_ids(Timestamp::now(), 16).unwrap(),
             ["480", "570"]
+        );
+    }
+
+    #[test]
+    fn a_catalog_refresh_replaces_rarity_and_its_refresh_time() {
+        let mut db = Database::open_in_memory().unwrap();
+        db.upsert_profile(&profile()).unwrap();
+        assert_eq!(db.catalog_refreshed_at("480", "english").unwrap(), None);
+        assert_eq!(
+            db.library_summaries().unwrap()[0].catalog_refreshed_at,
+            None
+        );
+
+        let first = timestamp("2026-12-01T00:00:00Z");
+        let mut stale = catalog("ACH", first);
+        stale.achievements[0].rarity_percent = Some(24.8);
+        db.upsert_achievement_catalog(&stale).unwrap();
+        assert_eq!(
+            db.catalog_refreshed_at("480", "english").unwrap(),
+            Some(first)
+        );
+        assert_eq!(db.catalog_refreshed_at("480", "french").unwrap(), None);
+
+        let second = timestamp("2026-12-14T01:00:00Z");
+        let mut refreshed = catalog("ACH", second);
+        refreshed.achievements[0].rarity_percent = Some(19.3);
+        let stored = db.upsert_achievement_catalog(&refreshed).unwrap();
+        assert_eq!(stored.achievements[0].rarity_percent, Some(19.3));
+        assert_eq!(
+            db.catalog_refreshed_at("480", "english").unwrap(),
+            Some(second)
+        );
+        // The window reloads an open game when its summary changes.
+        assert_eq!(
+            db.library_summaries().unwrap()[0].catalog_refreshed_at,
+            Some(second)
         );
     }
 
