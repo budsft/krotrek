@@ -6,7 +6,7 @@ it, see the [README](../README.md#install).
 - [Discovery locations](#discovery-locations)
 - [Steam games](#steam-games)
 - [Playtime and achievements](#playtime-and-achievements)
-- [Krollect sync and pausing](#krollect-sync-and-pausing)
+- [Kronoir sync and pausing](#kronoir-sync-and-pausing)
 - [Notifications](#notifications)
 - [Transferring play history](#transferring-play-history)
 - [Achievement metadata and artwork](#achievement-metadata-and-artwork)
@@ -83,9 +83,20 @@ normalized into the shared core model. Atomic file replacement, partial writes, 
 restarts, and offline sync are handled without relocking a previously observed
 achievement.
 
-## Krollect sync and pausing
+## Kronoir sync and pausing
 
-Krollect is optional. Until a server is saved on the Connection page, the
+[Kronoir](https://github.com/budsft/kronoir) is a self-hosted timeline and
+tracker, and shows this playtime and these achievements on its game pages. To
+connect it, create an upload token in Kronoir under **Settings › Connections**,
+then enter Kronoir's address and the token on Krotrek's Connection page.
+
+Kronoir took over from Krollect and accepts the same uploads, so a Krollect
+server that is already connected keeps working. To move its history, see
+[Coming from an older Kronoir or Krollect](https://github.com/budsft/kronoir#coming-from-an-older-kronoir-or-krollect).
+Kronoir's import can also take over the token, and at the same address nothing
+in Krotrek has to change.
+
+Kronoir is optional. Until a server is saved on the Connection page, the
 window shows nothing about sync. Once one is, sessions and unlocks are sent as
 they are recorded, starting with everything recorded before, while **Auto
 Sync** is on (the default). With it off they stay local until **Sync now**, and
@@ -127,7 +138,7 @@ snapshot with several new unlocks plays its sound once.
 ## Transferring play history
 
 The Transfer page moves completed play sessions and achievement unlocks offline to
-Krotrek on another system through a versioned `*.krotrek.json` file, without Krollect.
+Krotrek on another system through a versioned `*.krotrek.json` file, without Kronoir.
 By default it lists sessions recorded on this machine that have not been exported
 yet. A date range, a game filter, and per-session checkboxes refine the
 selection, and a game's detail page opens Transfer filtered to that game. The
@@ -137,10 +148,10 @@ JSON content.
 Importing shows a preview first and is idempotent. Sessions are keyed by
 their UUID, so a re-imported session is reported as already present. A
 session whose ID matches stored data that differs is skipped, never
-overwritten, because Krollect rejects a changed session. Unlocks keep the
+overwritten, because Kronoir rejects a changed session. Unlocks keep the
 earliest known time, never relock, and never notify. A game that is not
 installed is added to the Library without achievement sources. Discovery
-attaches to that entry later. Imported history is queued for Krollect like
+attaches to that entry later. Imported history is queued for Kronoir like
 local history.
 
 **Import from Steam…** on the same page adds playtime the Steam client
@@ -198,12 +209,12 @@ location's ignore list with its last known title, then deletes its local Krotrek
 metadata, catalog, and per-AppID data. Shared achievement images are retained
 until their final game reference is gone. Cleanup is committed to a retryable
 queue and is restricted to Krotrek's data directory; game installations, Wine
-prefixes, emulator schemas/saves/backups, and remote Krollect data are never
+prefixes, emulator schemas/saves/backups, and remote Kronoir data are never
 removed.
 
-Achievement catalogs are uploaded to Krollect through an independent queue, so
+Achievement catalogs are uploaded to Kronoir through an independent queue, so
 a catalog failure never blocks progress acknowledgements. Images are never
-uploaded: a catalog names each icon's file on Steam, and Krollect fetches it
+uploaded: a catalog names each icon's file on Steam, and Kronoir fetches it
 from there. Machine-local paths remain client-only, and downloading an icon
 does not queue its catalog again. The SQLite queue discovers pending catalogs on
 daemon startup.

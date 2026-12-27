@@ -18,8 +18,8 @@ Kirigami.ScrollablePage {
     property string folderInspectionError: ""
     property bool previewLockedFallback: true
     property real rareAchievementThreshold: 10
-    readonly property bool krollectConfigured: !!client && client.krollect_configured
-    readonly property bool syncShown: krollectConfigured && client.auto_sync
+    readonly property bool kronoirConfigured: !!client && client.kronoir_configured
+    readonly property bool syncShown: kronoirConfigured && client.auto_sync
     signal backToLibrary()
     signal exportSessionsRequested(string appId)
     title: detail.profile ? detail.profile.display_name : qsTr("Game details")
@@ -1233,7 +1233,7 @@ Kirigami.ScrollablePage {
                     }
                     Controls.Label {
                         textFormat: Text.PlainText
-                        visible: page.krollectConfigured && !!page.detail.sync_error
+                        visible: page.kronoirConfigured && !!page.detail.sync_error
                         text: page.detail.sync_error || ""
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap

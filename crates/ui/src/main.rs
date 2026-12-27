@@ -48,7 +48,7 @@ mod ffi {
         #[qproperty(QString, error_message)]
         #[qproperty(QString, server_url)]
         #[qproperty(QString, last_sync_error)]
-        #[qproperty(QString, last_krollect_contact)]
+        #[qproperty(QString, last_kronoir_contact)]
         #[qproperty(QString, connection_test_message)]
         #[qproperty(QString, connection_test_contact)]
         #[qproperty(bool, connection_test_succeeded)]
@@ -57,7 +57,7 @@ mod ffi {
         #[qproperty(bool, paused)]
         #[qproperty(bool, auto_sync)]
         #[qproperty(bool, process_scanning)]
-        #[qproperty(bool, krollect_configured)]
+        #[qproperty(bool, kronoir_configured)]
         #[qproperty(bool, allow_insecure_http)]
         #[qproperty(bool, notifications_enabled)]
         #[qproperty(bool, notify_game_stopped)]
@@ -174,7 +174,7 @@ mod ffi {
             allow_insecure_http: bool,
         ) -> bool;
         #[qinvokable]
-        fn disconnect_krollect(self: Pin<&mut KrotrekClient>) -> bool;
+        fn disconnect_kronoir(self: Pin<&mut KrotrekClient>) -> bool;
         #[qinvokable]
         fn save_notifications(self: Pin<&mut KrotrekClient>, enabled: bool) -> bool;
         #[qinvokable]
@@ -318,7 +318,7 @@ impl ffi::KrotrekClient {
                 this.as_mut()
                     .set_process_scanning(snapshot.process_scanning);
                 this.as_mut()
-                    .set_krollect_configured(snapshot.krollect_configured);
+                    .set_kronoir_configured(snapshot.kronoir_configured);
                 this.as_mut()
                     .set_allow_insecure_http(snapshot.allow_insecure_http);
                 this.as_mut().set_server_url(qstring(&snapshot.server_url));
@@ -334,7 +334,7 @@ impl ffi::KrotrekClient {
                 this.as_mut()
                     .set_last_sync_error(qstring(&snapshot.last_sync_error));
                 this.as_mut()
-                    .set_last_krollect_contact(qstring(&snapshot.last_krollect_contact));
+                    .set_last_kronoir_contact(qstring(&snapshot.last_kronoir_contact));
                 this.as_mut()
                     .set_token_configured(snapshot.token_configured);
                 this.as_mut().clear_error();
@@ -686,7 +686,7 @@ impl ffi::KrotrekClient {
                 self.as_mut().set_allow_insecure_http(allow_insecure_http);
                 self.as_mut().set_token_configured(configured);
                 if previous_url != value {
-                    self.as_mut().set_last_krollect_contact(qstring(""));
+                    self.as_mut().set_last_kronoir_contact(qstring(""));
                 }
                 self.as_mut().clear_error();
                 self.as_mut().refresh();
@@ -699,7 +699,7 @@ impl ffi::KrotrekClient {
         }
     }
 
-    fn disconnect_krollect(mut self: Pin<&mut Self>) -> bool {
+    fn disconnect_kronoir(mut self: Pin<&mut Self>) -> bool {
         let result = self.as_mut().rust_mut().disconnect();
         // The server can be gone although its token could not be removed.
         self.as_mut().refresh();
@@ -1048,7 +1048,7 @@ impl ffi::KrotrekClient {
                             .set_connection_test_contact(qstring(&timestamp));
                         this.as_mut().set_connection_test_succeeded(true);
                         this.as_mut().set_connection_test_message(qstring(
-                            "Successfully connected to Krollect. The API token allows syncing.",
+                            "Successfully connected to Kronoir. The API token allows syncing.",
                         ));
                     }
                     Err(message) => this.as_mut().set_connection_test_message(qstring(&message)),

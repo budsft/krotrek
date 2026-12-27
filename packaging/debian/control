@@ -33,7 +33,7 @@ Depends:
 Description: lightweight offline game playtime and achievement tracker
  Krotrek is a small tracker for offline Linux games.  Its user daemon observes
  explicitly configured games and records playtime and achievement unlocks
- locally.  It can optionally sync them to a self-hosted Krollect server.
+ locally.  It can optionally sync them to a self-hosted Kronoir server.
  .
  The Qt/Kirigami settings window is started on demand.  The daemon works with
  native and Wine/Proton games, including launchers installed through Flatpak,

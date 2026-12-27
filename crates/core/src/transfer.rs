@@ -2,7 +2,7 @@
 //!
 //! An export carries completed sessions and achievement unlocks grouped by
 //! game.  Importing is idempotent: sessions are keyed by their UUID, and
-//! unlocks keep the earliest known time, matching Krollect's own merge rules.
+//! unlocks keep the earliest known time, matching Kronoir's own merge rules.
 
 use crate::Timestamp;
 use crate::models::{SteamAppId, canonical_steam_app_id};

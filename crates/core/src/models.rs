@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use thiserror::Error;
 use uuid::Uuid;
 
-/// A Steam application id in the canonical form required by Krollect.
+/// A Steam application id in the canonical form required by Kronoir.
 pub type SteamAppId = String;
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -441,7 +441,7 @@ pub struct SyncStatus {
     pub last_error: Option<String>,
 }
 
-/// Wire-compatible with Krollect's `POST /api/v1/sync/progress` endpoint.
+/// Wire-compatible with Kronoir's `POST /api/v1/sync/progress` endpoint.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GameProgressSync {
     pub source: String,
@@ -503,7 +503,7 @@ mod tests {
     }
 
     #[test]
-    fn game_progress_uses_krollect_wire_names() {
+    fn game_progress_uses_kronoir_wire_names() {
         let mut payload = GameProgressSync::new("480".to_owned());
         payload.sessions.push(SyncSession {
             session_id: Uuid::nil(),

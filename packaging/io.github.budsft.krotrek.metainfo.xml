@@ -19,7 +19,7 @@
     <p>
       Krotrek tracks playtime and achievements from offline Linux games and
       keeps them on your computer. It needs no server, and can optionally
-      sync a copy to a self-hosted Krollect server.
+      sync a copy to a self-hosted Kronoir server.
     </p>
     <p>
       The resident daemon is designed for KDE Plasma, Wine/Proton prefixes,

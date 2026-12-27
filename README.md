@@ -9,7 +9,7 @@
 Krotrek is a small Linux tracker for offline games. It maintains a local game
 Library, tracks playtime and achievement unlocks, and is not a launcher.
 Everything works on one computer without a server; to keep a copy elsewhere, it
-can sync to a self-hosted [Krollect](https://github.com/budsft/krollect).
+can sync to a self-hosted [Kronoir](https://github.com/budsft/kronoir).
 `krotrekd` is the only resident process. The `krotrek` Qt 6 / Kirigami window
 opens the Library, settings, and diagnostics.
 
@@ -94,7 +94,7 @@ The [guide](docs/guide.md) explains each part in detail.
 Krotrek has no account and no telemetry. It scans only the folders you add and
 never writes into games or prefixes. It uses the network to fetch public titles,
 artwork, and achievement lists for the games in your Library from Steam, Steam
-Hunters, and, with your own API key, SteamGridDB, and to sync with a Krollect
+Hunters, and, with your own API key, SteamGridDB, and to sync with a Kronoir
 server if you connect one.
 
 ## Documentation

@@ -1,4 +1,4 @@
-//! Krollect API token storage shared by the daemon and the UI.
+//! Kronoir API token storage shared by the daemon and the UI.
 //!
 //! A token is stored for the exact server origin (scheme, host, and port) it
 //! was entered for.  Changing the configured endpoint, including through the
@@ -18,11 +18,13 @@ use url::Url;
 use crate::config::{ConfigError, ConfigStore, validate_api_token};
 
 const SERVICE: &str = "krotrek";
+/// Named after Krollect, the server that became part of Kronoir.  Kept, so
+/// that tokens saved by earlier releases are still found.
 const ACCOUNT_PREFIX: &str = "krollect-api-token";
 /// Accounts used before tokens were bound to an origin.
 const LEGACY_ACCOUNTS: [&str; 2] = ["krollect-api-token", "kronoir-api-token"];
 
-/// The origin a token is bound to, for example `https://krollect.example`.
+/// The origin a token is bound to, for example `https://kronoir.example`.
 pub fn token_origin(server_url: &Url) -> String {
     server_url.origin().ascii_serialization()
 }
@@ -140,11 +142,11 @@ mod tests {
 
     #[test]
     fn origin_excludes_path_and_default_port() {
-        let url = Url::parse("https://krollect.example:443/root/").unwrap();
-        assert_eq!(token_origin(&url), "https://krollect.example");
+        let url = Url::parse("https://kronoir.example:443/root/").unwrap();
+        assert_eq!(token_origin(&url), "https://kronoir.example");
         let url = Url::parse("http://localhost:3000/").unwrap();
         assert_eq!(token_origin(&url), "http://localhost:3000");
         let other = Url::parse("https://evil.example/").unwrap();
-        assert_ne!(token_origin(&other), "https://krollect.example");
+        assert_ne!(token_origin(&other), "https://kronoir.example");
     }
 }

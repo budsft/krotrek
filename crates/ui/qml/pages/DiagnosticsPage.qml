@@ -23,7 +23,7 @@ Kirigami.ScrollablePage {
         readonly property bool wide: width >= 860
         readonly property bool connected: !!page.client && page.client.connected
         readonly property bool paused: !!page.client && page.client.paused
-        readonly property bool krollect: !!page.client && page.client.krollect_configured
+        readonly property bool kronoir: !!page.client && page.client.kronoir_configured
         width: page.availableWidth
         spacing: Kirigami.Units.gridUnit
 
@@ -37,8 +37,8 @@ Kirigami.ScrollablePage {
         PageHeader {
             eyebrow: qsTr("Daemon")
             title: qsTr("Status")
-            description: content.krollect
-                ? qsTr("What krotrekd is doing right now, and what is waiting to reach Krollect.")
+            description: content.kronoir
+                ? qsTr("What krotrekd is doing right now, and what is waiting to reach Kronoir.")
                 : qsTr("What krotrekd is doing right now.")
             Controls.ToolButton {
                 id: refreshButton
@@ -84,7 +84,7 @@ Kirigami.ScrollablePage {
                             ? Kirigami.Theme.textColor : Kirigami.Theme.neutralTextColor
                     }
                     StatBlock {
-                        visible: content.krollect
+                        visible: content.kronoir
                         label: qsTr("Auto sync")
                         value: page.client && page.client.auto_sync ? qsTr("On") : qsTr("Off")
                     }
@@ -111,7 +111,7 @@ Kirigami.ScrollablePage {
 
             SectionCard {
                 objectName: "syncQueueSection"
-                visible: content.krollect
+                visible: content.kronoir
                 heading: qsTr("Sync queue")
                 symbol: "folder-sync"
                 actions: [

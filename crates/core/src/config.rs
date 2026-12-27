@@ -214,7 +214,7 @@ impl DiscoveryLocation {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct AppConfig {
-    /// Base URL of the Krollect server.  The client derives its versioned
+    /// Base URL of the Kronoir server.  The client derives its versioned
     /// routes below this URL; an empty value means the client is not connected
     /// yet and prevents accidental network traffic.
     #[serde(alias = "api_url", alias = "game_sync_url", alias = "kronoir_url")]
@@ -235,7 +235,7 @@ pub struct AppConfig {
     pub sound_game_started: String,
     pub sound_game_stopped: String,
     pub sound_achievement: String,
-    /// Send queued sessions and unlocks to Krollect as they are recorded.
+    /// Send queued sessions and unlocks to Kronoir as they are recorded.
     /// Off leaves them queued until a manual sync.
     pub auto_sync_enabled: bool,
     pub discovery_locations: Vec<DiscoveryLocation>,
@@ -343,7 +343,7 @@ pub fn validate_api_url(value: &str, allow_insecure_http: bool) -> Result<Url, C
     let path = parsed.path().trim_end_matches('/');
     if path == "/api/v1/game-sync" {
         return Err(ConfigError::InvalidApiUrl(
-            "the abandoned /api/v1/game-sync endpoint is not supported; configure the Krollect server base URL"
+            "the abandoned /api/v1/game-sync endpoint is not supported; configure the Kronoir server base URL"
                 .to_owned(),
         ));
     }
@@ -553,7 +553,7 @@ mod tests {
 
     #[test]
     fn transport_validation_is_strict() {
-        assert!(validate_api_url("https://krollect.example", false).is_ok());
+        assert!(validate_api_url("https://kronoir.example", false).is_ok());
         assert!(validate_api_url("http://localhost:3000", true).is_ok());
         assert!(validate_api_url("http://localhost:3000", false).is_err());
         assert!(validate_api_url("https://kronoir.example/api/v1/game-sync", false).is_err());
@@ -567,7 +567,7 @@ mod tests {
         let root = tempdir().unwrap();
         let store = ConfigStore::new(AppPaths::with_root(root.path()));
         let config = AppConfig {
-            server_url: "https://krollect.example".to_owned(),
+            server_url: "https://kronoir.example".to_owned(),
             onboarding_complete: true,
             ..AppConfig::default()
         };
@@ -575,12 +575,12 @@ mod tests {
         assert_eq!(store.load().unwrap(), config);
         let token = "t".repeat(32);
         store
-            .save_fallback_token("https://krollect.example", &token)
+            .save_fallback_token("https://kronoir.example", &token)
             .unwrap();
         assert_eq!(
             store.load_fallback_token().unwrap(),
             Some(FallbackToken {
-                origin: Some("https://krollect.example".to_owned()),
+                origin: Some("https://kronoir.example".to_owned()),
                 token,
             })
         );
@@ -597,7 +597,7 @@ mod tests {
         assert!(store.load_fallback_token().is_err());
 
         store
-            .save_fallback_token("https://krollect.example", &"t".repeat(32))
+            .save_fallback_token("https://kronoir.example", &"t".repeat(32))
             .unwrap();
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
@@ -618,7 +618,7 @@ mod tests {
         std::os::unix::fs::symlink(&target, &path).unwrap();
         assert!(store.load_fallback_token().is_err());
         store
-            .save_fallback_token("https://krollect.example", &"t".repeat(32))
+            .save_fallback_token("https://kronoir.example", &"t".repeat(32))
             .unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), "x");
         assert!(
@@ -632,10 +632,10 @@ mod tests {
     #[test]
     fn legacy_api_url_key_deserializes_but_new_config_uses_server_url() {
         let config: AppConfig =
-            serde_json::from_str(r#"{"api_url":"https://krollect.example"}"#).unwrap();
-        assert_eq!(config.server_url, "https://krollect.example");
+            serde_json::from_str(r#"{"api_url":"https://kronoir.example"}"#).unwrap();
+        assert_eq!(config.server_url, "https://kronoir.example");
         let encoded = serde_json::to_value(config).unwrap();
-        assert_eq!(encoded["server_url"], "https://krollect.example");
+        assert_eq!(encoded["server_url"], "https://kronoir.example");
         assert!(encoded.get("api_url").is_none());
     }
 

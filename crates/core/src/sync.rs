@@ -16,7 +16,7 @@ const MAX_REQUEST_BYTES: usize = 240 * 1024;
 const MAX_ITEMS: usize = 100;
 const MAX_CATALOG_ITEMS: usize = 10_000;
 const MAX_RETRY_SECONDS: i64 = 15 * 60;
-/// Largest Krollect response body read into memory.  Real responses are a few
+/// Largest Kronoir response body read into memory.  Real responses are a few
 /// hundred bytes; the cap only bounds a misbehaving or hostile server.
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
@@ -117,7 +117,7 @@ impl SyncClient {
             let message = match status {
                 StatusCode::UNAUTHORIZED => "authentication failed; check the API token",
                 StatusCode::FORBIDDEN => "the API token does not allow syncing",
-                _ => "the Krollect connection test failed",
+                _ => "the Kronoir connection test failed",
             };
             // Do not echo arbitrary response bodies that could contain secrets.
             return Err(SyncError::Transport(format!("{message} (HTTP {status})")));
@@ -128,11 +128,11 @@ impl SyncClient {
             missing: Vec<String>,
         }
         let result = read_json::<ProbeResponse>(response).await.map_err(|_| {
-            SyncError::Transport("the server returned an invalid Krollect response".to_owned())
+            SyncError::Transport("the server returned an invalid Kronoir response".to_owned())
         })?;
         if !result.missing.is_empty() {
             return Err(SyncError::Transport(
-                "the server returned an invalid Krollect response".to_owned(),
+                "the server returned an invalid Kronoir response".to_owned(),
             ));
         }
         Ok(())
@@ -183,7 +183,7 @@ impl SyncClient {
                             &batch.payload.achievements,
                         )?;
                         database
-                            .record_krollect_contact(self.base_url.as_str(), Timestamp::now())?;
+                            .record_kronoir_contact(self.base_url.as_str(), Timestamp::now())?;
                         drop(database);
                         outcome.batches += 1;
                         outcome.sessions += session_count;
@@ -278,7 +278,7 @@ impl SyncClient {
             let database = database
                 .lock()
                 .map_err(|_| SyncError::Transport("database lock is poisoned".to_owned()))?;
-            database.pending_krollect_catalogs(Timestamp::now())?
+            database.pending_kronoir_catalogs(Timestamp::now())?
         };
         for pending in catalogs {
             match self.upload_catalog(&pending).await {
@@ -286,12 +286,12 @@ impl SyncClient {
                     let mut database = database.lock().map_err(|_| {
                         SyncError::Transport("database lock is poisoned".to_owned())
                     })?;
-                    database.mark_krollect_catalog_succeeded(
+                    database.mark_kronoir_catalog_succeeded(
                         &pending.app_id,
                         &pending.language,
                         &pending.digest,
                     )?;
-                    database.record_krollect_contact(self.base_url.as_str(), Timestamp::now())?;
+                    database.record_kronoir_contact(self.base_url.as_str(), Timestamp::now())?;
                     outcome.catalogs += 1;
                 }
                 Err(failure) => {
@@ -316,11 +316,11 @@ impl SyncClient {
             .map_err(|_| SyncError::Transport("database lock is poisoned".to_owned()))?;
         match failure {
             UploadFailure::Blocked(_) => {
-                database.block_krollect_catalog(&pending.app_id, &pending.language, &message)?
+                database.block_kronoir_catalog(&pending.app_id, &pending.language, &message)?
             }
             UploadFailure::Retryable { .. } | UploadFailure::Transport(_) => {
                 let retry_at = Timestamp::now() + time::Duration::seconds(delay.as_secs() as i64);
-                database.mark_krollect_catalog_retry(
+                database.mark_kronoir_catalog_retry(
                     &pending.app_id,
                     &pending.language,
                     retry_at,
@@ -329,7 +329,7 @@ impl SyncClient {
             }
         }
         Ok(format!(
-            "Krollect catalog {} / {} was not uploaded: {message}",
+            "Kronoir catalog {} / {} was not uploaded: {message}",
             pending.app_id, pending.language
         ))
     }
@@ -359,7 +359,7 @@ impl SyncClient {
         let status = response.status();
         if status.is_success() {
             return read_json::<ServerResult>(response).await.map_err(|error| {
-                UploadFailure::Transport(format!("invalid Krollect progress response: {error}"))
+                UploadFailure::Transport(format!("invalid Kronoir progress response: {error}"))
             });
         }
         self.classify_response(status, response).await
@@ -397,12 +397,12 @@ impl SyncClient {
             let result = read_json::<CatalogResult>(response)
                 .await
                 .map_err(|error| {
-                    UploadFailure::Transport(format!("invalid Krollect catalog response: {error}"))
+                    UploadFailure::Transport(format!("invalid Kronoir catalog response: {error}"))
                 })?;
             return Ok(result.missing_asset_hashes);
         }
         if status == StatusCode::CONFLICT {
-            // Krollect already has this catalog or a newer one, for example
+            // Kronoir already has this catalog or a newer one, for example
             // after reconnecting to a server or from another computer.
             return Ok(Vec::new());
         }
@@ -420,7 +420,7 @@ impl SyncClient {
         let body = read_limited(response)
             .await
             .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-            .unwrap_or_else(|_| format!("Krollect returned HTTP {status}"));
+            .unwrap_or_else(|_| format!("Kronoir returned HTTP {status}"));
         let message = summarize_server_error(status, &body);
         if matches!(
             status,
@@ -437,7 +437,7 @@ impl SyncClient {
         }
         if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
             return Err(UploadFailure::Blocked(format!(
-                "authentication failed (HTTP {status}); update the Krollect token"
+                "authentication failed (HTTP {status}); update the Kronoir token"
             )));
         }
         Err(UploadFailure::Blocked(message))
@@ -514,7 +514,7 @@ impl CatalogUpload {
             fetched_at: pending.catalog.fetched_at,
             complete: pending.catalog.completeness == CatalogCompleteness::Complete,
             completeness: pending.catalog.completeness,
-            // Krollect computes the canonical digest from normalized fields.
+            // Kronoir computes the canonical digest from normalized fields.
             // The local queue digest is not sent because it may include paths.
             content_digest: None,
             achievements,
@@ -608,9 +608,9 @@ fn summarize_server_error(status: StatusCode, body: &str) -> String {
     let body = body.trim();
     let body = if body.len() > 512 { &body[..512] } else { body };
     if body.is_empty() {
-        format!("Krollect returned HTTP {status}")
+        format!("Kronoir returned HTTP {status}")
     } else {
-        format!("Krollect returned HTTP {status}: {body}")
+        format!("Kronoir returned HTTP {status}: {body}")
     }
 }
 
@@ -793,7 +793,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn connection_probe_rejects_auth_errors_redirects_and_non_krollect_responses() {
+    async fn connection_probe_rejects_auth_errors_redirects_and_non_kronoir_responses() {
         for (status, body, headers, expected) in [
             (
                 "401 Unauthorized",
@@ -818,19 +818,19 @@ mod tests {
                 "200 OK",
                 r#"{"missing":[]}"#,
                 "",
-                "invalid Krollect response",
+                "invalid Kronoir response",
             ),
             (
                 "200 OK",
                 "<html>login</html>",
                 "",
-                "invalid Krollect response",
+                "invalid Kronoir response",
             ),
             (
                 "200 OK",
                 r#"{"missingAssetHashes":["unexpected"]}"#,
                 "",
-                "invalid Krollect response",
+                "invalid Kronoir response",
             ),
         ] {
             let (endpoint, server) = probe_server(status, body, headers).await;
@@ -860,7 +860,7 @@ mod tests {
             database
                 .lock()
                 .unwrap()
-                .last_krollect_contact(client.endpoint().as_str())
+                .last_kronoir_contact(client.endpoint().as_str())
                 .unwrap()
                 .is_none()
         );
@@ -901,7 +901,7 @@ mod tests {
                 database
                     .lock()
                     .unwrap()
-                    .last_krollect_contact(client.endpoint().as_str())
+                    .last_kronoir_contact(client.endpoint().as_str())
                     .unwrap()
                     .is_some(),
                 succeeded
@@ -973,16 +973,16 @@ mod tests {
     }
 
     #[test]
-    fn client_derives_versioned_krollect_routes() {
+    fn client_derives_versioned_kronoir_routes() {
         let client = SyncClient::new(
-            "https://krollect.example/root/",
+            "https://kronoir.example/root/",
             "super-secret-token-that-is-at-least-32-chars",
             false,
         )
         .unwrap();
         assert_eq!(
             client.route("sync/progress").as_str(),
-            "https://krollect.example/root/api/v1/sync/progress"
+            "https://kronoir.example/root/api/v1/sync/progress"
         );
         assert!(!format!("{client:?}").contains("super-secret-token-that-is-at-least-32-chars"));
     }

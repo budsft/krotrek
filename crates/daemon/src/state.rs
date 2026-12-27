@@ -101,7 +101,7 @@ pub struct DaemonStatus {
     pub active_sessions: usize,
     pub last_error: Option<String>,
     #[serde(default)]
-    pub last_krollect_contact: Option<Timestamp>,
+    pub last_kronoir_contact: Option<Timestamp>,
 }
 
 impl Default for DaemonStatus {
@@ -121,7 +121,7 @@ impl Default for DaemonStatus {
             },
             active_sessions: 0,
             last_error: None,
-            last_krollect_contact: None,
+            last_kronoir_contact: None,
         }
     }
 }
@@ -264,12 +264,12 @@ impl DaemonState {
                 config.process_scan_enabled,
             )
         };
-        let last_krollect_contact = match endpoint {
+        let last_kronoir_contact = match endpoint {
             Some(endpoint) => self
                 .db
                 .lock()
                 .map_err(|_| anyhow!("database lock is poisoned"))?
-                .last_krollect_contact(endpoint.as_str())?,
+                .last_kronoir_contact(endpoint.as_str())?,
             None => None,
         };
         Ok(DaemonStatus {
@@ -279,7 +279,7 @@ impl DaemonState {
             configured,
             sync,
             active_sessions,
-            last_krollect_contact,
+            last_kronoir_contact,
             last_error: self
                 .last_error
                 .read()
@@ -358,7 +358,7 @@ impl DaemonState {
     }
 
     /// Delete completed sessions, given as a JSON array of ids, and return
-    /// how many were removed.  Synced ones stay on Krollect.
+    /// how many were removed.  Synced ones stay on Kronoir.
     pub fn delete_sessions_json(&self, session_ids_json: &str) -> Result<usize> {
         let session_ids: Vec<Uuid> = serde_json::from_str(session_ids_json)?;
         let deleted = self
@@ -395,7 +395,7 @@ impl DaemonState {
             unlocks = report.unlocks_new + report.unlocks_updated,
             "imported play history"
         );
-        // New history is queued for Krollect, and newly added games need
+        // New history is queued for Kronoir, and newly added games need
         // their title, artwork, and achievement catalog.
         self.sync_wakeup.notify_one();
         self.discovery_wakeup.notify_one();
@@ -639,7 +639,7 @@ impl DaemonState {
         Ok(())
     }
 
-    /// Change the Krollect server; an empty endpoint disconnects.  Another
+    /// Change the Kronoir server; an empty endpoint disconnects.  Another
     /// server starts with nothing uploaded, so it receives the full history.
     pub fn set_endpoint(&self, endpoint: &str, allow_insecure_http: bool) -> Result<()> {
         let mut config = self
@@ -1023,7 +1023,7 @@ impl DaemonState {
             // cannot mark rows as uploaded to the new server.
             biased;
             _ = self.sync_cancel.notified() => {
-                debug!("Krollect sync stopped because the server changed");
+                debug!("Kronoir sync stopped because the server changed");
                 return Ok(());
             }
             result = client.sync_pending(&self.db) => result,
@@ -1034,7 +1034,7 @@ impl DaemonState {
                     batches = outcome.batches,
                     sessions = outcome.sessions,
                     achievements = outcome.achievements,
-                    "Krollect sync completed"
+                    "Kronoir sync completed"
                 );
                 if outcome.warnings.is_empty() {
                     if let Ok(mut error) = self.last_error.write() {
@@ -1042,7 +1042,7 @@ impl DaemonState {
                     }
                 } else {
                     for warning in &outcome.warnings {
-                        warn!(warning = %warning, "Krollect catalog sync deferred");
+                        warn!(warning = %warning, "Kronoir catalog sync deferred");
                     }
                     self.set_last_error(outcome.warnings.join("; "));
                 }
@@ -1099,7 +1099,7 @@ impl DaemonState {
                 continue;
             }
             if let Err(error) = self.sync_now().await {
-                debug!(error = %error, "scheduled Krollect sync did not complete");
+                debug!(error = %error, "scheduled Kronoir sync did not complete");
             }
             let after = self.status()?.sync;
             if should_back_off_after_sync(&status, &after) {
@@ -1189,7 +1189,7 @@ fn make_sync_client(config_store: &ConfigStore, config: &AppConfig) -> Option<Sy
     match SyncClient::new(&config.server_url, token, config.allow_insecure_http) {
         Ok(client) => Some(client),
         Err(error) => {
-            warn!(error = %error, "Krollect sync client is not configured");
+            warn!(error = %error, "Kronoir sync client is not configured");
             None
         }
     }
@@ -1452,11 +1452,7 @@ mod tests {
         let fixture = Fixture::new().await;
         let state = &fixture.state;
         // Remote servers must use HTTPS unless loopback HTTP is allowed.
-        assert!(
-            state
-                .set_endpoint("http://krollect.example", false)
-                .is_err()
-        );
+        assert!(state.set_endpoint("http://kronoir.example", false).is_err());
         assert!(state.set_endpoint("not a url", true).is_err());
         assert_eq!(fixture.memory_config().server_url, "");
         assert_eq!(fixture.saved_config().server_url, "");
@@ -1493,7 +1489,7 @@ mod tests {
             database
                 .mark_sync_succeeded("480", &[session.session_id], &[])
                 .unwrap();
-            database.record_krollect_contact(&endpoint, now).unwrap();
+            database.record_kronoir_contact(&endpoint, now).unwrap();
         }
         // Saving the same server, for example with a new token, keeps it.
         state.set_endpoint(&endpoint, true).unwrap();

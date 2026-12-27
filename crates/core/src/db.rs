@@ -270,6 +270,8 @@ impl Database {
                  CREATE INDEX IF NOT EXISTS achievement_definitions_assets_idx
                    ON achievement_definitions(unlocked_asset_sha256, locked_asset_sha256);
 
+                 -- The krollect_ tables are named after the server that
+                 -- became part of Kronoir.  Existing databases have them.
                  CREATE TABLE IF NOT EXISTS krollect_catalog_sync (
                    app_id TEXT NOT NULL,
                    language TEXT NOT NULL,
@@ -295,9 +297,9 @@ impl Database {
                    FOREIGN KEY(sha256) REFERENCES achievement_assets(sha256)
                      ON DELETE CASCADE
                  );
-                 CREATE INDEX IF NOT EXISTS krollect_catalog_sync_due_idx
+                 CREATE INDEX IF NOT EXISTS kronoir_catalog_sync_due_idx
                    ON krollect_catalog_sync(state, next_attempt_at);
-                 CREATE INDEX IF NOT EXISTS krollect_asset_sync_due_idx
+                 CREATE INDEX IF NOT EXISTS kronoir_asset_sync_due_idx
                    ON krollect_asset_sync(state, next_attempt_at);
 
                  CREATE TABLE IF NOT EXISTS discovery_source_state (
@@ -431,7 +433,7 @@ impl Database {
             .pragma_query_value(None, "user_version", |row| row.get(0))?)
     }
 
-    pub fn record_krollect_contact(
+    pub fn record_kronoir_contact(
         &mut self,
         endpoint: &str,
         connected_at: Timestamp,
@@ -444,10 +446,7 @@ impl Database {
         Ok(())
     }
 
-    pub fn last_krollect_contact(
-        &self,
-        endpoint: &str,
-    ) -> Result<Option<Timestamp>, DatabaseError> {
+    pub fn last_kronoir_contact(&self, endpoint: &str) -> Result<Option<Timestamp>, DatabaseError> {
         let value: Option<String> = self
             .conn
             .query_row(
@@ -654,7 +653,7 @@ impl Database {
                 json,
             ],
         )?;
-        let digest = krollect_digest(&catalog)?;
+        let digest = kronoir_digest(&catalog)?;
         tx.execute(
             "INSERT INTO krollect_catalog_sync
                (app_id, language, digest, state, attempts, next_attempt_at, last_error)
@@ -672,7 +671,7 @@ impl Database {
                                  THEN krollect_catalog_sync.last_error ELSE NULL END",
             params![catalog.app_id, catalog.language, digest],
         )?;
-        // Krollect catalogs carry public source URLs and identifiers only.
+        // Kronoir catalogs carry public source URLs and identifiers only.
         // Local asset bytes remain private to Krotrek for emulators and
         // notifications, so new catalogs never enqueue image uploads.
         tx.execute(
@@ -712,7 +711,7 @@ impl Database {
         Ok(catalog)
     }
 
-    pub fn pending_krollect_catalogs(
+    pub fn pending_kronoir_catalogs(
         &self,
         now: Timestamp,
     ) -> Result<Vec<PendingCatalog>, DatabaseError> {
@@ -753,7 +752,7 @@ impl Database {
             })?;
             let digest = match digest {
                 Some(digest) => digest,
-                None => krollect_digest(&catalog)?,
+                None => kronoir_digest(&catalog)?,
             };
             pending.push(PendingCatalog {
                 app_id,
@@ -766,7 +765,7 @@ impl Database {
         Ok(pending)
     }
 
-    pub fn mark_krollect_catalog_succeeded(
+    pub fn mark_kronoir_catalog_succeeded(
         &mut self,
         app_id: &str,
         language: &str,
@@ -784,7 +783,7 @@ impl Database {
         Ok(())
     }
 
-    pub fn mark_krollect_catalog_retry(
+    pub fn mark_kronoir_catalog_retry(
         &mut self,
         app_id: &str,
         language: &str,
@@ -806,7 +805,7 @@ impl Database {
         Ok(())
     }
 
-    pub fn block_krollect_catalog(
+    pub fn block_kronoir_catalog(
         &mut self,
         app_id: &str,
         language: &str,
@@ -821,7 +820,7 @@ impl Database {
         Ok(())
     }
 
-    pub fn krollect_next_attempt_at(
+    pub fn kronoir_next_attempt_at(
         &self,
         now: Timestamp,
     ) -> Result<Option<Timestamp>, DatabaseError> {
@@ -835,7 +834,7 @@ impl Database {
         Ok(next.filter(|value| *value > now))
     }
 
-    pub fn krollect_pending_catalog_count(&self) -> Result<u64, DatabaseError> {
+    pub fn kronoir_pending_catalog_count(&self) -> Result<u64, DatabaseError> {
         let catalogs: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM achievement_catalogs c
               LEFT JOIN krollect_catalog_sync q
@@ -3158,7 +3157,7 @@ impl Database {
             [],
             |row| row.get(0),
         )?;
-        let pending_catalogs = self.krollect_pending_catalog_count()?;
+        let pending_catalogs = self.kronoir_pending_catalog_count()?;
         let blocked: bool = self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM sync_state WHERE state = 'blocked')",
             [],
@@ -3187,10 +3186,10 @@ impl Database {
         let next_attempt_at = next_attempt_at
             .map(|value| parse_timestamp(&value))
             .transpose()?;
-        let next_attempt_at = match (next_attempt_at, self.krollect_next_attempt_at(now)?) {
-            (Some(progress), Some(krollect)) => Some(progress.min(krollect)),
+        let next_attempt_at = match (next_attempt_at, self.kronoir_next_attempt_at(now)?) {
+            (Some(progress), Some(kronoir)) => Some(progress.min(kronoir)),
             (Some(progress), None) => Some(progress),
-            (None, Some(krollect)) => Some(krollect),
+            (None, Some(kronoir)) => Some(kronoir),
             (None, None) => None,
         };
         let state = if blocked {
@@ -3430,7 +3429,7 @@ impl Database {
     }
 
     /// Delete completed sessions by id and return how many were removed.
-    /// Unknown ids are ignored.  Krollect has no way to delete an uploaded
+    /// Unknown ids are ignored.  Kronoir has no way to delete an uploaded
     /// session, so a synced one is removed here only.
     pub fn delete_sessions(&mut self, session_ids: &[Uuid]) -> Result<usize, DatabaseError> {
         let tx = self.conn.transaction()?;
@@ -3449,7 +3448,7 @@ impl Database {
     /// done inside a transaction that is rolled back, so a preview always
     /// matches the real import.  Sessions are keyed by UUID: identical ones
     /// are duplicates, and any difference is a conflict that is skipped,
-    /// never overwritten, because Krollect rejects a changed session.
+    /// never overwritten, because Kronoir rejects a changed session.
     /// Imported unlocks never notify and never relock.
     pub fn import_sessions(
         &mut self,
@@ -3764,11 +3763,11 @@ fn truncate_error(value: &str) -> String {
     value.chars().take(512).collect()
 }
 
-/// Identifies what Krollect learns from a catalog, so that only a change to
+/// Identifies what Kronoir learns from a catalog, so that only a change to
 /// that queues another upload.  Downloading an icon changes local paths and
 /// perhaps the Steam mirror in its URL, but not the image's file name, from
-/// which Krollect builds the URLs itself.
-fn krollect_digest(catalog: &AchievementCatalog) -> Result<String, DatabaseError> {
+/// which Kronoir builds the URLs itself.
+fn kronoir_digest(catalog: &AchievementCatalog) -> Result<String, DatabaseError> {
     let achievements = catalog
         .achievements
         .iter()
@@ -4520,26 +4519,26 @@ mod tests {
     }
 
     #[test]
-    fn krollect_catalog_queue_is_independent_and_idempotent() {
+    fn kronoir_catalog_queue_is_independent_and_idempotent() {
         let mut db = Database::open_in_memory().unwrap();
         let now = Timestamp::now();
-        db.upsert_achievement_catalog(&catalog("KROLLECT", now))
+        db.upsert_achievement_catalog(&catalog("KRONOIR", now))
             .unwrap();
-        let pending = db.pending_krollect_catalogs(now).unwrap();
+        let pending = db.pending_kronoir_catalogs(now).unwrap();
         assert_eq!(pending.len(), 1);
-        assert_eq!(db.krollect_pending_catalog_count().unwrap(), 1);
-        db.mark_krollect_catalog_succeeded(
+        assert_eq!(db.kronoir_pending_catalog_count().unwrap(), 1);
+        db.mark_kronoir_catalog_succeeded(
             &pending[0].app_id,
             &pending[0].language,
             &pending[0].digest,
         )
         .unwrap();
-        assert!(db.pending_krollect_catalogs(now).unwrap().is_empty());
-        assert_eq!(db.krollect_pending_catalog_count().unwrap(), 0);
+        assert!(db.pending_kronoir_catalogs(now).unwrap().is_empty());
+        assert_eq!(db.kronoir_pending_catalog_count().unwrap(), 0);
     }
 
     #[test]
-    fn downloading_icons_queues_nothing_for_krollect() {
+    fn downloading_icons_queues_nothing_for_kronoir() {
         let root = tempfile::tempdir().unwrap();
         let file = root.path().join("icon.jpg");
         fs::write(&file, b"icon").unwrap();
@@ -4556,8 +4555,8 @@ mod tests {
         let mut catalog = catalog("WIN", now);
         catalog.achievements[0].unlocked_asset = icon("one.example", "win.jpg", None);
         db.upsert_achievement_catalog(&catalog).unwrap();
-        let pending = db.pending_krollect_catalogs(now).unwrap().remove(0);
-        db.mark_krollect_catalog_succeeded(&pending.app_id, &pending.language, &pending.digest)
+        let pending = db.pending_kronoir_catalogs(now).unwrap().remove(0);
+        db.mark_kronoir_catalog_succeeded(&pending.app_id, &pending.language, &pending.digest)
             .unwrap();
 
         catalog.achievements[0].unlocked_asset = icon("two.example", "win.jpg", Some(&file));
@@ -5164,7 +5163,7 @@ mod tests {
                 .execute_batch("DROP TABLE krollect_contact; PRAGMA user_version = 8;")
                 .unwrap();
         }
-        let endpoint = "https://krollect.example/";
+        let endpoint = "https://kronoir.example/";
         let now = Timestamp::now();
         {
             let mut db = Database::open(&path).unwrap();
@@ -5173,15 +5172,15 @@ mod tests {
                 db.profile(game.id).unwrap().unwrap().profile.matchers,
                 game.matchers
             );
-            assert_eq!(db.last_krollect_contact(endpoint).unwrap(), None);
-            db.record_krollect_contact(endpoint, now - time::Duration::hours(1))
+            assert_eq!(db.last_kronoir_contact(endpoint).unwrap(), None);
+            db.record_kronoir_contact(endpoint, now - time::Duration::hours(1))
                 .unwrap();
-            db.record_krollect_contact(endpoint, now).unwrap();
+            db.record_kronoir_contact(endpoint, now).unwrap();
         }
         let db = Database::open(&path).unwrap();
-        assert_eq!(db.last_krollect_contact(endpoint).unwrap(), Some(now));
+        assert_eq!(db.last_kronoir_contact(endpoint).unwrap(), Some(now));
         assert_eq!(
-            db.last_krollect_contact("https://other.example/").unwrap(),
+            db.last_kronoir_contact("https://other.example/").unwrap(),
             None
         );
     }
@@ -5330,7 +5329,7 @@ mod tests {
                 .all(|row| row.origin_label.as_deref() == Some("laptop"))
         );
         assert!(listed.iter().all(|row| row.imported_at.is_some()));
-        // Imported history is queued for Krollect like local history.
+        // Imported history is queued for Kronoir like local history.
         let batch = target.pending_batch("480", 100, 100).unwrap().unwrap();
         assert_eq!(batch.payload.sessions.len(), 2);
         assert_eq!(batch.payload.achievements.len(), 2);

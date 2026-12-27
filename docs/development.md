@@ -32,9 +32,9 @@ The daemon can be launched directly while developing:
 cargo run --release -p krotrekd --bin krotrekd
 ```
 
-For a local Krollect development server, explicitly enable loopback HTTP in the
-Connection page. Remote servers must use HTTPS. Configure the Krollect base URL
-(for example https://krollect.example) and use Authorization: Bearer <token>.
+For a local Kronoir development server, explicitly enable loopback HTTP in the
+Connection page. Remote servers must use HTTPS. Configure the Kronoir base URL
+(for example https://kronoir.example) and use Authorization: Bearer <token>.
 Krotrek derives the versioned /api/v1/sync/progress, catalog, and asset routes;
 the abandoned /api/v1/game-sync endpoint is rejected.
 

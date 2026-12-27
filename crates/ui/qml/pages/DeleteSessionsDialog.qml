@@ -12,7 +12,7 @@ Controls.Dialog {
     property var sessions: []
     // Says which session this is when there is only one, e.g. its date.
     property string sessionText: ""
-    // False when the caller knows none of the sessions reached Krollect.
+    // False when the caller knows none of the sessions reached Kronoir.
     property bool maybeSynced: true
     signal deleted()
 
@@ -61,10 +61,10 @@ Controls.Dialog {
         }
         Controls.Label {
             Layout.fillWidth: true
-            visible: dialog.maybeSynced && !!dialog.client && dialog.client.krollect_configured
+            visible: dialog.maybeSynced && !!dialog.client && dialog.client.kronoir_configured
             wrapMode: Text.WordWrap
             color: Kirigami.Theme.neutralTextColor
-            text: qsTr("Sessions already sent to Krollect stay there; Krollect cannot delete them.")
+            text: qsTr("Sessions already sent to Kronoir stay there; Kronoir cannot delete them.")
         }
     }
 }

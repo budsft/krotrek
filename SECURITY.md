@@ -17,5 +17,5 @@ stay anonymous.
 
 Krotrek runs as your user. Reports are especially welcome about how it reads
 files it did not write (achievement files, Steam's stats, imported history),
-how it checks what it downloads, how it stores the Krollect token and
+how it checks what it downloads, how it stores the Kronoir token and
 SteamGridDB key, and its session D-Bus interface.
