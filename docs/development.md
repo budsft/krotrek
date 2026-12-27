@@ -32,6 +32,9 @@ The daemon can be launched directly while developing:
 cargo run --release -p krotrekd --bin krotrekd
 ```
 
+It takes no arguments except `--version`, which prints the version and exits
+without opening the history.
+
 For a local Kronoir development server, explicitly enable loopback HTTP in the
 Connection page. Remote servers must use HTTPS. Configure the Kronoir base URL
 (for example https://kronoir.example) and use Authorization: Bearer <token>.
