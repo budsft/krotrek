@@ -38,14 +38,14 @@ jobs:
           apt-get install -y --no-install-recommends ca-certificates git zstd g++ make mold pkg-config rustup \
             qt6-base-dev qt6-declarative-dev qt6-tools-dev-tools qml6-module-org-kde-kirigami \
             qml6-module-qtquick-controls qml6-module-qtquick-dialogs qml6-module-qtquick-layouts
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust
         run: |
           rustup toolchain install stable --profile minimal --component clippy,rustfmt
           rustup default stable
       # Caches the Cargo registry and target directory. Only main saves; pull
       # requests restore main's cache without evicting it.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check formatting
@@ -60,8 +60,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: taiki-e/install-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         with:
           tool: cargo-audit
       # Fails on vulnerabilities; unmaintained and yanked crates are reported

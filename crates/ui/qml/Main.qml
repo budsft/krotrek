@@ -220,7 +220,7 @@ Controls.ApplicationWindow {
         }
     }
 
-    // Daemon state on the left, the Krollect queue on the right.
+    // Daemon state on the left, the Kronoir queue on the right.
     component StatusLine: RowLayout {
         Controls.Label {
             text: daemonClient.connected
@@ -246,21 +246,21 @@ Controls.ApplicationWindow {
         Controls.Label {
             objectName: "autoSyncStatusLabel"
             visible: daemonClient.connected && !daemonClient.paused
-                && daemonClient.krollect_configured
+                && daemonClient.kronoir_configured
             text: daemonClient.auto_sync
                 ? qsTr("· Auto sync on")
                 : qsTr("· Auto sync off")
             color: Kirigami.Theme.disabledTextColor
         }
         Item { Layout.fillWidth: true }
-        // Krollect is optional, and with auto sync off waiting is
+        // Kronoir is optional, and with auto sync off waiting is
         // what the user chose: the queue is shown only while it
         // is meant to empty itself.
         Controls.Label {
             objectName: "syncQueueStatusLabel"
             readonly property int waiting: daemonClient.pending_sessions
                 + daemonClient.pending_achievements + daemonClient.pending_catalogs
-            visible: daemonClient.connected && daemonClient.krollect_configured
+            visible: daemonClient.connected && daemonClient.kronoir_configured
                 && daemonClient.auto_sync
             text: waiting > 0 ? qsTr("%1 item(s) waiting to sync").arg(waiting) : qsTr("Up to date")
             color: waiting > 0
@@ -488,7 +488,7 @@ Controls.ApplicationWindow {
                     connected: daemonClient.connected
                     paused: daemonClient.paused
                     processScanning: daemonClient.process_scanning
-                    krollectConfigured: daemonClient.krollect_configured
+                    kronoirConfigured: daemonClient.kronoir_configured
                     autoSync: daemonClient.auto_sync
                     waitingToSync: daemonClient.pending_sessions + daemonClient.pending_achievements
                         + daemonClient.pending_catalogs

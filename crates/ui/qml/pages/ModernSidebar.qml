@@ -17,7 +17,7 @@ Rectangle {
     property bool connected: false
     property bool paused: false
     property bool processScanning: true
-    property bool krollectConfigured: false
+    property bool kronoirConfigured: false
     property bool autoSync: true
     property int waitingToSync: 0
     signal pageRequested(int index)
@@ -60,7 +60,7 @@ Rectangle {
     readonly property string stateDetail: {
         if (!connected || paused) return qsTr("Open Status")
         let parts = [processScanning ? qsTr("Scanning on") : qsTr("Scanning off")]
-        if (krollectConfigured && autoSync)
+        if (kronoirConfigured && autoSync)
             parts.push(waitingToSync > 0 ? qsTr("%1 to sync").arg(waitingToSync) : qsTr("Synced"))
         return parts.join(" · ")
     }

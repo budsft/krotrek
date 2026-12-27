@@ -39,7 +39,9 @@ struct DaemonStatus {
     sync: DaemonSync,
     #[serde(alias = "lastError")]
     last_error: Option<String>,
-    last_krollect_contact: Option<String>,
+    // The older name comes from a daemon that is still running after an update.
+    #[serde(alias = "last_krollect_contact")]
+    last_kronoir_contact: Option<String>,
 }
 
 fn enabled_by_default() -> bool {
@@ -98,7 +100,7 @@ pub struct ClientRust {
     pub(crate) error_message: QString,
     pub(crate) server_url: QString,
     pub(crate) last_sync_error: QString,
-    pub(crate) last_krollect_contact: QString,
+    pub(crate) last_kronoir_contact: QString,
     pub(crate) connection_test_message: QString,
     pub(crate) connection_test_contact: QString,
     pub(crate) connection_test_succeeded: bool,
@@ -107,7 +109,7 @@ pub struct ClientRust {
     pub(crate) paused: bool,
     pub(crate) auto_sync: bool,
     pub(crate) process_scanning: bool,
-    pub(crate) krollect_configured: bool,
+    pub(crate) kronoir_configured: bool,
     pub(crate) allow_insecure_http: bool,
     pub(crate) notifications_enabled: bool,
     pub(crate) notify_game_stopped: bool,
@@ -140,7 +142,7 @@ pub struct RefreshSnapshot {
     pub paused: bool,
     pub auto_sync: bool,
     pub process_scanning: bool,
-    pub krollect_configured: bool,
+    pub kronoir_configured: bool,
     pub server_url: String,
     pub allow_insecure_http: bool,
     pub notifications_enabled: bool,
@@ -148,7 +150,7 @@ pub struct RefreshSnapshot {
     pub pending_achievements: u64,
     pub pending_catalogs: u64,
     pub last_sync_error: String,
-    pub last_krollect_contact: String,
+    pub last_kronoir_contact: String,
     pub token_configured: bool,
 }
 
@@ -180,7 +182,7 @@ impl Default for ClientRust {
             error_message: QString::from(""),
             server_url,
             last_sync_error: QString::from(""),
-            last_krollect_contact: QString::from(""),
+            last_kronoir_contact: QString::from(""),
             connection_test_message: QString::from(""),
             connection_test_contact: QString::from(""),
             connection_test_succeeded: false,
@@ -189,7 +191,7 @@ impl Default for ClientRust {
             paused: false,
             auto_sync: true,
             process_scanning: true,
-            krollect_configured: false,
+            kronoir_configured: false,
             allow_insecure_http,
             notifications_enabled,
             notify_game_stopped,
@@ -427,7 +429,7 @@ impl ClientRust {
             paused: values.paused,
             auto_sync: values.auto_sync,
             process_scanning: values.process_scanning,
-            krollect_configured: values.configured,
+            kronoir_configured: values.configured,
             server_url: self.config.server_url.clone(),
             allow_insecure_http: self.config.allow_insecure_http,
             notifications_enabled: self.config.notifications_enabled,
@@ -435,7 +437,7 @@ impl ClientRust {
             pending_achievements: values.pending_achievements,
             pending_catalogs: values.pending_catalogs,
             last_sync_error: values.last_error,
-            last_krollect_contact: values.last_krollect_contact,
+            last_kronoir_contact: values.last_kronoir_contact,
             token_configured: self.token_configured(),
         })
     }
@@ -683,7 +685,7 @@ impl ClientRust {
         match origin {
             Some(origin) => credentials::remove_token(&self.store(), &origin).map_err(|error| {
                 redact_error(&format!(
-                    "Krollect is disconnected, but its saved token could not be removed: {error}"
+                    "Kronoir is disconnected, but its saved token could not be removed: {error}"
                 ))
             }),
             None => Ok(()),
@@ -845,7 +847,7 @@ pub fn status_values(raw: &str) -> Result<StatusValues, ClientError> {
         auto_sync: status.auto_sync,
         process_scanning: status.process_scanning,
         configured: status.configured,
-        last_krollect_contact: status.last_krollect_contact.unwrap_or_default(),
+        last_kronoir_contact: status.last_kronoir_contact.unwrap_or_default(),
         pending_sessions: status.sync.pending_sessions,
         pending_achievements: status.sync.pending_achievements,
         pending_catalogs: status.sync.pending_catalogs,
@@ -859,7 +861,7 @@ pub fn status_values(raw: &str) -> Result<StatusValues, ClientError> {
 
 #[derive(Debug, Default)]
 pub struct StatusValues {
-    pub last_krollect_contact: String,
+    pub last_kronoir_contact: String,
     pub paused: bool,
     pub auto_sync: bool,
     pub process_scanning: bool,
@@ -979,11 +981,11 @@ mod tests {
                     "last_error": "retry later"
                 },
                 "active_sessions": 1,
-                "last_krollect_contact": "2026-09-26T12:00:00Z"
+                "last_kronoir_contact": "2026-09-26T12:00:00Z"
             }"#,
         )
         .unwrap();
-        assert_eq!(values.last_krollect_contact, "2026-09-26T12:00:00Z");
+        assert_eq!(values.last_kronoir_contact, "2026-09-26T12:00:00Z");
         assert!(values.paused);
         assert!(values.configured);
         // A daemon without these settings had both on.
@@ -1037,10 +1039,10 @@ mod tests {
             },
             "active_sessions": 0,
             "last_error": null,
-            "last_krollect_contact": contact,
+            "last_kronoir_contact": contact,
         });
         let values = status_values(&status.to_string()).unwrap();
-        assert_eq!(values.last_krollect_contact, "2026-09-26T12:00:00.500Z");
+        assert_eq!(values.last_kronoir_contact, "2026-09-26T12:00:00.500Z");
         assert_eq!(
             [
                 values.pending_sessions,
@@ -1087,7 +1089,7 @@ mod tests {
             ..ClientRust::default()
         };
         // Validation fails before the keyring or the daemon is contacted.
-        for url in ["http://krollect.example", "not a url", ""] {
+        for url in ["http://kronoir.example", "not a url", ""] {
             assert!(client.save_connection(url, Some("secret"), false).is_err());
         }
         assert_eq!(client.config(), &AppConfig::default());

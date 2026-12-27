@@ -49,7 +49,7 @@ Kirigami.ScrollablePage {
         var testedAt = currentUrl === contactHistory.lastTestServerUrl
             ? new Date(contactHistory.lastTestContact).getTime() : NaN
         var syncedAt = currentUrl === page.client.server_url
-            ? new Date(page.client.last_krollect_contact).getTime() : NaN
+            ? new Date(page.client.last_kronoir_contact).getTime() : NaN
         if (isNaN(testedAt)) return syncedAt
         return isNaN(syncedAt) ? testedAt : Math.max(testedAt, syncedAt)
     }
@@ -60,7 +60,7 @@ Kirigami.ScrollablePage {
 
     function lastSuccessfulContactText() {
         if (!hasLastSuccessfulContact())
-            return qsTr("No successful Krollect connection yet")
+            return qsTr("No successful Kronoir connection yet")
 
         var seconds = Math.max(1, Math.floor(
             (page.relativeTimeReference - lastSuccessfulContactTime()) / 1000))
@@ -100,13 +100,13 @@ Kirigami.ScrollablePage {
         parent: Controls.Overlay.overlay
         width: parent ? Math.min(480, parent.width * 0.8) : 480
         anchors.centerIn: parent
-        title: qsTr("Disconnect Krollect?")
+        title: qsTr("Disconnect Kronoir?")
         modal: true
         standardButtons: Controls.Dialog.Cancel | Controls.Dialog.Ok
         onAccepted: {
             savedMessage.visible = false
             page.testResultStale = true
-            if (page.client.disconnect_krollect()) {
+            if (page.client.disconnect_kronoir()) {
                 tokenField.clear()
                 contactHistory.lastTestServerUrl = ""
                 contactHistory.lastTestContact = ""
@@ -119,7 +119,7 @@ Kirigami.ScrollablePage {
             Controls.Label {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
-                text: qsTr("Krotrek stops syncing and forgets the server address and API token. Your playtime and achievements stay on this computer, and what Krollect already received stays there.")
+                text: qsTr("Krotrek stops syncing and forgets the server address and API token. Your playtime and achievements stay on this computer, and what Kronoir already received stays there.")
             }
         }
     }
@@ -135,7 +135,7 @@ Kirigami.ScrollablePage {
     ColumnLayout {
         id: content
         readonly property bool wide: width >= 860
-        readonly property bool configured: !!page.client && page.client.krollect_configured
+        readonly property bool configured: !!page.client && page.client.kronoir_configured
         readonly property int waiting: page.client
             ? (page.client.pending_sessions || 0) + (page.client.pending_achievements || 0) : 0
         width: page.availableWidth
@@ -143,10 +143,10 @@ Kirigami.ScrollablePage {
 
         PageHeader {
             eyebrow: qsTr("Optional")
-            title: qsTr("Krollect")
+            title: qsTr("Kronoir")
             description: content.configured
-                ? qsTr("Krotrek keeps your playtime and achievements on this computer and sends a copy to your Krollect server.")
-                : qsTr("Krotrek works fully without a server. If you host Krollect, connect it here to keep a copy of your playtime and achievements there. Everything you have already recorded is sent too.")
+                ? qsTr("Krotrek keeps your playtime and achievements on this computer and sends a copy to your Kronoir server.")
+                : qsTr("Krotrek works fully without a server. If you host Kronoir, connect it here to keep a copy of your playtime and achievements there. Everything you have already recorded is sent too. Kronoir creates the token under Settings, Connections.")
         }
 
         Flow {
@@ -161,7 +161,7 @@ Kirigami.ScrollablePage {
                 valueColor: page.hasLastSuccessfulContact()
                     ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.neutralTextColor
                 tip: page.hasLastSuccessfulContact()
-                    ? qsTr("Last connected to Krollect %1").arg(page.lastSuccessfulContactText())
+                    ? qsTr("Last connected to Kronoir %1").arg(page.lastSuccessfulContactText())
                     : page.lastSuccessfulContactText()
             }
             StatBlock {
@@ -189,9 +189,9 @@ Kirigami.ScrollablePage {
                 symbol: "network-server"
                 actions: [
                     StatusPill {
-                        text: page.client && page.client.krollect_configured
+                        text: page.client && page.client.kronoir_configured
                             ? qsTr("Configured") : qsTr("Not set up")
-                        tone: page.client && page.client.krollect_configured
+                        tone: page.client && page.client.kronoir_configured
                             ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.disabledTextColor
                     }
                 ]
@@ -204,9 +204,9 @@ Kirigami.ScrollablePage {
                         Layout.fillWidth: true
                         text: page.client && !page.serverUrlEdited
                             ? page.client.server_url : page.serverUrlDraft
-                        placeholderText: "https://krollect.example"
+                        placeholderText: "https://kronoir.example"
                         inputMethodHints: Qt.ImhUrlCharactersOnly
-                        Accessible.name: qsTr("Krollect base URL")
+                        Accessible.name: qsTr("Kronoir base URL")
                         onTextEdited: {
                             page.serverUrlDraft = text
                             page.serverUrlEdited = true
@@ -224,8 +224,8 @@ Kirigami.ScrollablePage {
                         echoMode: TextInput.Password
                         placeholderText: page.client && page.client.token_configured
                             ? qsTr("Leave blank to keep the saved token")
-                            : qsTr("Paste the token configured on Krollect")
-                        Accessible.name: qsTr("Krollect API token")
+                            : qsTr("Paste an upload token from Kronoir")
+                        Accessible.name: qsTr("Kronoir API token")
                         onTextEdited: page.testResultStale = true
                     }
                 }
@@ -323,7 +323,7 @@ Kirigami.ScrollablePage {
                     Controls.Label {
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
-                        text: qsTr("Sends new sessions and unlocks to Krollect as they are recorded. When off, they stay on this computer until you sync manually.")
+                        text: qsTr("Sends new sessions and unlocks to Kronoir as they are recorded. When off, they stay on this computer until you sync manually.")
                         color: Kirigami.Theme.disabledTextColor
                     }
                     Controls.Button {
