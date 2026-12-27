@@ -471,11 +471,9 @@ struct CatalogAchievementUpload {
     hidden: bool,
     #[serde(rename = "rarityPercent", skip_serializing_if = "Option::is_none")]
     rarity_percent: Option<f64>,
-    #[serde(
-        rename = "unlockedAssetSourceUrl",
-        skip_serializing_if = "Option::is_none"
-    )]
-    unlocked_asset_source_url: Option<String>,
+    /// The icon's file name on Steam, from which the server builds the address.
+    /// The full URL is not sent: servers reject the whole catalog for one
+    /// outside the CDN paths they know.
     #[serde(
         rename = "unlockedAssetIdentifier",
         skip_serializing_if = "Option::is_none"
@@ -501,11 +499,6 @@ impl CatalogUpload {
                 description: entry.description.clone(),
                 hidden: entry.hidden,
                 rarity_percent: entry.rarity_percent,
-                unlocked_asset_source_url: entry
-                    .unlocked_asset
-                    .as_ref()
-                    .and_then(|asset| asset.source_url.as_ref())
-                    .map(ToString::to_string),
                 unlocked_asset_identifier: entry
                     .unlocked_asset
                     .as_ref()
@@ -995,7 +988,7 @@ mod tests {
     }
 
     #[test]
-    fn catalog_payload_never_contains_local_paths() {
+    fn catalog_payload_names_icons_without_urls_or_local_paths() {
         let catalog = AchievementCatalog {
             app_id: "480".to_owned(),
             language: "english".to_owned(),
@@ -1012,7 +1005,7 @@ mod tests {
                     sha256: Some("a".repeat(64)),
                     mime_type: Some("image/png".to_owned()),
                     source_url: Some(
-                        "https://cdn.cloudflare.steamstatic.com/steamcommunity/public/images/apps/480/winner.jpg"
+                        "https://shared.steamstatic.com/community_assets/images/apps/480/winner.jpg"
                             .parse()
                             .unwrap(),
                     ),
@@ -1032,8 +1025,7 @@ mod tests {
         assert!(!json.contains("/secret/path"));
         assert!(!json.contains("unlockedAssetSha256"));
         assert!(!json.contains("unlockedAssetMimeType"));
-        assert!(json.contains("unlockedAssetSourceUrl"));
-        assert!(json.contains("unlockedAssetIdentifier"));
-        assert!(json.contains("winner.jpg"));
+        assert!(!json.contains("https://"));
+        assert!(json.contains(r#""unlockedAssetIdentifier":"winner.jpg""#));
     }
 }

@@ -203,7 +203,7 @@ removed.
 
 Achievement catalogs are uploaded to Krollect through an independent queue, so
 a catalog failure never blocks progress acknowledgements. Images are never
-uploaded: a catalog names each icon's public Steam URL, and Krollect fetches it
+uploaded: a catalog names each icon's file on Steam, and Krollect fetches it
 from there. Machine-local paths remain client-only, and downloading an icon
 does not queue its catalog again. The SQLite queue discovers pending catalogs on
 daemon startup.
