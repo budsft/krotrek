@@ -1,3 +1,12 @@
+krotrek (0.2.16) unstable; urgency=medium
+
+  * Updated the libraries Krotrek is built with, among them the bundled
+    SQLite (now 3.55.0), the D-Bus connection behind the tray icon and the
+    single window, and the async runtime.  Nothing changes in how Krotrek
+    is used.
+
+ -- budsft <budsft@gmail.com>  Sun, 27 Dec 2026 03:01:44 -0700
+
 krotrek (0.2.15) unstable; urgency=medium
 
   * Krollect is now part of Kronoir, and Krotrek names it so.  Saved
