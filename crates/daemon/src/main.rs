@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Result, bail};
 use krotrek_core::Timestamp;
 use krotrek_core::{AppPaths, ConfigStore, Database};
 use krotrekd::{
@@ -12,6 +12,17 @@ use zbus::Connection;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
+    // Starting opens the real history, so no argument may start the daemon by accident.
+    if let Some(argument) = std::env::args_os().nth(1) {
+        if argument == "--version" || argument == "-V" {
+            println!("krotrekd {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        bail!(
+            "unknown argument {argument:?}; run krotrekd without arguments to start it, or with --version"
+        );
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
