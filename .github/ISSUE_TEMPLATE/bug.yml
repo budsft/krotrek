@@ -1,0 +1,45 @@
+name: Bug report
+description: Something doesn't work as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead. Screenshots help.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Add a location on the Discovery page
+        2. Start a game
+        3. ...
+  - type: input
+    id: version
+    attributes:
+      label: Krotrek version
+      description: Shown at the bottom of Settings
+      placeholder: 0.2.14
+    validations:
+      required: true
+  - type: input
+    id: distro
+    attributes:
+      label: Distribution and desktop
+      placeholder: Arch Linux, Plasma 6.8
+    validations:
+      required: true
+  - type: dropdown
+    id: source
+    attributes:
+      label: How does the game run?
+      options: [Steam (native), Steam (Proton), Wine or Proton outside Steam, It isn't about one game]
+  - type: textarea
+    id: log
+    attributes:
+      label: Daemon log
+      description: From `journalctl --user -u krotrekd.service -b`. It can name your games and folders, so read it before pasting.
+      render: text

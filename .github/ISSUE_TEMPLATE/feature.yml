@@ -1,0 +1,16 @@
+name: Feature request
+description: An idea for Krotrek
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like?
+      description: What you'd like Krotrek to do, and what you'd use it for.
+    validations:
+      required: true
+  - type: textarea
+    id: now
+    attributes:
+      label: How do you do it today?
+      description: Any workaround, or another app that does it well.

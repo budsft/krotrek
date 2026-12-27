@@ -28,4 +28,26 @@
       root.
     </p>
   </description>
+  <screenshots>
+    <screenshot type="default">
+      <caption>The Library, with playtime and when each game was last played</caption>
+      <image>https://raw.githubusercontent.com/budsft/krotrek/main/docs/screenshots/library-dark.webp</image>
+    </screenshot>
+    <screenshot>
+      <caption>The Library with a light color scheme</caption>
+      <image>https://raw.githubusercontent.com/budsft/krotrek/main/docs/screenshots/library-light.webp</image>
+    </screenshot>
+    <screenshot>
+      <caption>A game's page, with its latest unlocks and play sessions</caption>
+      <image>https://raw.githubusercontent.com/budsft/krotrek/main/docs/screenshots/game.webp</image>
+    </screenshot>
+    <screenshot>
+      <caption>The achievement list, with global rates</caption>
+      <image>https://raw.githubusercontent.com/budsft/krotrek/main/docs/screenshots/achievements.webp</image>
+    </screenshot>
+    <screenshot>
+      <caption>The Minimal layout, with one row per game</caption>
+      <image>https://raw.githubusercontent.com/budsft/krotrek/main/docs/screenshots/minimal.webp</image>
+    </screenshot>
+  </screenshots>
 </component>
