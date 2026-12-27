@@ -1,3 +1,15 @@
+krotrek (0.2.15) unstable; urgency=medium
+
+  * Krollect is now part of Kronoir, and Krotrek names it so.  Saved
+    connections and tokens carry over, and a connected Krollect server
+    keeps working.
+  * Achievement names and icons of Steam games reach the server again.
+    "Sync now" on the Connect page sends those that were rejected since
+    0.2.10.
+  * The Connect page says where Kronoir creates the token.
+
+ -- budsft <budsft@gmail.com>  Sun, 27 Dec 2026 00:04:08 -0700
+
 krotrek (0.2.14) unstable; urgency=medium
 
   * Global achievement rates follow Steam's again: opening a game whose
