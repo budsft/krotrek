@@ -60,6 +60,7 @@ async fn main() -> Result<()> {
     let discovery_scheduler = state.clone().run_discovery_scheduler();
     let binding_scheduler = state.clone().run_binding_scheduler();
     let icon_scheduler = state.clone().run_icon_scheduler();
+    let token_scheduler = state.clone().run_token_scheduler(connection.clone());
     tokio::select! {
         result = observer.run() => {
             result?;
@@ -74,6 +75,9 @@ async fn main() -> Result<()> {
             result?;
         }
         result = icon_scheduler => {
+            result?;
+        }
+        result = token_scheduler => {
             result?;
         }
         result = tokio::signal::ctrl_c() => {

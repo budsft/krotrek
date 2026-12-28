@@ -39,8 +39,21 @@ fn entry_for(account: &str) -> Result<Entry, KeyringError> {
     Entry::new_in_store(&store, SERVICE, account)
 }
 
+fn account(origin: &str) -> String {
+    format!("{ACCOUNT_PREFIX} {origin}")
+}
+
 fn entry(origin: &str) -> Result<Entry, KeyringError> {
-    entry_for(&format!("{ACCOUNT_PREFIX} {origin}"))
+    entry_for(&account(origin))
+}
+
+/// The Secret Service attributes that identify the token saved for `origin`.
+/// Searching for them, unlike [`load_token`], never asks to unlock a wallet.
+pub fn token_attributes(origin: &str) -> HashMap<&'static str, String> {
+    HashMap::from([
+        ("service", SERVICE.to_owned()),
+        ("username", account(origin)),
+    ])
 }
 
 /// Load the token saved for `origin`.

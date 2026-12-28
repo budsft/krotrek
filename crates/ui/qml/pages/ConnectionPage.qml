@@ -189,10 +189,14 @@ Kirigami.ScrollablePage {
                 symbol: "network-server"
                 actions: [
                     StatusPill {
-                        text: page.client && page.client.kronoir_configured
-                            ? qsTr("Configured") : qsTr("Not set up")
-                        tone: page.client && page.client.kronoir_configured
-                            ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.disabledTextColor
+                        // A saved server without a sync client: the daemon
+                        // is not running or cannot read the token (yet).
+                        readonly property bool saved: !!page.client && page.client.server_url.length > 0
+                        text: content.configured ? qsTr("Configured")
+                            : !saved ? qsTr("Not set up")
+                            : page.client.connected ? qsTr("Token unavailable") : qsTr("Daemon unavailable")
+                        tone: content.configured ? Kirigami.Theme.positiveTextColor
+                            : saved ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.disabledTextColor
                     }
                 ]
                 ColumnLayout {
