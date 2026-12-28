@@ -1,3 +1,16 @@
+krotrek (0.2.17) unstable; urgency=medium
+
+  * A saved Kronoir connection works again after a reboot.  When the daemon
+    started before the wallet was open, the Connect page said "Not set up"
+    and nothing was synced until the daemon was restarted.
+  * The Connect page tells a saved server whose token cannot be read, or
+    whose daemon is not running, from one that was never set up.
+  * Updated the D-Bus library for a security fix (RUSTSEC-2026-0724): a
+    message with an unknown field could cut Krotrek off from the desktop.
+  * "krotrekd --version" prints the version instead of starting the daemon.
+
+ -- budsft <budsft@gmail.com>  Mon, 28 Dec 2026 15:57:57 -0700
+
 krotrek (0.2.16) unstable; urgency=medium
 
   * Updated the libraries Krotrek is built with, among them the bundled
