@@ -116,8 +116,10 @@ new server. The UI saves tokens in KDE Secret Service/KWallet and writes the
 fallback file `$XDG_CONFIG_HOME/krotrek/api-token` (mode `0600`) only when no
 Secret Service provider is available; a later successful keyring save removes
 that file. Tokens saved by earlier releases are bound to the configured server
-when the daemon starts. Configuration and SQLite state follow the normal XDG
-locations.
+when the daemon starts. The daemon can start before the wallet is open, such as
+at boot; the Connection page then shows "Token unavailable", and syncing begins
+within seconds of the wallet being opened. Configuration and SQLite state follow
+the normal XDG locations.
 
 ## Notifications
 

@@ -22,7 +22,8 @@ use std::sync::{
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tracing::{debug, info, warn};
 use uuid::Uuid;
-use zbus::Connection;
+use zbus::proxy::MethodFlags;
+use zbus::{Connection, OwnedObjectPath, Proxy};
 
 /// Notification choices the window saves; absent ones are left as they are.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -88,6 +89,7 @@ fn steam_playtime_views(
 }
 
 const NO_PROGRESS_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(30);
+const TOKEN_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DaemonStatus {
@@ -1114,6 +1116,56 @@ impl DaemonState {
         }
     }
 
+    /// At boot krotrekd starts before the desktop session, when the wallet that
+    /// holds the API token is missing or locked.  Load the token once the
+    /// wallet is open; until then sync would stay off as if never set up.
+    pub async fn run_token_scheduler(self: Arc<Self>, connection: Connection) -> Result<()> {
+        loop {
+            tokio::time::sleep(TOKEN_RETRY_INTERVAL).await;
+            if let Some(origin) = self.origin_without_client()?
+                && token_is_unlocked(&connection, &origin)
+                    .await
+                    .unwrap_or_default()
+            {
+                self.reload_token()?;
+            }
+        }
+    }
+
+    fn reload_token(&self) -> Result<()> {
+        let config = self
+            .config
+            .read()
+            .map_err(|_| anyhow!("configuration lock is poisoned"))?;
+        if let Some(client) = make_sync_client(&self.config_store, &config) {
+            *self
+                .sync_client
+                .write()
+                .map_err(|_| anyhow!("sync lock is poisoned"))? = Some(client);
+            info!("loaded the API token after the wallet was opened");
+            self.sync_wakeup.notify_one();
+        }
+        Ok(())
+    }
+
+    /// The configured server's origin while there is no sync client for it.
+    fn origin_without_client(&self) -> Result<Option<String>> {
+        let config = self
+            .config
+            .read()
+            .map_err(|_| anyhow!("configuration lock is poisoned"))?;
+        let has_client = self
+            .sync_client
+            .read()
+            .map_err(|_| anyhow!("sync lock is poisoned"))?
+            .is_some();
+        Ok(config
+            .validate_api_url()
+            .ok()
+            .filter(|_| !has_client)
+            .map(|url| credentials::token_origin(&url)))
+    }
+
     fn set_last_error(&self, value: String) {
         if let Ok(mut error) = self.last_error.write() {
             *error = Some(value);
@@ -1179,6 +1231,25 @@ fn should_back_off_after_sync(before: &SyncStatus, after: &SyncStatus) -> bool {
         && pending_work(before) == pending_work(after)
         && after.next_attempt_at.is_none()
         && !matches!(after.state, SyncState::Blocked)
+}
+
+/// Whether the token for `origin` can be read without a password prompt.  This
+/// does not start the Secret Service: before login it only fails or crashes.
+async fn token_is_unlocked(connection: &Connection, origin: &str) -> zbus::Result<bool> {
+    let found: Option<(Vec<OwnedObjectPath>, Vec<OwnedObjectPath>)> = Proxy::new(
+        connection,
+        "org.freedesktop.secrets",
+        "/org/freedesktop/secrets",
+        "org.freedesktop.Secret.Service",
+    )
+    .await?
+    .call_with_flags(
+        "SearchItems",
+        MethodFlags::NO_AUTO_START,
+        &(credentials::token_attributes(origin),),
+    )
+    .await?;
+    Ok(found.is_some_and(|(unlocked, locked)| unlocked.len() == 1 && locked.is_empty()))
 }
 
 fn make_sync_client(config_store: &ConfigStore, config: &AppConfig) -> Option<SyncClient> {
@@ -1470,6 +1541,34 @@ mod tests {
         fixture.state.set_endpoint(&endpoint, true).unwrap();
         assert!(fixture.state.status().unwrap().configured);
         endpoint
+    }
+
+    #[tokio::test]
+    async fn token_that_was_unreadable_at_startup_is_loaded_later() {
+        let fixture = Fixture::new().await;
+        let state = &fixture.state;
+        let endpoint = "http://127.0.0.1:1";
+        assert_eq!(state.origin_without_client().unwrap(), None);
+        // As after a boot: the server is configured, but there is no client.
+        {
+            let mut config = state.config.write().unwrap();
+            config.server_url = endpoint.to_owned();
+            config.allow_insecure_http = true;
+        }
+        assert!(!state.status().unwrap().configured);
+        assert_eq!(
+            state.origin_without_client().unwrap().as_deref(),
+            Some(endpoint)
+        );
+
+        // The file stands in for the wallet, which tests must not touch.
+        state
+            .config_store
+            .save_fallback_token(endpoint, &"t".repeat(32))
+            .unwrap();
+        state.reload_token().unwrap();
+        assert!(state.status().unwrap().configured);
+        assert_eq!(state.origin_without_client().unwrap(), None);
     }
 
     #[tokio::test]
