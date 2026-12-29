@@ -1,3 +1,10 @@
+krotrek (0.2.18) unstable; urgency=medium
+
+  * Updated the library Krotrek uses to store the Kronoir token
+    (keyring-core 1.1.1).  Nothing changes in how Krotrek works.
+
+ -- budsft <budsft@gmail.com>  Mon, 28 Dec 2026 19:18:40 -0700
+
 krotrek (0.2.17) unstable; urgency=medium
 
   * A saved Kronoir connection works again after a reboot.  When the daemon
